@@ -46,6 +46,7 @@ import {
 } from '../lib/recurring';
 
 import { shortId } from '../lib/ids';
+import { isNature } from '../lib/nature';
 
 const RecurringContext = createContext(null);
 
@@ -248,6 +249,7 @@ export function RecurringProvider({ children }) {
       fxRate:        Number(data.fxRate) > 0 ? Number(data.fxRate) : null,
       note:          (data.note ?? '').trim(),
       tags:          Array.isArray(data.tags) ? data.tags : [],
+      ...(type === 'expense' && isNature(data.nature) ? { nature: data.nature } : {}),
       frequency,
       // Monthly-only anchor mode. Older rules omit this field entirely and
       // are treated as 'date' by lib/recurring.js, so persistence stays

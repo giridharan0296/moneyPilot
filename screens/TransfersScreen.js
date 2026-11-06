@@ -41,6 +41,7 @@ import { useDateFilter } from '../contexts/DateFilterContext';
 import { useNetWorth } from '../contexts/NetWorthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
 import { useToast } from '../contexts/ToastContext';
 import { useConfirmSheet } from '../contexts/ConfirmSheetContext';
 import { useTransfers } from '../contexts/TransfersContext';
@@ -277,7 +278,7 @@ export default function TransfersScreen({ navigation, route, embedded = false })
           id: kind,
           label: kindLabel(kind),
           emoji: null,
-          color: meta.color ?? '#9ca3af',
+          color: meta.color ?? themeColors.text.muted,
           value,
           percent: totalMoved > 0 ? (value / totalMoved) * 100 : 0,
         };
@@ -365,10 +366,10 @@ export default function TransfersScreen({ navigation, route, embedded = false })
             <View style={styles.hero}>
               <View style={styles.heroTitleRow}>
                 <AppIcon name="arrow-right-left" size={20} color={TRANSFER_ACCENT} strokeWidth={2.1} />
-                <Text style={styles.heroTitle}>Move money</Text>
+                <Text style={styles.heroTitle}>Transfer money</Text>
               </View>
               <Text style={styles.heroFootnote}>
-                Move cash between your own accounts. This is not income, spending,
+                Transfer cash between your own accounts. This is not income, spending,
                 or a loan balance.
               </Text>
               <TouchableOpacity
@@ -563,12 +564,12 @@ function TransferRow({ transfer, accounts, baseCurrency, onPress, onDelete, high
       contentStyle={[styles.row, highlighted && styles.rowHighlighted]}
     >
       {/* Colored left-edge bar — quick visual ID of kind */}
-      <View style={[styles.rowBar, { backgroundColor: km?.color ?? '#9ca3af' }]} />
+      <View style={[styles.rowBar, { backgroundColor: km?.color ?? themeColors.text.muted }]} />
       <View style={styles.rowEmojiWrap}>
         <AppIcon
           name={km?.icon ?? 'arrow-right-left'}
           size={18}
-          color={km?.color ?? '#9ca3af'}
+          color={km?.color ?? themeColors.text.muted}
           strokeWidth={2}
         />
       </View>
@@ -727,20 +728,14 @@ function RangeEmptyState({ rangeLabel }) {
 }
 
 function EmptyState() {
-  const styles = useThemedStyles(makeStyles);
-  const themeColors = useThemeColors();
   return (
-    <View style={styles.empty}>
-      <View style={styles.emptyIconWrap}>
-        <AppIcon name="arrow-right-left" size={44} color={themeColors.text.muted} strokeWidth={1.7} />
-      </View>
-      <Text style={styles.emptyTitle}>No transfers yet</Text>
-      <Text style={styles.emptyBody}>
-        Move cash between your own accounts — wallet to bank, or any two you
-        own. Tap + to add one. For a home loan or money lent to someone, use
-        Loans instead.
-      </Text>
-    </View>
+    <VisualEmptyState
+      hero
+      icon="arrow-right-left"
+      title="No transfers yet"
+      body="Transfer cash between your own accounts. For a loan or money lent, use Loans."
+      hint="Start with (+) to record your first transfer."
+    />
   );
 }
 
@@ -829,7 +824,7 @@ const makeStyles = (c) => ({
   heroLink: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#dc2626',
+    color: c.accent.expense,
   },
 
   totalCard: {
@@ -946,7 +941,7 @@ const makeStyles = (c) => ({
   },
   filterChipActive: {
     backgroundColor: '#0ea5e9',
-    borderColor: '#0ea5e9',
+    borderColor: c.accent.sky,
   },
   filterChipText: {
     fontSize: 12,
@@ -1175,10 +1170,10 @@ const makeStyles = (c) => ({
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
     borderRadius: radii.md,
-    backgroundColor: '#fee2e2',
+    backgroundColor: c.state.errorSurface,
   },
   modalDeleteText: {
-    color: '#991b1b',
+    color: c.state.errorText,
     fontWeight: '700',
     fontSize: 13,
   },

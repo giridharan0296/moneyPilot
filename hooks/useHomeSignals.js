@@ -6,6 +6,8 @@
 // re-evaluated when the screen regains focus.
 // ----------------------------------------------------------------------------
 
+import { previousMonthPeriod } from '../lib/periodCalc';
+import { usePeriodPrefs } from '../lib/periodPrefs';
 import { useMemo } from 'react';
 import { useIsFocused } from '@react-navigation/native';
 
@@ -39,24 +41,28 @@ export default function useHomeSignals() {
 
   // `isFocused` is a dependency on purpose: it re-runs the memo when the
   // screen is revisited, so "this month" rolls over without a data change.
+  // The week / month start the user chose; subscribing re-runs the memos below.
+  const periodPrefs = usePeriodPrefs();
+
   const monthClose = useMemo(
     () => buildMonthClose({
       income, expenses, investments, transfers, accounts, budgets, fxRates, baseCurrency,
     }),
-    [income, expenses, investments, transfers, accounts, budgets, fxRates, baseCurrency, isFocused],
+    [income, expenses, investments, transfers, accounts, budgets, fxRates, baseCurrency, isFocused, periodPrefs],
   );
 
   const lastMonthClose = useMemo(() => {
-    const now = new Date();
+    // A day well inside the previous month period, whatever its start date.
+    const prev = previousMonthPeriod(new Date(), periodPrefs.monthStartDay).start;
     return buildMonthClose({
       income, expenses, investments, transfers, accounts, budgets: [], fxRates, baseCurrency,
-      now: new Date(now.getFullYear(), now.getMonth() - 1, 15),
+      now: new Date(prev.getFullYear(), prev.getMonth(), prev.getDate() + 14),
     });
-  }, [income, expenses, investments, transfers, accounts, fxRates, baseCurrency, isFocused]);
+  }, [income, expenses, investments, transfers, accounts, fxRates, baseCurrency, isFocused, periodPrefs]);
 
   const pace = useMemo(
     () => spendPace(expenses, fxRates, baseCurrency),
-    [expenses, fxRates, baseCurrency, isFocused],
+    [expenses, fxRates, baseCurrency, isFocused, periodPrefs],
   );
 
   // A rule's amount is in ITS currency (a $10 subscription is not ₹10), so

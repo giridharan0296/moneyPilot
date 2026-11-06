@@ -55,6 +55,7 @@ import { useSettings } from '../contexts/SettingsContext';
 import { usePortfolio } from '../contexts/PortfolioContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
 import { COLOR_PALETTE } from '../constants';
 import { withAlpha } from '../lib/colorAlpha';
 
@@ -191,19 +192,17 @@ export default function BrokersScreen({ navigation }) {
       >
         <Text style={styles.subtitle}>
           {counts.total} broker{counts.total === 1 ? '' : 's'}
-          {counts.custom > 0 && ` · ${counts.custom} custom`}. Swipe a
-          custom broker left to delete it. Built-in brokers are locked
-          from deletion but can be renamed.
+          {counts.custom > 0 && ` · ${counts.custom} custom`}. Swipe a custom broker left to delete it. Built-in ones can only be renamed.
         </Text>
 
         {(brokers ?? []).length === 0 && !adding && (
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyStateTitle}>No brokers yet</Text>
-            <Text style={styles.emptyStateBody}>
-              Tap the + in the header to add a broker, or open the overflow
-              menu to restore the built-in defaults.
-            </Text>
-          </View>
+          <VisualEmptyState
+            hero
+            icon="landmark"
+            title="No brokers yet"
+            body="Tag where each investment is held to group portfolio views by platform."
+            hint="Tap + to add one, or ⋮ to restore the built-in list."
+          />
         )}
 
         {(brokers ?? []).map((broker) => {
@@ -641,7 +640,7 @@ const makeStyles = (c) => ({
     gap: 3,
   },
   deleteBehindText: {
-    color: '#fff',
+    color: c.text.onHero,
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.4,
@@ -787,5 +786,5 @@ const makeStyles = (c) => ({
   editorBtnCancel:     { backgroundColor: c.bg.surfaceAlt },
   editorBtnCancelText: { color: c.text.secondary, fontWeight: '600', fontSize: 13 },
   editorBtnSave:       { backgroundColor: c.accent.primary },
-  editorBtnSaveText:   { color: '#fff', fontWeight: '700', fontSize: 13 },
+  editorBtnSaveText:   { color: c.text.onHero, fontWeight: '700', fontSize: 13 },
 });

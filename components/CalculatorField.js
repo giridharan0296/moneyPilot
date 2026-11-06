@@ -14,7 +14,7 @@
 // ----------------------------------------------------------------------------
 
 import React, { useState } from 'react';
-import { Platform, View, Text, TextInput } from 'react-native';
+import { View, Text, TextInput } from 'react-native';
 
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import AmountCalculatorButton from './AmountCalculatorButton';
@@ -121,8 +121,6 @@ const makeStyles = (c) => ({
   input: {
     flex: 1,
     minWidth: 0,
-    width: 0, // web: ignore the input's intrinsic ~20ch width so it can shrink in narrow rows
-    ...(Platform.OS === 'web' ? { outlineStyle: 'none', outlineWidth: 0 } : null),
     fontSize: 18,
     color: c.text.primary,
     paddingVertical: 12,

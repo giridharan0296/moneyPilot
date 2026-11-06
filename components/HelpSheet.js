@@ -83,7 +83,7 @@ export default function HelpSheet({ title = 'How it works', summary, items = [],
         <Modal visible={mounted} transparent animationType="none" onRequestClose={close}>
           <View style={styles.root}>
             <Animated.View style={[styles.backdropFill, { opacity: backdrop }]}>
-              <Pressable style={StyleSheet.absoluteFill} onPress={close} />
+              <Pressable style={StyleSheet.absoluteFill} onPress={close} accessibilityRole="button" accessibilityLabel="Close" />
             </Animated.View>
             <Animated.View style={{ transform: [{ translateY: sheetY }] }}>
               <SafeAreaView edges={['bottom']} style={styles.sheet} accessibilityViewIsModal>

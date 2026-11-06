@@ -4,6 +4,8 @@
 // produces for the Timeline tab, so Find and Timeline can never disagree
 // about how something is labeled/colored (see lib/searchTransactions.js).
 
+import { monthPeriodContaining } from '../lib/periodCalc';
+import { getPeriodPrefs } from '../lib/periodPrefs';
 import { useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
@@ -35,15 +37,19 @@ import { withAlpha } from '../lib/colorAlpha';
 import { radii, spacing } from '../lib/theme';
 import { openTransactionsTab } from '../lib/navigationTabReset';
 
+// Everything the Timeline shows is searchable by default, including transfers
+// and loan events; the Type chips narrow it down.
+const ALL_TYPES = ['expense', 'income', 'investment', 'transfer', 'loan'];
+
 const DATE_PRESETS = [
   {
     id: 'month',
     label: 'This month',
     range: () => {
-      const now = new Date();
+      const { start, end } = monthPeriodContaining(new Date(), getPeriodPrefs().monthStartDay);
       return {
-        from: new Date(now.getFullYear(), now.getMonth(), 1),
-        to: new Date(now.getFullYear(), now.getMonth() + 1, 0),
+        from: start,
+        to: new Date(end.getFullYear(), end.getMonth(), end.getDate() - 1),
       };
     },
   },
@@ -100,6 +106,7 @@ export default function ActivitySearchPane({
   initialAccountIds = null,
   lockAccountFilter = false,
   searchPlaceholder,
+  autoFocusSearch = false,
   scopeHint,
   // Optional — when the caller wants tapping a result to open it inline
   // (e.g. ActivityTimelineScreen's own edit modal) instead of navigating
@@ -141,7 +148,7 @@ export default function ActivitySearchPane({
     return () => clearTimeout(id);
   }, [query, debouncedQuery]);
 
-  const [types, setTypes] = useState(['expense', 'income', 'investment']);
+  const [types, setTypes] = useState(ALL_TYPES);
   const [tagFilter, setTagFilter] = useState([]);
   const [accountIds, setAccountIds] = useState(
     () => (initialAccountIds?.length ? [...initialAccountIds] : []),
@@ -220,7 +227,7 @@ export default function ActivitySearchPane({
 
   const clearAll = () => {
     setQuery('');
-    setTypes(['expense', 'income', 'investment']);
+    setTypes(ALL_TYPES);
     setTagFilter([]);
     setAccountIds(lockAccountFilter && initialAccountIds?.length ? [...initialAccountIds] : []);
     setDateFrom(null);
@@ -319,11 +326,12 @@ export default function ActivitySearchPane({
         <TextInput
           value={query}
           onChangeText={setQuery}
-          placeholder={searchPlaceholder ?? 'Search notes, categories, amounts…'}
+          placeholder={searchPlaceholder ?? 'Search notes, categories, amounts, loans…'}
           placeholderTextColor={themeColors.text.muted}
           style={styles.searchInput}
           autoCapitalize="none"
           returnKeyType="search"
+          autoFocus={autoFocusSearch}
         />
         {(query.length > 0 || activeFilterCount > 0) && (
           <TouchableOpacity onPress={clearAll} hitSlop={8}>
@@ -649,7 +657,7 @@ function TransferResultRow({ item, meta, onPress }) {
   const amountColor = directionTone(item.direction, meta, themeColors);
   return (
     <TouchableOpacity style={styles.resultCard} activeOpacity={0.7} onPress={onPress}>
-      <View style={[styles.resultBar, { backgroundColor: meta?.color ?? '#9ca3af' }]} />
+      <View style={[styles.resultBar, { backgroundColor: meta?.color ?? themeColors.text.muted }]} />
       <View style={styles.resultBody}>
         <View style={styles.resultTop}>
           <View style={styles.resultIconBadge}>
@@ -686,7 +694,7 @@ function LoanResultRow({ item, meta, onPress }) {
   const amountColor = directionTone(item.direction, meta, themeColors);
   return (
     <TouchableOpacity style={styles.resultCard} activeOpacity={0.7} onPress={onPress}>
-      <View style={[styles.resultBar, { backgroundColor: meta?.color ?? '#9ca3af' }]} />
+      <View style={[styles.resultBar, { backgroundColor: meta?.color ?? themeColors.text.muted }]} />
       <View style={styles.resultBody}>
         <View style={styles.resultTop}>
           <View style={styles.resultIconBadge}>

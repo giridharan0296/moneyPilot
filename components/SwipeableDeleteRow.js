@@ -136,7 +136,7 @@ const makeStyles = (c) => ({
     gap: 3,
   },
   deleteBehindText: {
-    color: '#fff',
+    color: c.text.onHero,
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.4,

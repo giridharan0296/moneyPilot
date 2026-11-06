@@ -14,8 +14,8 @@ export default function ExpensesScreen({ route }) {
         submitLabel: 'Add expense',
         notePlaceholder: 'e.g. lunch with team',
         emptyIcon: 'credit-card',
-        emptyTitle: 'No expenses yet.',
-        emptySub: 'Tap + to add your first expense.',
+        emptyTitle: 'No expenses yet',
+        emptySub: 'Log what you spend and see where your money goes. Start with (+) to add your first expense.',
       }}
     />
   );

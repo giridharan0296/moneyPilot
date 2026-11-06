@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
 } from 'react';
@@ -10,6 +11,13 @@ import {
   financialYearRange,
   financialYearStartYear,
 } from '../lib/financialYear';
+import {
+  formatPeriodRange,
+  monthPeriod,
+  monthPeriodKeyContaining,
+  weekStartOf,
+} from '../lib/periodCalc';
+import { getPeriodPrefs, usePeriodPrefs } from '../lib/periodPrefs';
 
 // ----------------------------------------------------------------------------
 // DateFilterContext — a single piece of app-wide state describing "what
@@ -33,19 +41,10 @@ const DateFilterContext = createContext(null);
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
-// Monday-anchored week start (ISO 8601). Handles Sunday correctly by
-// treating it as end-of-previous-week.
+// Start of the week containing `date`, on the weekday the user chose
+// (Monday by default). See lib/periodCalc.js.
 function startOfWeek(date) {
-  const d = new Date(date);
-  d.setHours(0, 0, 0, 0);
-  const day = d.getDay();               // Sun=0, Mon=1, ..., Sat=6
-  const diff = (day === 0 ? -6 : 1 - day);
-  d.setDate(d.getDate() + diff);
-  return d;
-}
-
-function startOfMonth(date) {
-  return new Date(date.getFullYear(), date.getMonth(), 1);
+  return weekStartOf(date, getPeriodPrefs().weekStartDay);
 }
 
 function isSameDay(a, b) {
@@ -61,9 +60,9 @@ export function getRange(filter) {
   if (filter.kind === 'all') return null;
 
   if (filter.kind === 'month') {
-    const start = new Date(filter.year, filter.month, 1);
-    const end = new Date(filter.year, filter.month + 1, 1);
-    return { start, end };
+    // `month` is the calendar month the period starts in; with the default
+    // start date of 1 that is simply that month.
+    return monthPeriod(filter.year, filter.month, getPeriodPrefs().monthStartDay);
   }
 
   if (filter.kind === 'week') {
@@ -97,10 +96,10 @@ function labelFor(filter) {
   if (filter.kind === 'all') return 'All time';
 
   if (filter.kind === 'month') {
-    return new Date(filter.year, filter.month, 1).toLocaleDateString(undefined, {
-      month: 'long',
-      year: 'numeric',
-    });
+    const { start, end } = monthPeriod(filter.year, filter.month, getPeriodPrefs().monthStartDay);
+    // A custom start date spans two calendar months, so show the dates.
+    if (start.getDate() !== 1) return formatPeriodRange(start, end);
+    return start.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   }
 
   if (filter.kind === 'week') {
@@ -128,7 +127,7 @@ function labelFor(filter) {
 // Defaults when the user picks a new mode.
 function defaultsForKind(kind) {
   const now = new Date();
-  if (kind === 'month') return { kind, year: now.getFullYear(), month: now.getMonth() };
+  if (kind === 'month') return { kind, ...monthPeriodKeyContaining(now, getPeriodPrefs().monthStartDay) };
   if (kind === 'week') return { kind, weekStart: startOfWeek(now) };
   if (kind === 'fy') return { kind, startYear: financialYearStartYear(now) };
   if (kind === 'custom') {
@@ -143,6 +142,15 @@ function defaultsForKind(kind) {
 
 export function DateFilterProvider({ children }) {
   const [filter, setFilter] = useState(() => defaultsForKind('month'));
+  // Changing the week or month start re-anchors what is on screen.
+  const prefs = usePeriodPrefs();
+  useEffect(() => {
+    setFilter((prev) => {
+      if (prev.kind === 'week') return { kind: 'week', weekStart: weekStartOf(prev.weekStart, prefs.weekStartDay) };
+      if (prev.kind === 'month') return defaultsForKind('month');
+      return prev;
+    });
+  }, [prefs.weekStartDay, prefs.monthStartDay]);
 
   const setKind = useCallback((kind) => setFilter(defaultsForKind(kind)), []);
 
@@ -185,8 +193,7 @@ export function DateFilterProvider({ children }) {
   // and custom ranges are too narrow to be a good "let me confirm this
   // saved" landing spot.
   const showMonthOf = useCallback((date) => {
-    const d = new Date(date);
-    setFilter({ kind: 'month', year: d.getFullYear(), month: d.getMonth() });
+    setFilter({ kind: 'month', ...monthPeriodKeyContaining(date, getPeriodPrefs().monthStartDay) });
   }, []);
 
   // Convenience: is this timestamp in the currently-visible range?
@@ -199,7 +206,7 @@ export function DateFilterProvider({ children }) {
       const d = new Date(date);
       return d >= range.start && d < range.end;
     },
-    [filter],
+    [filter, prefs],
   );
 
   // Universal filter function — called by every screen.
@@ -212,10 +219,10 @@ export function DateFilterProvider({ children }) {
         return d >= range.start && d < range.end;
       });
     },
-    [filter],
+    [filter, prefs],
   );
 
-  const range = useMemo(() => getRange(filter), [filter]);
+  const range = useMemo(() => getRange(filter), [filter, prefs]);
   const currentFyStartYear = useMemo(() => financialYearStartYear(), []);
   const isAtCurrentFy = filter.kind === 'fy' && filter.startYear >= currentFyStartYear;
 
@@ -224,6 +231,7 @@ export function DateFilterProvider({ children }) {
       filter,
       kind: filter.kind,
       label: labelFor(filter),
+      prefs,
       range,
       isAllTime: filter.kind === 'all',
       canShift: filter.kind === 'month' || filter.kind === 'week' || filter.kind === 'fy',
@@ -243,6 +251,7 @@ export function DateFilterProvider({ children }) {
     }),
     [
       filter,
+      prefs,
       range,
       isAtCurrentFy,
       currentFyStartYear,

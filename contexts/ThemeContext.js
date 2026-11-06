@@ -23,6 +23,7 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFonts, loadAsync as loadFontsAsync } from 'expo-font';
 import { Appearance, StyleSheet } from 'react-native';
+import { loadAmountsHidden, useAmountsHidden } from '../lib/privacy';
 
 import { colors as lightColors, darkColors } from '../lib/theme';
 import {
@@ -43,6 +44,10 @@ export { FONT_OPTIONS, DEFAULT_FONT_ID };
 const ThemeContext = createContext(null);
 
 export function ThemeProvider({ children }) {
+  // Money text is formatted while rendering, so a change to "hide amounts"
+  // has to re-render every screen. Nearly all of them read this context.
+  const amountsHidden = useAmountsHidden();
+  useEffect(() => { loadAmountsHidden(); }, []);
   const [mode, setMode] = useState('system');
   const [fontId, setFontIdState] = useState(DEFAULT_FONT_ID);
   const [systemScheme, setSystemScheme] = useState(
@@ -165,8 +170,10 @@ export function ThemeProvider({ children }) {
       fontsLoaded,
       setFontId,
       fontOptions: FONT_OPTIONS,
+      amountsHidden,
     }),
     [
+      amountsHidden,
       ready,
       fontsLoaded,
       mode,

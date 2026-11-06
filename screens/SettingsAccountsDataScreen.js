@@ -7,7 +7,6 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { radii, spacing } from '../lib/theme';
 import { withAlpha } from '../lib/colorAlpha';
-import GoogleAccountSection from './SettingsAccountScreen';
 
 export default function SettingsAccountsDataScreen({ navigation }) {
   const styles = useThemedStyles(makeStyles);
@@ -34,7 +33,7 @@ export default function SettingsAccountsDataScreen({ navigation }) {
       icon: 'tag',
       title: 'Categories',
       detail: `${categories.income?.length ?? 0} income · ${categories.expense?.length ?? 0} expense · ${categories.investment?.length ?? 0} investment`,
-      tint: '#0891b2',
+      tint: colors.accent.cyan,
     },
     {
       route: 'Accounts',
@@ -55,16 +54,14 @@ export default function SettingsAccountsDataScreen({ navigation }) {
       icon: 'repeat',
       title: 'Currency',
       detail: `${baseCurrency} base · ${Object.keys(fxRates ?? {}).length} FX rate${Object.keys(fxRates ?? {}).length === 1 ? '' : 's'}`,
-      tint: '#059669',
+      tint: colors.accent.income,
     },
   ];
 
   return (
     <FormScreen style={styles.screen} contentContainerStyle={styles.container}>
       <Text style={styles.heading}>Accounts & data</Text>
-      <Text style={styles.subtitle}>Identity, financial accounts, and currency.</Text>
-
-      <GoogleAccountSection />
+      <Text style={styles.subtitle}>Financial accounts, categories, and currency.</Text>
 
       <View style={styles.section}>
         <SectionHeader

@@ -28,13 +28,17 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
   blockWrites,
+  isWriteBlocked,
   readStoredJson,
   writeStored,
 } from '../lib/safeStorage';
+import { getTxStore } from '../lib/db';
+import { isEmptyPlan, planDiff } from '../lib/txRows';
 import { STORAGE_KEYS } from '../constants';
 import { roundMoney } from '../lib/currency';
 import { deleteVoiceNote } from '../lib/voiceNotes';
@@ -192,52 +196,144 @@ export function TransactionsProvider({ children }) {
     investment: setInvestments,
   }[type]);
 
-  // ---- Load persisted lists on mount ------------------------------------
+  // ---- Storage -----------------------------------------------------------
   //
-  // Each list loads on its own: one unreadable key must not stop the others
-  // from loading (they would then be overwritten with [] by the persist
-  // effects below). A key that can't be used is blocked from writes so its
-  // stored data survives — see lib/safeStorage.js.
+  // Transactions live in SQLite (one row each, see lib/txStore.js). The
+  // in-memory lists below are unchanged, so no screen needs to know. If SQLite
+  // is switched off or cannot open, the old JSON lists are used instead.
+  //
+  // `storeRef`      the SQLite store, or null in JSON mode
+  // `persistedRef`  the list objects last written, used to work out which rows
+  //                 changed. null means "unknown, rewrite this type in full".
+  const storeRef = useRef(null);
+  const persistedRef = useRef({ expense: [], income: [], investment: [] });
+  const latestRef = useRef({ expense: [], income: [], investment: [] });
+
+  // ---- Load persisted lists on mount ------------------------------------
   useEffect(() => {
-    const loadList = async (key, setList) => {
+    const keyFor = {
+      expense: STORAGE_KEYS.expenses,
+      income: STORAGE_KEYS.income,
+      investment: STORAGE_KEYS.investments,
+    };
+    const setFor = { expense: setExpenses, income: setIncome, investment: setInvestments };
+
+    // JSON mode. Each list loads on its own: one unreadable key must not stop
+    // the others from loading (they would then be overwritten with [] by the
+    // persist effects below). A key that can't be used is blocked from writes
+    // so its stored data survives — see lib/safeStorage.js.
+    const loadJsonList = async (type) => {
       try {
-        const raw = await readStoredJson(key);
+        const raw = await readStoredJson(keyFor[type]);
         if (!raw) return;
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed)) throw new Error('expected an array');
-        setList(parsed.map(normalizeTx));
+        setFor[type](parsed.map(normalizeTx));
       } catch (e) {
-        console.warn(`Failed to load ${key}:`, e);
-        blockWrites(key);
+        console.warn(`Failed to load ${keyFor[type]}:`, e);
+        blockWrites(keyFor[type]);
       }
     };
+
+    // First run on SQLite: move the old JSON lists in, once. The JSON keys
+    // are left untouched as a backup. Throws when a legacy list is unusable,
+    // which drops us into JSON mode so nothing is lost or overwritten.
+    const importLegacyJson = async (store) => {
+      if (await store.hasImportedLegacy()) return;
+      const lists = { expense: [], income: [], investment: [] };
+      for (const type of TYPES) {
+        const raw = await readStoredJson(keyFor[type], { blockOnCorrupt: true });
+        if (isWriteBlocked(keyFor[type])) throw new Error(`legacy ${type} data unreadable`);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) throw new Error(`legacy ${type} data is not a list`);
+        lists[type] = parsed.map(normalizeTx);
+      }
+      await store.importLegacy(lists);
+    };
+
     (async () => {
-      await Promise.all([
-        loadList(STORAGE_KEYS.expenses, setExpenses),
-        loadList(STORAGE_KEYS.income, setIncome),
-        loadList(STORAGE_KEYS.investments, setInvestments),
-      ]);
+      let store = null;
+      try {
+        store = await getTxStore();
+        if (store) await importLegacyJson(store);
+      } catch (e) {
+        console.warn('SQLite setup failed, using JSON storage:', e);
+        store = null;
+      }
+
+      if (store) {
+        try {
+          const stored = await store.loadAll();
+          const lists = {
+            expense: stored.expense.map(normalizeTx),
+            income: stored.income.map(normalizeTx),
+            investment: stored.investment.map(normalizeTx),
+          };
+          persistedRef.current = lists;
+          storeRef.current = store;
+          setExpenses(lists.expense);
+          setIncome(lists.income);
+          setInvestments(lists.investment);
+          setReady(true);
+          return;
+        } catch (e) {
+          console.warn('SQLite load failed, using JSON storage:', e);
+        }
+      }
+
+      await Promise.all(TYPES.map(loadJsonList));
       setReady(true);
     })();
   }, []);
 
-  // ---- Auto-persist each list independently. Writing three separate keys
-  //      keeps a per-type failure from clobbering the other two. ----------
+  // ---- Auto-persist each list independently -------------------------------
+  //
+  // SQLite: write only the rows that changed. If a write fails, the type is
+  // marked unknown and the next change rewrites it in full, so a failed save
+  // can't leave the database behind the screen.
+  // JSON: rewrite the whole key (writing three keys keeps a per-type failure
+  // from clobbering the other two).
+  const persist = useCallback((type, list, key) => {
+    const store = storeRef.current;
+    if (!store) {
+      writeStored(key, JSON.stringify(list))
+        .catch((e) => console.warn(`Save ${type} failed:`, e));
+      return;
+    }
+    const before = persistedRef.current[type];
+    persistedRef.current[type] = list;
+    const write = before == null
+      ? store.syncType(type, list)
+      : (() => {
+        const plan = planDiff(before, list);
+        return isEmptyPlan(plan) ? null : store.applyDiff(type, plan);
+      })();
+    latestRef.current[type] = list;
+    if (write) {
+      write.catch((e) => {
+        console.warn(`Save ${type} failed:`, e);
+        persistedRef.current[type] = null;
+        // Try once to bring the database fully in line with the screen.
+        const latest = latestRef.current[type];
+        store.syncType(type, latest)
+          .then(() => {
+            if (persistedRef.current[type] === null) persistedRef.current[type] = latest;
+          })
+          .catch((e2) => console.warn(`Resync ${type} failed:`, e2));
+      });
+    }
+  }, []);
+
   useEffect(() => {
-    if (!ready) return;
-    writeStored(STORAGE_KEYS.expenses, JSON.stringify(expenses))
-      .catch((e) => console.warn('Save expenses failed:', e));
-  }, [expenses, ready]);
+    if (ready) persist('expense', expenses, STORAGE_KEYS.expenses);
+  }, [expenses, ready, persist]);
   useEffect(() => {
-    if (!ready) return;
-    writeStored(STORAGE_KEYS.income, JSON.stringify(income))
-      .catch((e) => console.warn('Save income failed:', e));
-  }, [income, ready]);
+    if (ready) persist('income', income, STORAGE_KEYS.income);
+  }, [income, ready, persist]);
   useEffect(() => {
-    if (!ready) return;
-    writeStored(STORAGE_KEYS.investments, JSON.stringify(investments))
-      .catch((e) => console.warn('Save investments failed:', e));
-  }, [investments, ready]);
+    if (ready) persist('investment', investments, STORAGE_KEYS.investments);
+  }, [investments, ready, persist]);
 
   // ---- CRUD -------------------------------------------------------------
   //

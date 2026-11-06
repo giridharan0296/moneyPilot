@@ -155,10 +155,10 @@ export default function PreviewSummaryModal({
         >
           {/* --- Cash flow --- */}
           {cf && (
-            <Section title="Cash flow" styles={styles} tint="#0ea5e9">
+            <Section title="Cash flow" styles={styles} tint={themeColors.accent.sky}>
               <Row styles={styles} label="Period" value={cf.period_current}     />
-              <Row styles={styles} label="Income (this month)"  value={fmt(cf.income_current, currency)}   tint="#059669" />
-              <Row styles={styles} label="Expense (this month)" value={fmt(cf.expense_current, currency)}  tint="#dc2626" />
+              <Row styles={styles} label="Income (this month)"  value={fmt(cf.income_current, currency)}   tint={themeColors.accent.income} />
+              <Row styles={styles} label="Expense (this month)" value={fmt(cf.expense_current, currency)}  tint={themeColors.accent.expense} />
               <Row styles={styles} label="Savings (this month)" value={fmt(cf.savings_current, currency)} />
               {cf.savings_rate_pct != null && (
                 <Row styles={styles} label="Savings rate" value={`${cf.savings_rate_pct}%`} />
@@ -173,7 +173,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Expenses by category --- */}
           {summary.expenses_by_category_current?.length > 0 && (
-            <Section title="Expenses by category (this month)" styles={styles} tint="#dc2626">
+            <Section title="Expenses by category (this month)" styles={styles} tint={themeColors.accent.expense}>
               {summary.expenses_by_category_current.map((c) => (
                 <Row key={c.label} styles={styles} label={c.label} value={fmt(c.amount, currency)} />
               ))}
@@ -182,7 +182,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Income by category --- */}
           {summary.income_by_category_current?.length > 0 && (
-            <Section title="Income by category (this month)" styles={styles} tint="#059669">
+            <Section title="Income by category (this month)" styles={styles} tint={themeColors.accent.income}>
               {summary.income_by_category_current.map((c) => (
                 <Row key={c.label} styles={styles} label={c.label} value={fmt(c.amount, currency)} />
               ))}
@@ -191,14 +191,14 @@ export default function PreviewSummaryModal({
 
           {/* --- Budgets --- */}
           {summary.budgets?.length > 0 && (
-            <Section title="Budgets" styles={styles} tint="#f59e0b">
+            <Section title="Budgets" styles={styles} tint={themeColors.accent.warning}>
               {summary.budgets.map((b, i) => (
                 <Row
                   key={`${b.label}-${i}`}
                   styles={styles}
                   label={`${b.label} (${b.period})`}
                   value={`${fmt(b.spent, currency)} / ${fmt(b.limit, currency)}  ·  ${b.pct_used}%  ·  ${b.status}`}
-                  tint={b.status === 'over' ? '#dc2626' : b.status === 'near_limit' ? '#d97706' : undefined}
+                  tint={b.status === 'over' ? themeColors.accent.expense : b.status === 'near_limit' ? themeColors.accent.gold : undefined}
                 />
               ))}
             </Section>
@@ -206,7 +206,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Goals --- */}
           {summary.goals?.length > 0 && (
-            <Section title="Goals" styles={styles} tint="#059669">
+            <Section title="Goals" styles={styles} tint={themeColors.accent.income}>
               {summary.goals.map((g, i) => (
                 <Row
                   key={`${g.name}-${i}`}
@@ -220,7 +220,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Loans --- */}
           {summary.loans?.length > 0 && (
-            <Section title="Loans" styles={styles} tint="#7c3aed">
+            <Section title="Loans" styles={styles} tint={themeColors.accent.violet}>
               {summary.loans.map((l, i) => (
                 <View key={`${l.label}-${i}`} style={styles.loanBlock}>
                   <Text style={styles.loanLabel}>{l.label} · {l.kind}</Text>
@@ -246,7 +246,7 @@ export default function PreviewSummaryModal({
                     styles={styles}
                     label="Unrealised P&L"
                     value={`${fmt(summary.investments.portfolio.unrealized_pnl, currency)}${summary.investments.portfolio.pnl_pct != null ? `  ·  ${summary.investments.portfolio.pnl_pct}%` : ''}`}
-                    tint={summary.investments.portfolio.unrealized_pnl >= 0 ? '#059669' : '#dc2626'}
+                    tint={summary.investments.portfolio.unrealized_pnl >= 0 ? themeColors.accent.income : themeColors.accent.expense}
                   />
                 </>
               )}
@@ -271,16 +271,16 @@ export default function PreviewSummaryModal({
 
           {/* --- Net worth --- */}
           {summary.net_worth && (
-            <Section title="Net worth" styles={styles} tint="#14b8a6">
-              <Row styles={styles} label="Assets"      value={fmt(summary.net_worth.assets_total, currency)}      tint="#059669" />
-              <Row styles={styles} label="Liabilities" value={fmt(summary.net_worth.liabilities_total, currency)} tint="#dc2626" />
+            <Section title="Net worth" styles={styles} tint={themeColors.accent.teal}>
+              <Row styles={styles} label="Assets"      value={fmt(summary.net_worth.assets_total, currency)}      tint={themeColors.accent.income} />
+              <Row styles={styles} label="Liabilities" value={fmt(summary.net_worth.liabilities_total, currency)} tint={themeColors.accent.expense} />
               <Row styles={styles} label="Net worth"   value={fmt(summary.net_worth.net_worth, currency)} />
               {summary.net_worth.trend_30d_pct != null && (
                 <Row
                   styles={styles}
                   label="30-day trend"
                   value={`${summary.net_worth.trend_30d_pct >= 0 ? '+' : ''}${summary.net_worth.trend_30d_pct}%`}
-                  tint={summary.net_worth.trend_30d_pct >= 0 ? '#059669' : '#dc2626'}
+                  tint={summary.net_worth.trend_30d_pct >= 0 ? themeColors.accent.income : themeColors.accent.expense}
                 />
               )}
             </Section>
@@ -288,7 +288,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Recurring --- */}
           {summary.recurring && (
-            <Section title="Recurring rules" styles={styles} tint="#f59e0b">
+            <Section title="Recurring rules" styles={styles} tint={themeColors.accent.warning}>
               <Row styles={styles} label="Total"  value={String(summary.recurring.total_rules)} />
               <Row styles={styles} label="Active" value={String(summary.recurring.active)} />
             </Section>
@@ -296,7 +296,7 @@ export default function PreviewSummaryModal({
 
           {/* --- What's NOT sent --- (explicit reassurance) */}
           <View style={styles.privacyNote}>
-            <AppIcon name="check" size={14} color="#059669" strokeWidth={2.4} />
+            <AppIcon name="check" size={14} color={themeColors.accent.income} strokeWidth={2.4} />
             <Text style={styles.privacyNoteText}>
               Never sent: individual transactions, account numbers, voice
               notes, notes/tags on transactions, personally identifying
@@ -439,11 +439,11 @@ const makeStyles = (c) => ({
     marginTop: 4,
     marginBottom: 12,
     borderRadius: 10,
-    backgroundColor: '#059669' + '14',
+    backgroundColor: c.accent.income + '14',
     borderWidth: 1,
-    borderColor: '#059669' + '33',
+    borderColor: c.accent.income + '33',
   },
-  privacyNoteText: { flex: 1, color: '#065f46', fontSize: 12, lineHeight: 17 },
+  privacyNoteText: { flex: 1, color: c.state.successSurfaceText, fontSize: 12, lineHeight: 17 },
 
   rawToggle: {
     flexDirection: 'row',
@@ -482,7 +482,7 @@ const makeStyles = (c) => ({
     borderRadius: 12,
   },
   footerBtnPrimary:      { backgroundColor: '#6366f1' },
-  footerBtnPrimaryLabel: { color: '#fff', fontWeight: '800', fontSize: 14 },
+  footerBtnPrimaryLabel: { color: c.text.onHero, fontWeight: '800', fontSize: 14 },
   footerBtnGhost:        { backgroundColor: c.bg.surfaceAlt, borderWidth: 1, borderColor: c.border.subtle },
   footerBtnGhostLabel:   { color: c.text.primary, fontWeight: '700', fontSize: 14 },
 });

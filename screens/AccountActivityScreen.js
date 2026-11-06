@@ -307,8 +307,8 @@ export default function AccountActivityScreen() {
               <VisualEmptyState
                 icon="pie-chart"
                 title="No outflows in this period"
-                body="Change the period filter or record a transaction to see where money went."
-                tint="#dc2626"
+                body="Change the period or add a transaction."
+                tint={colors.accent.expense}
               />
             ) : (
               <PieBreakdownView

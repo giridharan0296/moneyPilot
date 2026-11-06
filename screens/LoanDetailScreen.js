@@ -142,7 +142,14 @@ function buildPrepaymentPlan(loan) {
   };
 }
 
+const LOAN_TABS = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'plan', label: 'Prepay plan' },
+  { id: 'history', label: 'History' },
+];
+
 export default function LoanDetailScreen({ route, navigation }) {
+  const themeColors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
   const {
     findLoan,
@@ -165,6 +172,7 @@ export default function LoanDetailScreen({ route, navigation }) {
 
   const initialMode = route?.params?.mode === 'new' ? 'new' : 'view';
   const [mode, setMode] = useState(initialMode);
+  const [tab, setTab] = useState('overview');
   const [loanId, setLoanId] = useState(route?.params?.loanId ?? null);
   const loan = loanId ? findLoan(loanId) : null;
 
@@ -243,23 +251,15 @@ export default function LoanDetailScreen({ route, navigation }) {
     const message =
       `This loan started earlier. Record ${dueDates.length} paid EMI${dueDates.length === 1 ? '' : 's'} (${amountDescription}) through today?\n\nThis updates loan outstanding, timeline, and interest expense entries.`;
 
-    // Multi-button Alert.alert is unreliable on react-native-web.
-    let confirmed = false;
-    if (Platform.OS === 'web') {
-      // eslint-disable-next-line no-alert
-      confirmed = typeof window !== 'undefined'
-        && window.confirm(`${title}\n\n${message}`);
-    } else {
-      confirmed = await new Promise((resolve) => {
-        Alert.alert(title, message, [
-          { text: 'Not yet', style: 'cancel', onPress: () => resolve(false) },
-          {
-            text: `Record ${dueDates.length} EMI${dueDates.length === 1 ? '' : 's'}`,
-            onPress: () => resolve(true),
-          },
-        ]);
-      });
-    }
+    const confirmed = await new Promise((resolve) => {
+      Alert.alert(title, message, [
+        { text: 'Not yet', style: 'cancel', onPress: () => resolve(false) },
+        {
+          text: `Record ${dueDates.length} EMI${dueDates.length === 1 ? '' : 's'}`,
+          onPress: () => resolve(true),
+        },
+      ]);
+    });
 
     if (!confirmed) {
       showToast('Loan added', { variant: 'success', duration: 1500 });
@@ -421,22 +421,15 @@ export default function LoanDetailScreen({ route, navigation }) {
     const message =
       `Record ${pendingBackfillDates.length} paid EMI${pendingBackfillDates.length === 1 ? '' : 's'} (${amountDescription}) through today?\n\nUse this only if you have not logged those EMIs yet.`;
 
-    let confirmed = false;
-    if (Platform.OS === 'web') {
-      // eslint-disable-next-line no-alert
-      confirmed = typeof window !== 'undefined'
-        && window.confirm(`${title}\n\n${message}`);
-    } else {
-      confirmed = await new Promise((resolve) => {
-        Alert.alert(title, message, [
-          { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
-          {
-            text: `Record ${pendingBackfillDates.length}`,
-            onPress: () => resolve(true),
-          },
-        ]);
-      });
-    }
+    const confirmed = await new Promise((resolve) => {
+      Alert.alert(title, message, [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        {
+          text: `Record ${pendingBackfillDates.length}`,
+          onPress: () => resolve(true),
+        },
+      ]);
+    });
     if (!confirmed) return;
 
     const result = backfillPaidEmis(loan.id);
@@ -492,6 +485,81 @@ export default function LoanDetailScreen({ route, navigation }) {
           </View>
         </View>
 
+        {/* Actions */}
+        {loan.status !== 'closed' && (
+          <>
+            <View style={styles.actionsRow}>
+              <ActionBtn label="Log EMI"     icon="upload"       onPress={() => setEmiModal(true)} />
+              <ActionBtn
+                label="Prepay"
+                icon="zap"
+                onPress={() => {
+                  setPlannedPrepayAmount(null);
+                  setPrepayModal(true);
+                }}
+              />
+              <ActionBtn label="Update rate" icon="trending-up"  onPress={() => setRateModal(true)} />
+            </View>
+            <View style={styles.actionsRow}>
+              <ActionBtn label="Edit"        icon="edit-3"       onPress={() => setEditModal(true)} />
+              <ActionBtn
+                label="Open in Calc"
+                icon="calculator"
+                onPress={() =>
+                  navigation.navigate('EMICalculator', {
+                    loanSeed: buildCalcSeed(loan),
+                  })
+                }
+              />
+              {canBackfillEmis ? (
+                <ActionBtn label="Backfill EMIs" icon="repeat" onPress={handleBackfillEmis} />
+              ) : (
+                <ActionBtn label="Close" icon="flag" onPress={handleClose} />
+              )}
+            </View>
+            {canBackfillEmis && (
+              <View style={styles.actionsRow}>
+                <ActionBtn label="Close" icon="flag" onPress={handleClose} />
+              </View>
+            )}
+          </>
+        )}
+        <View style={styles.actionsRow}>
+          {loan.status === 'closed' && (
+            <ActionBtn
+              label="Open in Calc"
+              icon="calculator"
+              onPress={() =>
+                navigation.navigate('EMICalculator', {
+                  loanSeed: buildCalcSeed(loan),
+                })
+              }
+            />
+          )}
+          <ActionBtn label="Delete" icon="trash-2" onPress={handleDelete} danger />
+        </View>
+
+        {/* Tabs: keep the page short instead of one long scroll */}
+        <View style={styles.tabBar} accessibilityRole="tablist">
+          {LOAN_TABS.map((t) => {
+            const selected = tab === t.id;
+            return (
+              <TouchableOpacity
+                key={t.id}
+                style={[styles.tabBtn, selected && styles.tabBtnActive]}
+                onPress={() => setTab(t.id)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected }}
+                accessibilityLabel={t.id === 'history' ? `History, ${sortedEvents.length} events` : t.label}
+              >
+                <Text style={[styles.tabText, selected && styles.tabTextActive]}>{t.label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {tab === 'overview' && (
+          <>
         {/* Details card */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Details</Text>
@@ -534,6 +602,11 @@ export default function LoanDetailScreen({ route, navigation }) {
           )}
         </View>
 
+          </>
+        )}
+
+        {tab === 'plan' && (
+          <>
         {prepaymentPlan && (
           <View style={styles.card}>
             <View style={styles.cardTitleRow}>
@@ -611,67 +684,21 @@ export default function LoanDetailScreen({ route, navigation }) {
           </View>
         )}
 
-        {/* Actions */}
-        {loan.status !== 'closed' && (
-          <>
-            <View style={styles.actionsRow}>
-              <ActionBtn label="Log EMI"     icon="upload"       onPress={() => setEmiModal(true)} />
-              <ActionBtn
-                label="Prepay"
-                icon="zap"
-                onPress={() => {
-                  setPlannedPrepayAmount(null);
-                  setPrepayModal(true);
-                }}
-              />
-              <ActionBtn label="Update rate" icon="trending-up"  onPress={() => setRateModal(true)} />
-            </View>
-            <View style={styles.actionsRow}>
-              <ActionBtn label="Edit"        icon="edit-3"       onPress={() => setEditModal(true)} />
-              <ActionBtn
-                label="Open in Calc"
-                icon="calculator"
-                onPress={() =>
-                  navigation.navigate('EMICalculator', {
-                    loanSeed: buildCalcSeed(loan),
-                  })
-                }
-              />
-              {canBackfillEmis ? (
-                <ActionBtn label="Backfill EMIs" icon="repeat" onPress={handleBackfillEmis} />
-              ) : (
-                <ActionBtn label="Close" icon="flag" onPress={handleClose} />
-              )}
-            </View>
-            {canBackfillEmis && (
-              <View style={styles.actionsRow}>
-                <ActionBtn label="Close" icon="flag" onPress={handleClose} />
-              </View>
+            {!prepaymentPlan && (
+              <InfoCallout icon="info" title="No prepayment plan yet" body="A plan is available once the loan has an outstanding balance and a monthly EMI." compact />
             )}
           </>
         )}
-        <View style={styles.actionsRow}>
-          {loan.status === 'closed' && (
-            <ActionBtn
-              label="Open in Calc"
-              icon="calculator"
-              onPress={() =>
-                navigation.navigate('EMICalculator', {
-                  loanSeed: buildCalcSeed(loan),
-                })
-              }
-            />
-          )}
-          <ActionBtn label="Delete" icon="trash-2" onPress={handleDelete} danger />
-        </View>
 
+        {tab === 'history' && (
+          <>
         {/* Timeline */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Timeline ({sortedEvents.length} events)</Text>
           <InfoCallout
             icon="info"
             title="How entries affect your numbers"
-            body="Historical EMIs still reduce the loan. Only payments on or after the account opening date affect account balances and reports."
+            body="Past EMIs reduce the loan. Only those after the account’s opening date change balances."
             compact
           />
           {sortedEvents.map((evt) => (
@@ -706,6 +733,8 @@ export default function LoanDetailScreen({ route, navigation }) {
             />
           ))}
         </View>
+          </>
+        )}
       </ScrollView>
 
       {/* Log EMI modal */}
@@ -786,12 +815,12 @@ export default function LoanDetailScreen({ route, navigation }) {
       {/* Edit modal */}
       <Modal visible={editModal} transparent animationType="slide" onRequestClose={() => setEditModal(false)}>
         <View style={styles.modalBackdrop}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setEditModal(false)} />
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setEditModal(false)} accessibilityRole="button" accessibilityLabel="Close" />
           <SafeAreaView style={styles.modalSheet}>
             <View style={styles.modalHandle} />
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Edit loan</Text>
-              <TouchableOpacity onPress={() => setEditModal(false)}>
+              <TouchableOpacity onPress={() => setEditModal(false)} accessibilityRole="button" accessibilityLabel="Close edit loan">
                 <Text style={styles.modalClose}>Done</Text>
               </TouchableOpacity>
             </View>
@@ -807,7 +836,7 @@ export default function LoanDetailScreen({ route, navigation }) {
                 style={styles.fixSetupLink}
               >
                 <View style={styles.fixSetupLinkTitleRow}>
-                  <AppIcon name="wrench" size={14} color="#1e3a8a" strokeWidth={2.1} />
+                  <AppIcon name="wrench" size={14} color={themeColors.state.warningSurfaceText} strokeWidth={2.1} />
                   <Text style={styles.fixSetupLinkTitle}>Wrong principal, rate, or date?</Text>
                 </View>
                 <Text style={styles.fixSetupLinkSub}>
@@ -857,12 +886,14 @@ function DetailRow({ label, value }) {
 function ActionBtn({ label, icon, onPress, danger }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const tint = danger ? '#dc2626' : themeColors.text.primary;
+  const tint = danger ? themeColors.accent.expense : themeColors.text.primary;
   return (
     <TouchableOpacity
       onPress={onPress}
       activeOpacity={0.7}
       style={[styles.actionBtn, danger && styles.actionBtnDanger]}
+      accessibilityRole="button"
+      accessibilityLabel={label}
     >
       <View style={styles.actionIconWrap}>
         <AppIcon name={icon} size={18} color={tint} strokeWidth={2.1} />
@@ -926,7 +957,7 @@ function EventRow({ event, historical, onDelete }) {
         {event.note ? <Text style={styles.eventNote}>{event.note}</Text> : null}
       </View>
       {event.kind !== 'disburse' && (
-        <TouchableOpacity onPress={onDelete} hitSlop={12} style={styles.eventDelete}>
+        <TouchableOpacity onPress={onDelete} hitSlop={12} style={styles.eventDelete} accessibilityRole="button" accessibilityLabel={`Delete ${meta.label} event`}>
           <AppIcon name="x" size={14} color={themeColors.text.secondary} strokeWidth={2.4} />
         </TouchableOpacity>
       )}
@@ -959,6 +990,7 @@ function AmountModal({
   visible, title, submitLabel, accent, placeholder, maxAmount, accounts = [],
   defaultAccountId, allowStatementInterest = false, onSubmit, onClose,
 }) {
+  const themeColors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(new Date());
@@ -1015,7 +1047,7 @@ function AmountModal({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.modalBackdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
         <SafeAreaView style={styles.modalSheet}>
           <View style={styles.modalHandle} />
           <View style={styles.modalHeader}>
@@ -1033,7 +1065,7 @@ function AmountModal({
                 onChangeText={setAmount}
                 keyboardType="numeric"
                 placeholder={placeholder || 'e.g. 21500'}
-                placeholderTextColor="#9ca3af"
+                placeholderTextColor={themeColors.text.muted}
                 autoFocus
               />
             </AmountCalculatorButton>
@@ -1051,7 +1083,7 @@ function AmountModal({
               <Text style={styles.modalDateText}>{formatDate(date.toISOString())}</Text>
               <Text style={styles.modalHint}>tap to change</Text>
             </TouchableOpacity>
-            {(showPicker || Platform.OS === 'web') && (
+            {showPicker && (
               <DateTimePicker
                 value={date}
                 mode="date"
@@ -1073,7 +1105,7 @@ function AmountModal({
                   onChangeText={setStatementInterest}
                   keyboardType="numeric"
                   placeholder="e.g. 20439.35"
-                  placeholderTextColor="#9ca3af"
+                  placeholderTextColor={themeColors.text.muted}
                 />
                 <Text style={styles.modalHint}>
                   Enter the interest portion from your bank statement, paise included (e.g. 9862.73), to match it exactly. The rest of the payment is principal.
@@ -1087,7 +1119,7 @@ function AmountModal({
               value={note}
               onChangeText={setNote}
               placeholder='e.g. via NEFT'
-              placeholderTextColor="#9ca3af"
+              placeholderTextColor={themeColors.text.muted}
             />
 
             <TouchableOpacity
@@ -1107,6 +1139,7 @@ function AmountModal({
 // Prepay modal — same body as AmountModal but with an adjustmentMode chip
 // row so the user records whether the bank shortens tenure or reduces EMI.
 function PrepayModal({ visible, maxAmount, defaultEmi, initialAmount, accounts = [], defaultAccountId, showInterestCreditDate = false, onSubmit, onClose }) {
+  const themeColors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
   const [amount, setAmount] = useState('');
   const [date, setDate]     = useState(new Date());
@@ -1158,7 +1191,7 @@ function PrepayModal({ visible, maxAmount, defaultEmi, initialAmount, accounts =
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.modalBackdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
         <SafeAreaView style={styles.modalSheet}>
           <View style={styles.modalHandle} />
           <View style={styles.modalHeader}>
@@ -1176,7 +1209,7 @@ function PrepayModal({ visible, maxAmount, defaultEmi, initialAmount, accounts =
                 onChangeText={setAmount}
                 keyboardType="numeric"
                 placeholder="e.g. 100000"
-                placeholderTextColor="#9ca3af"
+                placeholderTextColor={themeColors.text.muted}
                 autoFocus
               />
             </AmountCalculatorButton>
@@ -1221,7 +1254,7 @@ function PrepayModal({ visible, maxAmount, defaultEmi, initialAmount, accounts =
               <Text style={styles.modalDateText}>{formatDate(date.toISOString())}</Text>
               <Text style={styles.modalHint}>tap to change</Text>
             </TouchableOpacity>
-            {(showPicker || Platform.OS === 'web') && (
+            {showPicker && (
               <DateTimePicker
                 value={date}
                 mode="date"
@@ -1248,7 +1281,7 @@ function PrepayModal({ visible, maxAmount, defaultEmi, initialAmount, accounts =
                   </Text>
                   <Text style={styles.modalHint}>tap to set when SBI credited the prepay</Text>
                 </TouchableOpacity>
-                {(showCreditPicker || Platform.OS === 'web') && (
+                {showCreditPicker && (
                   <DateTimePicker
                     value={interestCreditDate || date}
                     mode="date"
@@ -1269,7 +1302,7 @@ function PrepayModal({ visible, maxAmount, defaultEmi, initialAmount, accounts =
               value={note}
               onChangeText={setNote}
               placeholder='e.g. bonus'
-              placeholderTextColor="#9ca3af"
+              placeholderTextColor={themeColors.text.muted}
             />
 
             <TouchableOpacity
@@ -1309,6 +1342,7 @@ function RepaymentAccountPicker({ accounts, selectedId, onSelect, accent }) {
 function RateChangeModal({
   visible, currentRate, currentEmi, currentTenure, onSubmit, onClose,
 }) {
+  const themeColors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
   const [newRateStr, setNewRateStr] = useState('');
   const [date, setDate]             = useState(new Date());
@@ -1351,7 +1385,7 @@ function RateChangeModal({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.modalBackdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
         <SafeAreaView style={styles.modalSheet}>
           <View style={styles.modalHandle} />
           <View style={styles.modalHeader}>
@@ -1376,7 +1410,7 @@ function RateChangeModal({
               onChangeText={setNewRateStr}
               keyboardType="numeric"
               placeholder='e.g. 9.25'
-              placeholderTextColor="#9ca3af"
+              placeholderTextColor={themeColors.text.muted}
               autoFocus
             />
             {direction && (
@@ -1437,7 +1471,7 @@ function RateChangeModal({
               value={note}
               onChangeText={setNote}
               placeholder='e.g. RBI repo rate hike'
-              placeholderTextColor="#9ca3af"
+              placeholderTextColor={themeColors.text.muted}
             />
 
             <TouchableOpacity
@@ -1469,6 +1503,7 @@ function RateChangeModal({
 //     actually dispatch — because the earlier "big red button" pattern gets
 //     tapped-through too easily.
 function FixSetupModal({ visible, loan, onClose, onSubmit }) {
+  const themeColors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
   const [principal, setPrincipal] = useState('');
   const [ratePct, setRatePct]     = useState('');
@@ -1534,7 +1569,7 @@ function FixSetupModal({ visible, loan, onClose, onSubmit }) {
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.modalBackdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
         <SafeAreaView style={styles.modalSheet}>
           <View style={styles.modalHandle} />
           <View style={styles.modalHeader}>
@@ -1561,7 +1596,7 @@ function FixSetupModal({ visible, loan, onClose, onSubmit }) {
             {hasHistory && (
               <View style={styles.fixWarnBannerStrong}>
                 <View style={styles.fixWarnTitleRow}>
-                  <AppIcon name="alert-triangle" size={14} color="#7f1d1d" strokeWidth={2.2} />
+                  <AppIcon name="alert-triangle" size={14} color={themeColors.state.errorText} strokeWidth={2.2} />
                   <Text style={styles.fixWarnTitleStrong}>
                     This loan has {nonDisburseEvents.length} recorded event
                     {nonDisburseEvents.length === 1 ? '' : 's'}
@@ -1582,7 +1617,7 @@ function FixSetupModal({ visible, loan, onClose, onSubmit }) {
               onChangeText={setPrincipal}
               keyboardType="numeric"
               placeholder='e.g. 2500000'
-              placeholderTextColor="#9ca3af"
+              placeholderTextColor={themeColors.text.muted}
             />
 
             <Text style={styles.modalLabel}>Initial interest rate (% p.a.)</Text>
@@ -1592,7 +1627,7 @@ function FixSetupModal({ visible, loan, onClose, onSubmit }) {
               onChangeText={setRatePct}
               keyboardType="numeric"
               placeholder='e.g. 8.35'
-              placeholderTextColor="#9ca3af"
+              placeholderTextColor={themeColors.text.muted}
             />
             {hasRateChange && (
               <Text style={styles.modalHint}>
@@ -1694,6 +1729,17 @@ function errorMessage(reason, result) {
 }
 
 const makeStyles = (c) => ({
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: c.bg.surfaceAlt,
+    borderRadius: 12,
+    padding: 3,
+    marginBottom: spacing.md,
+  },
+  tabBtn: { flex: 1, paddingVertical: 9, borderRadius: 10, alignItems: 'center' },
+  tabBtnActive: { backgroundColor: c.bg.surface },
+  tabText: { fontSize: 13, fontWeight: '700', color: c.text.secondary },
+  tabTextActive: { color: c.text.primary },
   screen: { flex: 1, backgroundColor: c.bg.canvas },
   container: { padding: spacing.lg, paddingBottom: 40 },
 
@@ -1708,7 +1754,7 @@ const makeStyles = (c) => ({
   heroTop: { flexDirection: 'row', alignItems: 'center', marginBottom: spacing.md },
   heroEmoji: {
     width: 44, height: 44, borderRadius: 22,
-    backgroundColor: '#fee2e2',
+    backgroundColor: c.state.errorSurface,
     alignItems: 'center', justifyContent: 'center',
     marginRight: spacing.md,
   },
@@ -1772,7 +1818,7 @@ const makeStyles = (c) => ({
     borderRadius: radii.md,
     backgroundColor: '#f59e0b',
   },
-  plannerBtnText: { color: '#fff', fontSize: 13, fontWeight: '800' },
+  plannerBtnText: { color: c.text.onHero, fontSize: 13, fontWeight: '800' },
   plannerActions: { marginTop: 14, gap: 10 },
   plannerPauseBtn: { alignItems: 'center', paddingVertical: 5 },
   plannerPauseText: { color: c.text.secondary, fontSize: 12, fontWeight: '700' },
@@ -1792,7 +1838,7 @@ const makeStyles = (c) => ({
     borderBottomColor: c.border.subtle,
   },
   plannerScheduleLabel: { color: c.text.secondary, fontSize: 12, fontWeight: '600' },
-  plannerScheduleValue: { color: '#d97706', fontSize: 13, fontWeight: '800' },
+  plannerScheduleValue: { color: c.accent.gold, fontSize: 13, fontWeight: '800' },
 
   actionsRow: {
     flexDirection: 'row', gap: 8, marginBottom: spacing.md,
@@ -1804,10 +1850,10 @@ const makeStyles = (c) => ({
     borderRadius: radii.lg, borderWidth: 1, borderColor: c.border.subtle,
     paddingVertical: spacing.md, alignItems: 'center',
   },
-  actionBtnDanger: { backgroundColor: '#fef2f2', borderColor: '#fecaca' },
+  actionBtnDanger: { backgroundColor: c.state.errorSurface, borderColor: c.accent.expense + '55' },
   actionIconWrap: { marginBottom: 2 },
   actionLabel: { fontSize: 12, fontWeight: '700', color: c.text.primary, marginTop: 4 },
-  actionLabelDanger: { color: '#dc2626' },
+  actionLabelDanger: { color: c.accent.expense },
 
   eventRow: {
     flexDirection: 'row', alignItems: 'flex-start',
@@ -1825,7 +1871,7 @@ const makeStyles = (c) => ({
   notFound: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   notFoundTitle: { fontSize: 16, fontWeight: '700', color: c.text.primary },
   notFoundBtn: { marginTop: spacing.md, padding: spacing.md },
-  notFoundBtnText: { color: '#2563eb', fontWeight: '700' },
+  notFoundBtnText: { color: c.accent.primary, fontWeight: '700' },
 
   // Modal shell — mirrors TransfersScreen's edit modal for consistency.
   modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' },
@@ -1844,7 +1890,7 @@ const makeStyles = (c) => ({
     borderBottomWidth: 1, borderBottomColor: c.border.subtle,
   },
   modalTitle: { fontSize: 16, fontWeight: '700', color: c.text.primary },
-  modalClose: { color: '#2563eb', fontWeight: '700', fontSize: 14 },
+  modalClose: { color: c.accent.primary, fontWeight: '700', fontSize: 14 },
   modalLabel: {
     fontSize: 12, fontWeight: '600', color: c.text.secondary,
     marginTop: 14, marginBottom: 6,
@@ -1868,7 +1914,7 @@ const makeStyles = (c) => ({
     marginTop: spacing.xl, paddingVertical: 14, borderRadius: 12,
     alignItems: 'center',
   },
-  modalSubmitText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+  modalSubmitText: { color: c.text.onHero, fontWeight: '700', fontSize: 15 },
 
   // Chip row for the adjustmentMode picker on Prepay + RateChange modals.
   chipRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 4 },
@@ -1877,42 +1923,42 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.surfaceAlt, borderWidth: 1, borderColor: c.border.subtle,
   },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
-  chipTextSelected: { color: '#fff' },
+  chipTextSelected: { color: c.text.onHero },
 
   // "Fix setup" entry point inside the Edit modal — muted amber so it
   // looks like a warning, not a normal call-to-action.
   fixSetupLink: {
-    backgroundColor: '#fef3c7',
+    backgroundColor: c.state.warningSurface,
     borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: '#fbbf24',
+    borderColor: c.accent.warning,
     padding: spacing.md,
     marginBottom: spacing.xl,
   },
   fixSetupLinkTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  fixSetupLinkTitle: { fontSize: 14, fontWeight: '700', color: '#78350f' },
-  fixSetupLinkSub:   { fontSize: 12, color: '#92400e', marginTop: 2 },
+  fixSetupLinkTitle: { fontSize: 14, fontWeight: '700', color: c.state.warningSurfaceText },
+  fixSetupLinkSub:   { fontSize: 12, color: c.state.warningSurfaceText, marginTop: 2 },
 
   // Warning banners inside FixSetupModal — the always-on amber one and
   // the stronger red-tinted one when the loan has post-disburse events.
   fixWarnBanner: {
-    backgroundColor: '#fef3c7',
+    backgroundColor: c.state.warningSurface,
     borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: '#fbbf24',
+    borderColor: c.accent.warning,
     padding: spacing.md,
     marginBottom: spacing.md,
   },
-  fixWarnTitle: { fontSize: 14, fontWeight: '700', color: '#78350f', marginBottom: 4 },
-  fixWarnBody:  { fontSize: 12, color: '#78350f', lineHeight: 17 },
+  fixWarnTitle: { fontSize: 14, fontWeight: '700', color: c.state.warningSurfaceText, marginBottom: 4 },
+  fixWarnBody:  { fontSize: 12, color: c.state.warningSurfaceText, lineHeight: 17 },
   fixWarnBannerStrong: {
-    backgroundColor: '#fee2e2',
+    backgroundColor: c.state.errorSurface,
     borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: '#f87171',
+    borderColor: c.accent.expense,
     padding: spacing.md,
     marginBottom: spacing.md,
   },
   fixWarnTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
-  fixWarnTitleStrong: { fontSize: 14, fontWeight: '700', color: '#991b1b', flexShrink: 1 },
+  fixWarnTitleStrong: { fontSize: 14, fontWeight: '700', color: c.state.errorText, flexShrink: 1 },
 });

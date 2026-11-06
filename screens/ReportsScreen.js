@@ -20,6 +20,7 @@ import {
 
 import AppIcon from '../components/AppIcon';
 import { PieBreakdownView } from '../components/CategoryPieChart';
+import { NATURES, summarizeByNature } from '../lib/nature';
 import CustomReportCard from '../components/CustomReportCard';
 import DateFilterBar from '../components/DateFilterBar';
 import TrendBarChart from '../components/TrendBarChart';
@@ -72,6 +73,7 @@ function animateExpand() {
 const DEFAULT_EXPANDED = {
   periodTotals: true,
   expenses: true,
+  nature: true,
   income: false,
   investments: false,
   broker: false,
@@ -169,6 +171,12 @@ export default function ReportsScreen() {
     [filtered.expenses, categories.expense, groupMode],
   );
 
+  // Amounts were already rewritten to base currency above.
+  const natureSplit = useMemo(
+    () => summarizeByNature(filtered.expenses, categories.expense, (t) => t.amount),
+    [filtered.expenses, categories.expense],
+  );
+
   const incomeBreakdown = useMemo(
     () => spendByGroup(filtered.income, groupMode, categories.income),
     [filtered.income, categories.income, groupMode],
@@ -246,7 +254,7 @@ export default function ReportsScreen() {
 
       <SectionHeader
         title="Selected period"
-        hint="Totals and breakdowns follow the date filter — pick Month, Week, FY, Custom, or All."
+        hint="Totals follow the date filter above."
       />
 
       <View style={styles.periodHeader}>
@@ -256,7 +264,7 @@ export default function ReportsScreen() {
 
       <ExpandableReportSection
         title="Period totals"
-        subtitle="Income, loan credits, spending, investing, and cash left for the selected range."
+        subtitle="Income, spending, investing and cash left."
         collapsedHint={`Cash left ${formatMoneyCurrency(Math.abs(stats.net), baseCurrency)} · ${rangeLabel}`}
         expanded={expanded.periodTotals}
         onToggle={() => toggleSection('periodTotals')}
@@ -331,6 +339,51 @@ export default function ReportsScreen() {
         emptyText="No expenses in this period."
         baseCurrency={baseCurrency}
       />
+
+      <ExpandableReportSection
+        title="Must pay, need and want"
+        subtitle={`${rangeLabel} · fixed, essential or optional.`}
+        collapsedHint={natureSplit.total > 0
+          ? `Must ${Math.round((natureSplit.must / natureSplit.total) * 100)}% · Need ${Math.round((natureSplit.need / natureSplit.total) * 100)}% · Want ${Math.round((natureSplit.want / natureSplit.total) * 100)}%`
+          : 'No expenses yet'}
+        expanded={expanded.nature}
+        onToggle={() => toggleSection('nature')}
+      >
+        {natureSplit.total <= 0 ? (
+          <VisualEmptyState
+            icon="pie-chart"
+            title="No expenses in this period"
+            body="Change the date range or add an expense to see this split."
+            tint="#dc2626"
+          />
+        ) : (
+          <View style={{ gap: 10 }}>
+            <View style={styles.natureBar}>
+              {NATURES.map((n) => (
+                natureSplit[n.id] > 0 ? <View key={n.id} style={{ flex: natureSplit[n.id], backgroundColor: n.color }} /> : null
+              ))}
+            </View>
+            {NATURES.map((n) => (
+              <View key={n.id} style={styles.natureRow}>
+                <View style={[styles.natureDot, { backgroundColor: n.color }]} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.natureLabel}>{n.label}</Text>
+                  <Text style={styles.natureSub}>
+                    {Math.round((natureSplit[n.id] / natureSplit.total) * 100)}% of spending
+                    {stats.income > 0 ? ` · ${Math.round((natureSplit[n.id] / stats.income) * 100)}% of income` : ''}
+                  </Text>
+                </View>
+                <Text style={[styles.natureAmount, { color: n.color }]}>
+                  {formatMoneyCurrency(natureSplit[n.id], baseCurrency)}
+                </Text>
+              </View>
+            ))}
+            <Text style={styles.natureSub}>
+              Set each category's nature in More → Accounts & data → Categories, or pick it on any single expense.
+            </Text>
+          </View>
+        )}
+      </ExpandableReportSection>
 
       <CategoryBreakdownCard
         expanded={expanded.income}
@@ -430,7 +483,7 @@ export default function ReportsScreen() {
 
       <SectionHeader
         title="Tax year (FY)"
-        hint="Indian financial year · browse past years or use the FY filter above for period breakdowns."
+        hint="Indian financial year. Browse past years below."
       />
 
       <ExpandableReportSection
@@ -495,8 +548,7 @@ export default function ReportsScreen() {
       </ExpandableReportSection>
 
       <Text style={styles.footnote}>
-        Custom report uses its own period. Selected period = date filter + group-by.
-        Tax year can browse any FY independently. The 12-month trend uses a fixed rolling window.
+        Custom report and Tax year pick their own period. The 12-month trend is always the last 12 months.
       </Text>
     </ScrollView>
   );
@@ -776,8 +828,8 @@ const makeStyles = (c) => ({
     borderColor: c.border.subtle,
   },
   groupChipSelected: {
-    backgroundColor: c.accent.primary ?? '#2563eb',
-    borderColor: c.accent.primary ?? '#2563eb',
+    backgroundColor: c.accent.primary ?? c.accent.primary,
+    borderColor: c.accent.primary ?? c.accent.primary,
   },
   groupChipText: {
     fontSize: 12,
@@ -785,7 +837,7 @@ const makeStyles = (c) => ({
     color: c.text.secondary,
   },
   groupChipTextSelected: {
-    color: '#fff',
+    color: c.text.onHero,
   },
 
   statGrid: {
@@ -848,7 +900,7 @@ const makeStyles = (c) => ({
     marginTop: 2,
   },
   fyCard: {
-    borderColor: c.accent.primary ?? '#2563eb',
+    borderColor: c.accent.primary ?? c.accent.primary,
     borderWidth: 1,
   },
   fyNavRow: {
@@ -926,6 +978,12 @@ const makeStyles = (c) => ({
     marginTop: spacing.sm,
   },
 
+  natureBar: { flexDirection: 'row', height: 10, borderRadius: 5, overflow: 'hidden', backgroundColor: c.bg.surfaceAlt },
+  natureRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  natureDot: { width: 10, height: 10, borderRadius: 5 },
+  natureLabel: { fontSize: 14, fontWeight: '700', color: c.text.primary },
+  natureSub: { fontSize: 11, color: c.text.secondary, lineHeight: 16 },
+  natureAmount: { fontSize: 14, fontWeight: '800' },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',

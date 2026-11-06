@@ -38,7 +38,7 @@ export default function AddTransactionModal({
   categories,
   accounts,
   accountGroups = [],
-  accentColor = '#2563eb',
+  accentColor = themeColors.accent.primary,
   type = null,
   title = 'Add transaction',
   submitLabel = 'Add',

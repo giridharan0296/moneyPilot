@@ -4,7 +4,6 @@ import {
   Animated,
   DeviceEventEmitter,
   PanResponder,
-  Platform,
   ScrollView,
   SectionList,
   Text,
@@ -32,6 +31,7 @@ import { useConfirmSheet } from '../contexts/ConfirmSheetContext';
 import { deleteVoiceNote } from '../lib/voiceNotes';
 import { radii, spacing, elevation, moneyText } from '../lib/theme';
 import { withAlpha } from '../lib/colorAlpha';
+import { isNature } from '../lib/nature';
 import {
   baseAmountOf,
   formatMoney as formatMoneyCurrency,
@@ -207,8 +207,10 @@ export default function TransactionsList({
   // widening would confuse users who chose a filter deliberately).
   const listRef = useRef(null);
   const focusedRef = useRef(false); // guard: only auto-scroll once per focusId
+  const focusMissToastedRef = useRef(false); // one "hidden by filter" toast per focusId
   useEffect(() => {
     focusedRef.current = false;
+    focusMissToastedRef.current = false;
   }, [focusId]);
 
   // ---- FAB "+" shortcut (from the parent Transactions screen) ----
@@ -386,6 +388,9 @@ export default function TransactionsList({
       currency: values.currency,
       fxRate: values.fxRate,
       amountInBase: values.amountInBase,
+      // Only an explicit must / need / want pick is stored; otherwise the
+      // category default applies when read (lib/nature.js).
+      ...(type === 'expense' && isNature(values.nature) ? { nature: values.nature } : {}),
       // Include brokerId ONLY for investment rows. Passing it through
       // on expense/income would clutter backups with meaningless
       // undefined fields; keeping this branch explicit also makes the
@@ -806,7 +811,7 @@ export default function TransactionsList({
                   </Text>
                 );
               })()}
-              {Platform.OS !== 'web' && item.voiceNote?.file && (
+              {item.voiceNote?.file && (
                 <View style={styles.rowVoiceWrap}>
                   {acc ? <Text style={styles.rowMetaDot}>·</Text> : null}
                   <VoicePlayer voiceNote={item.voiceNote} compact />
@@ -868,7 +873,17 @@ export default function TransactionsList({
         onContentSizeChange={() => {
           if (!focusId || focusedRef.current) return;
           const loc = findItemInDaySections(daySections, focusId);
-          if (!loc) return;
+          if (!loc) {
+            // The row isn't in the filtered list (date range, broker filter).
+            // Say so once instead of silently doing nothing.
+            if (daySections.length > 0 && !focusMissToastedRef.current) {
+              focusMissToastedRef.current = true;
+              showToast('That entry is hidden by your date or filter. Widen the date range to see it.', {
+                duration: 3500,
+              });
+            }
+            return;
+          }
           focusedRef.current = true;
           const focusedItem = daySections[loc.sectionIndex]?.data?.[loc.itemIndex];
           setTimeout(() => {
@@ -958,6 +973,7 @@ export default function TransactionsList({
             </View>
           ) : (
             <EmptyState
+              hero={items.length === 0}
               icon={t.emptyIcon}
               tint={resolvedAccentColor}
               title={
@@ -1286,7 +1302,7 @@ function buildDeleteLabel(item, categories, fallbackCategory) {
 
 const makeStyles = (c) => ({
   root: { flex: 1, backgroundColor: c.bg.canvas },
-  listContent: { padding: spacing.xl, paddingBottom: 60 },
+  listContent: { padding: spacing.xl, paddingBottom: 110 },
 
   totalCard: {
     backgroundColor: c.bg.surface,
@@ -1372,7 +1388,7 @@ const makeStyles = (c) => ({
     gap: 3,
   },
   deleteBehindText: {
-    color: '#fff',
+    color: c.text.onHero,
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.4,

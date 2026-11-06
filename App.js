@@ -67,7 +67,6 @@ import { stackTabListeners } from './lib/navigationTabReset';
 
 import DashboardScreen        from './screens/DashboardScreen';
 import TransactionsScreen     from './screens/TransactionsScreen';
-import LoansRedirectScreen    from './screens/LoansRedirectScreen';
 import InvestmentsScreen      from './screens/InvestmentsScreen';
 import AdvancedSettingsScreen from './screens/SettingsScreen';
 import SettingsAppearanceScreen from './screens/SettingsAppearanceScreen';
@@ -80,10 +79,13 @@ import DataHealthScreen       from './screens/DataHealthScreen';
 import ActivityTimelineScreen from './screens/ActivityTimelineScreen';
 import BrokersScreen          from './screens/BrokersScreen';
 import SettingsCurrencyScreen from './screens/SettingsCurrencyScreen';
+import SettingsRemindersScreen from './screens/SettingsRemindersScreen';
 // v4 restructure — MoreMenuScreen absorbs the old Analysis + Tools menus
 // into a single sectioned hub. ToolsMenuScreen + AnalysisMenuScreen were
 // deleted; if you need to recover them, see git history for App.js v3.
 import MoreMenuScreen             from './screens/MoreMenuScreen';
+import SettingsHubScreen          from './screens/SettingsHubScreen';
+import SettingsPeriodsScreen      from './screens/SettingsPeriodsScreen';
 import FinancialToolsScreen       from './screens/FinancialToolsScreen';
 import InsightsScreen             from './screens/InsightsScreen';
 import EMICalculatorScreenBase   from './screens/EMICalculatorScreen';
@@ -92,6 +94,7 @@ import ImportTransactionsScreen  from './screens/ImportTransactionsScreen';
 import ImportBankStatementScreen from './screens/ImportBankStatementScreen';
 import ReceiptImportScreen from './screens/ReceiptImportScreen';
 import RecurringTransactionsScreen from './screens/RecurringTransactionsScreen';
+import PlannedPaymentsScreen from './screens/PlannedPaymentsScreen';
 import PlansScreen               from './screens/PlansScreen';
 import PlanScreen                from './screens/PlanScreen';
 import TransfersRedirectScreen   from './screens/TransfersRedirectScreen';
@@ -111,19 +114,27 @@ import PortfolioScreen        from './screens/PortfolioScreen';
 import PortfolioBalanceScreen from './screens/PortfolioBalanceScreen';
 import MarketAllocationScreen from './screens/MarketAllocationScreen';
 import ImportHoldingsScreen   from './screens/ImportHoldingsScreen';
+import WealthScreen from './screens/WealthScreen';
 import NetWorthScreen         from './screens/NetWorthScreen';
 import LoanDetailScreen       from './screens/LoanDetailScreen';
+import LoansScreen            from './screens/LoansScreen';
 import WelcomeScreen          from './screens/WelcomeScreen';
+import SetupWizardScreen      from './screens/SetupWizardScreen';
 
 import AppIcon                  from './components/AppIcon';
 import AccountNetWorthSync      from './components/AccountNetWorthSync';
 import PortfolioNetWorthSync    from './components/PortfolioNetWorthSync';
 import GoldChitNetWorthSync     from './components/GoldChitNetWorthSync';
+import DriveBackupSync          from './components/DriveBackupSync';
+import RemindersSync            from './components/RemindersSync';
+import AppLockGate              from './components/AppLockGate';
+import BudgetAlertsSync         from './components/BudgetAlertsSync';
 import HeaderTitleWithIcon      from './components/HeaderTitleWithIcon';
 import { DateFilterProvider }   from './contexts/DateFilterContext';
 import { SettingsProvider }     from './contexts/SettingsContext';
 import { TransactionsProvider } from './contexts/TransactionsContext';
 import { RecurringProvider }    from './contexts/RecurringContext';
+import { PlannedPaymentsProvider } from './contexts/PlannedPaymentsContext';
 import { BudgetProvider }       from './contexts/BudgetContext';
 import { PortfolioProvider }    from './contexts/PortfolioContext';
 import { NetWorthProvider }     from './contexts/NetWorthContext';
@@ -132,7 +143,6 @@ import { LoansProvider }        from './contexts/LoansContext';
 import { ToastProvider }        from './contexts/ToastContext';
 import { ConfirmSheetProvider } from './contexts/ConfirmSheetContext';
 import { AndroidDateTimePickerProvider } from './contexts/AndroidDateTimePickerContext';
-import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { GoalsProvider }        from './contexts/GoalsContext';
 import { InsurancePoliciesProvider } from './contexts/InsurancePoliciesContext';
@@ -150,7 +160,7 @@ const FireCalculatorScreen     = withCalculatorGate(FireCalculatorScreenBase);
 const SWPCalculatorScreen      = withCalculatorGate(SWPCalculatorScreenBase);
 const MISCalculatorScreen      = withCalculatorGate(MISCalculatorScreenBase);
 const GratuityCalculatorScreen = withCalculatorGate(GratuityCalculatorScreenBase);
-import { SCAN_UPLOAD_ENABLED, STORAGE_KEYS } from './constants';
+import { SCAN_UPLOAD_ENABLED, STORAGE_KEYS, WEALTH_SEGMENTS_ENABLED } from './constants';
 
 const Tab   = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
@@ -292,8 +302,8 @@ function InvestmentsStack() {
       />
       <Stack.Screen
         name="NetWorth"
-        component={NetWorthScreen}
-        options={{ headerTitle: hdr('coins', 'Net Worth', colors.accent.gold) }}
+        component={WEALTH_SEGMENTS_ENABLED ? WealthScreen : NetWorthScreen}
+        options={{ headerTitle: hdr('wealth', WEALTH_SEGMENTS_ENABLED ? 'Wealth' : 'Net Worth', colors.accent.wealth) }}
       />
     </Stack.Navigator>
   );
@@ -362,6 +372,16 @@ function MoreStack() {
         component={MoreMenuScreen}
         options={{ headerTitle: hdr('layout-grid', 'More', colors.accent.teal) }}
       />
+      <Stack.Screen
+        name="SettingsHub"
+        component={SettingsHubScreen}
+        options={{ headerTitle: hdr('settings', 'Settings', colors.accent.teal) }}
+      />
+      <Stack.Screen
+        name="SettingsPeriods"
+        component={SettingsPeriodsScreen}
+        options={{ headerTitle: hdr('calendar', 'Week & month start', colors.accent.teal) }}
+      />
 
       {/* ---- Analyze (was AnalysisStack) ---- */}
       <Stack.Screen
@@ -394,7 +414,7 @@ function MoreStack() {
       {/* ---- Track & rules (was ToolsStack) ---- */}
       <Stack.Screen
         name="Loans"
-        component={LoansRedirectScreen}
+        component={LoansScreen}
         options={{ headerTitle: hdr('landmark', 'Loans', colors.accent.expense) }}
       />
       <Stack.Screen
@@ -411,6 +431,11 @@ function MoreStack() {
         name="RecurringTransactions"
         component={RecurringTransactionsScreen}
         options={{ headerTitle: hdr('repeat', 'Recurring', colors.accent.primary) }}
+      />
+      <Stack.Screen
+        name="PlannedPayments"
+        component={PlannedPaymentsScreen}
+        options={{ headerTitle: hdr('calendar', 'Planned payments', colors.accent.primary) }}
       />
       <Stack.Screen
         name="Transfers"
@@ -587,6 +612,11 @@ function MoreStack() {
         component={SettingsCurrencyScreen}
         options={{ headerTitle: hdr('repeat', 'Currency', '#059669') }}
       />
+      <Stack.Screen
+        name="SettingsReminders"
+        component={SettingsRemindersScreen}
+        options={{ headerTitle: hdr('bell', 'Alarm setting', colors.accent.orange) }}
+      />
     </Stack.Navigator>
   );
 }
@@ -616,16 +646,37 @@ function ThemedApp() {
   // device. `null` = not yet loaded from storage (don't flash either state
   // while we don't know); `true`/`false` once resolved.
   const [welcomeSeen, setWelcomeSeen] = useState(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   useEffect(() => {
-    AsyncStorage.getItem(STORAGE_KEYS.welcome_screen_seen)
-      .then((value) => setWelcomeSeen(value === 'true'))
+    AsyncStorage.multiGet([STORAGE_KEYS.welcome_screen_seen, STORAGE_KEYS.setup_wizard_pending])
+      .then((rows) => {
+        const values = Object.fromEntries(rows);
+        setWelcomeSeen(values[STORAGE_KEYS.welcome_screen_seen] === 'true');
+        // Resume the wizard if the app was closed in the middle of it.
+        if (values[STORAGE_KEYS.setup_wizard_pending] === '1') setWizardOpen(true);
+      })
       .catch(() => setWelcomeSeen(true));
   }, []);
 
+  // The setup wizard only follows a fresh Welcome dismissal, so returning
+  // users (welcome already seen) never see it.
   const handleWelcomeDismiss = () => {
     AsyncStorage.setItem(STORAGE_KEYS.welcome_screen_seen, 'true').catch(() => {});
+    AsyncStorage.setItem(STORAGE_KEYS.setup_wizard_pending, '1').catch(() => {});
     setWelcomeSeen(true);
+    setWizardOpen(true);
+  };
+
+  const handleWizardDone = ({ confirmed }) => {
+    if (confirmed) {
+      AsyncStorage.setItem(STORAGE_KEYS.setup_currency_confirmed, '1').catch(() => {});
+    }
+    AsyncStorage.removeItem(STORAGE_KEYS.setup_wizard_pending).catch(() => {});
+    // Finished or skipped, the wizard has run: the Dashboard tour must not
+    // pop up again on top of it.
+    AsyncStorage.setItem(STORAGE_KEYS.setup_wizard_done, confirmed ? 'finished' : 'skipped').catch(() => {});
+    setWizardOpen(false);
   };
 
   useEffect(() => {
@@ -641,6 +692,10 @@ function ThemedApp() {
 
   if (!welcomeSeen) {
     return <WelcomeScreen onDismiss={handleWelcomeDismiss} />;
+  }
+
+  if (wizardOpen) {
+    return <SetupWizardScreen onDone={handleWizardDone} />;
   }
 
   // Android edge-to-edge (app.json) draws behind the system nav bar — pad the
@@ -684,19 +739,15 @@ function ThemedApp() {
             tabBarStyle: {
               backgroundColor: colors.bg.surface,
               borderTopColor: colors.border.subtle,
-              borderTopWidth: Platform.OS === 'web' ? 1 : 0,
+              borderTopWidth: 0,
               paddingTop: tabBarPadTop,
               paddingBottom: tabBarPadBottom,
               height: tabBarHeight,
-              ...(Platform.OS === 'web'
-                ? { boxShadow: '0 -4px 20px rgba(15,23,42,0.08)' }
-                : elevation.tabBar),
+              ...elevation.tabBar,
             },
             headerStyle: {
               backgroundColor: colors.bg.surface,
-              ...(Platform.OS === 'web'
-                ? { boxShadow: '0 1px 0 rgba(15,23,42,0.06)' }
-                : elevation.none),
+              ...elevation.none,
             },
             headerTitleStyle: {
               fontWeight: fontFamilyBold ? undefined : '700',
@@ -721,7 +772,7 @@ function ThemedApp() {
               },
             }}
           />
-          {/* Consolidated Income + Expense + Move + Loans into a single tab.
+          {/* Consolidated Income + Expense + Transfer into a single tab.
               See screens/TransactionsScreen.js. */}
           <Tab.Screen
             name="Transactions"
@@ -751,8 +802,8 @@ function ThemedApp() {
             listeners={stackTabListeners('NetWorth')}
             options={{
               headerShown: false,
-              tabBarLabel: tabLabel('Wealth', colors.accent.gold, fontFamilyBold),
-              tabBarIcon: tabIcon('coins', colors.accent.gold),
+              tabBarLabel: tabLabel('Wealth', colors.accent.wealth, fontFamilyBold),
+              tabBarIcon: tabIcon('wealth', colors.accent.wealth),
             }}
           />
           {/* Insights — AI-generated financial coach. Kept as its own
@@ -798,11 +849,11 @@ export default function App() {
         <ToastProvider>
           <AndroidDateTimePickerProvider>
           <ConfirmSheetProvider>
-          <AuthProvider>
           <EntitlementProvider>
           <SettingsProvider>
           <TransactionsProvider>
             <RecurringProvider>
+              <PlannedPaymentsProvider>
               <InsurancePoliciesProvider>
               <BudgetProvider>
                 <PortfolioProvider>
@@ -821,7 +872,12 @@ export default function App() {
                               <AccountNetWorthSync />
                               <PortfolioNetWorthSync />
                               <GoldChitNetWorthSync />
-                              <ThemedApp />
+                              <DriveBackupSync />
+                              <RemindersSync />
+                              <BudgetAlertsSync />
+                              <AppLockGate>
+                                <ThemedApp />
+                              </AppLockGate>
                             </DateFilterProvider>
                           </AiInsightsProvider>
                           </AllocationProvider>
@@ -832,11 +888,11 @@ export default function App() {
                 </PortfolioProvider>
               </BudgetProvider>
               </InsurancePoliciesProvider>
+              </PlannedPaymentsProvider>
             </RecurringProvider>
           </TransactionsProvider>
           </SettingsProvider>
           </EntitlementProvider>
-          </AuthProvider>
           </ConfirmSheetProvider>
           </AndroidDateTimePickerProvider>
         </ToastProvider>

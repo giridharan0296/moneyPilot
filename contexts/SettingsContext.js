@@ -26,6 +26,9 @@ import {
   ensureOthersSubcategories,
 } from '../constants';
 import { prefixedId, shortId } from '../lib/ids';
+import { normalizeAccountNumber } from '../lib/accountNumber';
+import { normalizeMinBalance } from '../lib/minBalance';
+import { isNature } from '../lib/nature';
 import {
   DEFAULT_BASE_CURRENCY,
   isKnownCurrency,
@@ -220,6 +223,7 @@ const NEW_EXPENSE_CATEGORY_IDS = [
   'travel',
   'family_support',
   'events',
+  'insurance',
 ];
 
 // Adds the new first-class categories while respecting a user-created
@@ -558,8 +562,18 @@ const CATEGORY_MIGRATION_KEYS = [
   'add_events_jewellery_sub_v18',
   'add_others_subcategory_v19',
   'rename_health_to_healthcare_v20',
+  'add_expense_insurance_category_v21',
 ];
-const CURRENT_CATEGORY_MIGRATION = 'rename_health_to_healthcare_v20';
+const CURRENT_CATEGORY_MIGRATION = 'add_expense_insurance_category_v21';
+
+// Apply a must / need / want default from an edit patch onto a category or
+// sub-category. `undefined` leaves it alone, a valid value sets it, anything
+// else (null, '') clears it back to the built-in default (see lib/nature.js).
+function withNature(item, patch) {
+  if (!patch || patch.nature === undefined) return item;
+  const { nature: _old, ...rest } = item;
+  return isNature(patch.nature) ? { ...rest, nature: patch.nature } : rest;
+}
 
 // Updates a default category only while it still has the old default label and
 // emoji, so anything the user has already edited is left alone.
@@ -1047,16 +1061,16 @@ export function SettingsProvider({ children }) {
   }, [brokers, ready]);
 
   // ---- Categories: add / delete ----
-  const addCategory = useCallback((type, { label, emoji, color }) => {
+  const addCategory = useCallback((type, { label, emoji, color, nature }) => {
     const trimmed = (label ?? '').trim();
     if (!trimmed) return null;
-    const newCat = ensureOthersSubcategories([{
+    const newCat = ensureOthersSubcategories([withNature({
       id: `${type}_${shortId()}`,
       label: trimmed,
       emoji: (emoji ?? '📌').trim() || '📌',
       color: color ?? '#6b7280',
       subCategories: [],
-    }])[0];
+    }, { nature })])[0];
     setCategories((prev) => ({
       ...prev,
       [type]: [...prev[type], newCat],
@@ -1081,12 +1095,12 @@ export function SettingsProvider({ children }) {
       ...prev,
       [type]: prev[type].map((c) =>
         c.id === id
-          ? {
+          ? withNature({
               ...c,
               label: trimmedLabel,
               emoji: (patch.emoji ?? c.emoji ?? '📌').trim() || '📌',
               color: patch.color ?? c.color,
-            }
+            }, patch)
           : c,
       ),
     }));
@@ -1098,15 +1112,15 @@ export function SettingsProvider({ children }) {
   // Sub-categories live inside their parent category. We copy-on-write the
   // parent so React sees a new reference and re-renders. Returns the created
   // sub-category (or null if invalid input) so the UI can react.
-  const addSubCategory = useCallback((type, parentId, { label, emoji, color }) => {
+  const addSubCategory = useCallback((type, parentId, { label, emoji, color, nature }) => {
     const trimmed = (label ?? '').trim();
     if (!trimmed || !parentId) return null;
-    const newSub = {
+    const newSub = withNature({
       id: `sub_${parentId}_${shortId()}`,
       label: trimmed,
       emoji: (emoji ?? '🔖').trim() || '🔖',
       color: color ?? '#6b7280',
-    };
+    }, { nature });
     setCategories((prev) => ({
       ...prev,
       [type]: prev[type].map((c) =>
@@ -1155,12 +1169,12 @@ export function SettingsProvider({ children }) {
               ...c,
               subCategories: (c.subCategories ?? []).map((s) =>
                 s.id === subId
-                  ? {
+                  ? withNature({
                       ...s,
                       label: trimmedLabel,
                       emoji: (patch.emoji ?? s.emoji ?? '🔖').trim() || '🔖',
                       color: patch.color ?? s.color,
-                    }
+                    }, patch)
                   : s,
               ),
             }
@@ -1178,16 +1192,17 @@ export function SettingsProvider({ children }) {
   }, []);
 
   // ---- Account Groups: add / delete / rename ----
-  const addAccountGroup = useCallback(({ label, emoji, color }) => {
+  const addAccountGroup = useCallback(({ id, label, emoji, color }) => {
     const trimmed = (label ?? '').trim();
     if (!trimmed) return null;
     const newGrp = {
-      id: prefixedId('grp'),
+      // A built-in suggestion brings its own stable id.
+      id: typeof id === 'string' && id ? id : prefixedId('grp'),
       label: trimmed,
       emoji: (emoji ?? '📦').trim() || '📦',
       color: color ?? '#6b7280',
     };
-    setAccountGroups((prev) => [...prev, newGrp]);
+    setAccountGroups((prev) => (prev.some((g) => g.id === newGrp.id) ? prev : [...prev, newGrp]));
     return newGrp;
   }, []);
 
@@ -1228,7 +1243,7 @@ export function SettingsProvider({ children }) {
   }, []);
 
   // ---- Accounts: add / delete ----
-  const addAccount = useCallback(({ label, emoji, color, groupId, currency, openingBalance, openingBalanceDate }) => {
+  const addAccount = useCallback(({ label, emoji, color, groupId, currency, openingBalance, openingBalanceDate, minBalance, accountNumber }) => {
     const trimmed = (label ?? '').trim();
     if (!trimmed || !groupId) return null;
     const parsedOpeningBalance = Number(openingBalance);
@@ -1250,6 +1265,10 @@ export function SettingsProvider({ children }) {
       // legacy INR-only flows stay identical. New accounts opened
       // deliberately in USD/EUR/AED override this.
       currency: isKnownCurrency(currency) ? String(currency).toUpperCase() : baseCurrency,
+      // Optional rule: keep at least this much in the account.
+      minBalance: normalizeMinBalance(minBalance),
+      // Optional, for the user's own reference.
+      accountNumber: normalizeAccountNumber(accountNumber),
     };
     setAccounts((prev) => [...prev, newAcc]);
     return newAcc;
@@ -1275,6 +1294,9 @@ export function SettingsProvider({ children }) {
               emoji: (patch.emoji ?? a.emoji ?? '💳').trim() || '💳',
               color: patch.color ?? a.color,
               groupId: patch.groupId ?? a.groupId,
+              // undefined leaves the rule alone; null or 0 clears it.
+              ...(patch.minBalance !== undefined ? { minBalance: normalizeMinBalance(patch.minBalance) } : {}),
+              ...(patch.accountNumber !== undefined ? { accountNumber: normalizeAccountNumber(patch.accountNumber) } : {}),
               currency: isKnownCurrency(patch.currency)
                 ? String(patch.currency).toUpperCase()
                 : (a.currency ?? baseCurrency),

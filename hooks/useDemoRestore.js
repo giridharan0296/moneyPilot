@@ -6,6 +6,7 @@ import { useAllocation } from '../contexts/AllocationContext';
 import { useBudgets } from '../contexts/BudgetContext';
 import { useGoals } from '../contexts/GoalsContext';
 import { useInsurancePolicies } from '../contexts/InsurancePoliciesContext';
+import { usePlannedPayments } from '../contexts/PlannedPaymentsContext';
 import { useLoans } from '../contexts/LoansContext';
 import { useNetWorth } from '../contexts/NetWorthContext';
 import { usePortfolio } from '../contexts/PortfolioContext';
@@ -32,6 +33,7 @@ export function useDemoRestore() {
   const { restoreState: restoreTransfers } = useTransfers();
   const { restoreState: restoreGoals } = useGoals();
   const { restoreState: restoreInsurancePolicies } = useInsurancePolicies();
+  const { restoreState: restorePlannedPayments } = usePlannedPayments();
   const { restoreState: restoreAllocation } = useAllocation();
   const { restoreState: restoreLoans } = useLoans();
   const { setThemeMode, setFontId } = useTheme();
@@ -75,6 +77,9 @@ export function useDemoRestore() {
     runSection('insurancePolicies', () => restoreInsurancePolicies({
       insurancePolicies: d.insurancePolicies ?? [],
     }));
+    runSection('plannedPayments', () => restorePlannedPayments({
+      plannedPayments: d.plannedPayments ?? [],
+    }));
     runSection('allocation', () => restoreAllocation({ allocationTargets: d.allocationTargets ?? [] }));
     runSection('loans', () => restoreLoans({
       loans: d.loans ?? [],
@@ -111,6 +116,7 @@ export function useDemoRestore() {
     restoreInsurancePolicies,
     restoreLoans,
     restoreNetWorth,
+    restorePlannedPayments,
     restorePortfolio,
     restoreRecurring,
     restoreSettings,

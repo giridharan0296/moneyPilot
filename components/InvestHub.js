@@ -38,15 +38,17 @@ const HUB_ITEMS = [
   },
 ];
 
-export default function InvestHub({ navigation }) {
+export default function InvestHub({ navigation, hideNetWorth = false }) {
   const styles = useThemedStyles(makeStyles);
   const accentColors = useThemeColors().accent;
+  // Next to the Net worth switch, a Net Worth chip would just point at the sibling.
+  const items = hideNetWorth ? HUB_ITEMS.filter((item) => item.key !== 'networth') : HUB_ITEMS;
 
   return (
     <View style={styles.wrap}>
       <Text style={styles.title}>Invest hub</Text>
       <View style={styles.card}>
-        {HUB_ITEMS.map((item, index) => {
+        {items.map((item, index) => {
           const accent = accentColors[item.color] ?? accentColors.primary;
           return (
             <TouchableOpacity
@@ -55,7 +57,7 @@ export default function InvestHub({ navigation }) {
               activeOpacity={0.72}
               style={[
                 styles.chip,
-                index < HUB_ITEMS.length - 1 && styles.chipDivider,
+                index < items.length - 1 && styles.chipDivider,
               ]}
               accessibilityRole="button"
               accessibilityLabel={`Open ${item.label}`}

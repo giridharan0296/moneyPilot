@@ -33,6 +33,8 @@ import DateTimePicker from './DatePicker';
 import AppIcon from './AppIcon';
 import QuickAddPickerItem from './QuickAddPickerItem';
 import CategoryPicker from './CategoryPicker';
+import NatureChips from './NatureChips';
+import { isNature, natureOfCategory } from '../lib/nature';
 import TagInput from './TagInput';
 import { CATEGORY_SHEET_ENABLED } from '../constants';
 import { useSettings } from '../contexts/SettingsContext';
@@ -80,6 +82,7 @@ export default function RecurringForm({
   const [accountId, setAccountId] = useState(
     initialValues?.accountId ?? accounts[0]?.id ?? null,
   );
+  const [nature, setNature] = useState(isNature(initialValues?.nature) ? initialValues.nature : null);
   const [note, setNote] = useState(initialValues?.note ?? '');
   const [tags, setTags] = useState(
     Array.isArray(initialValues?.tags) ? initialValues.tags : [],
@@ -134,7 +137,7 @@ export default function RecurringForm({
   const selectedCategory = typeCategories.find((c) => c.id === categoryId) ?? null;
   const subCategories = selectedCategory?.subCategories ?? [];
   const typeMeta = TYPES.find((t) => t.id === type);
-  const accent = typeMeta?.color ?? '#2563eb';
+  const accent = typeMeta?.color ?? themeColors.accent.primary;
 
   // Same category/sub-category-scoped suggestion logic TransactionForm uses,
   // so a rule's Note and Tags fields suggest from real transaction history
@@ -192,6 +195,7 @@ export default function RecurringForm({
       amount: parsed,
       categoryId,
       subCategoryId,
+      nature: type === 'expense' ? nature : null,
       accountId,
       note: note.trim(),
       // Read from the ref so a tag still sitting in the text field (not yet
@@ -273,7 +277,7 @@ export default function RecurringForm({
           }}
           keyboardType="decimal-pad"
           placeholder="0.00"
-          placeholderTextColor="#9aa0a6"
+          placeholderTextColor={themeColors.text.muted}
         />
       </AmountCalculatorButton>
       {CATEGORY_SHEET_ENABLED ? (
@@ -396,6 +400,14 @@ export default function RecurringForm({
       </>
       )}
 
+      {type === 'expense' && (
+        <NatureChips
+          value={nature}
+          autoNature={natureOfCategory(typeCategories, categoryId, subCategoryId)}
+          onChange={setNature}
+        />
+      )}
+
       <Text style={styles.label}>Account</Text>
       <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 6 }}>
       <View style={{ flex: 1 }}>
@@ -416,7 +428,7 @@ export default function RecurringForm({
         value={note}
         onChangeText={setNote}
         placeholder="e.g. Netflix subscription"
-        placeholderTextColor="#9aa0a6"
+        placeholderTextColor={themeColors.text.muted}
       />
 
       {noteSuggestions.length > 0 ? (
@@ -542,16 +554,14 @@ export default function RecurringForm({
           {monthlyMode === 'lastWorkingDay' && (
             <>
               <Text style={styles.hint}>
-                Fires on the last Mon–Fri of every month. Great for salary that
-                lands on the last working day.
+                Runs on the last Mon–Fri of each month, such as salary.
               </Text>
               {/* BK-L2: hoist the holiday caveat into its own line so it
                   can't get lost at the end of the descriptive hint. */}
               <View style={styles.hintWarnRow}>
-                <AppIcon name="alert-triangle" size={13} color="#b45309" strokeWidth={2} />
+                <AppIcon name="alert-triangle" size={13} color={themeColors.accent.warningText} strokeWidth={2} />
                 <Text style={styles.hintWarn}>
-                  Public holidays are NOT skipped — the rule will still fire
-                  on a Mon–Fri that happens to be a holiday.
+                  Public holidays are not skipped.
                 </Text>
               </View>
             </>
@@ -559,14 +569,12 @@ export default function RecurringForm({
           {monthlyMode === 'firstWorkingDay' && (
             <>
               <Text style={styles.hint}>
-                Fires on the first Mon–Fri of every month. Handy for rent, EMIs,
-                or SIPs scheduled at month-start.
+                Runs on the first Mon–Fri of each month, such as rent or SIPs.
               </Text>
               <View style={styles.hintWarnRow}>
-                <AppIcon name="alert-triangle" size={13} color="#b45309" strokeWidth={2} />
+                <AppIcon name="alert-triangle" size={13} color={themeColors.accent.warningText} strokeWidth={2} />
                 <Text style={styles.hintWarn}>
-                  Public holidays are NOT skipped — the rule will still fire
-                  on a Mon–Fri that happens to be a holiday.
+                  Public holidays are not skipped.
                 </Text>
               </View>
             </>
@@ -630,9 +638,7 @@ export default function RecurringForm({
                 })}
               </ScrollView>
               <Text style={styles.hint}>
-                Fires on the chosen weekday-of-month. If a given month has no
-                5th occurrence of that weekday, the last one in the month is
-                used instead.
+                If a month has no 5th such weekday, the last one is used.
               </Text>
             </>
           )}
@@ -653,7 +659,7 @@ export default function RecurringForm({
       </TouchableOpacity>
       <Text style={styles.hint}>
         {frequency === 'monthly' && monthlyMode !== 'date'
-          ? 'The rule kicks in from this month. The exact first firing date is computed automatically from the mode above.'
+          ? 'Starts this month. The first date follows the mode above.'
           : 'The first occurrence follows this date and the selected frequency.'}
       </Text>
       {showStartPicker && (
@@ -691,7 +697,7 @@ export default function RecurringForm({
             style={[styles.dateChip, { flex: 1 }]}
           >
             <View style={styles.dateChipInner}>
-              <AppIcon name="octagon" size={16} color="#dc2626" strokeWidth={2} filled />
+              <AppIcon name="octagon" size={16} color={themeColors.accent.expense} strokeWidth={2} filled />
               <Text style={styles.dateChipText}>{formatChipDate(endDate)}</Text>
             </View>
             <Text style={styles.dateChipHint}>Tap to change</Text>
@@ -924,7 +930,7 @@ const makeStyles = (c) => ({
   hint: { fontSize: 11, color: c.text.secondary, marginTop: 4, fontStyle: 'italic' },
   hintWarn: {
     fontSize: 11,
-    color: '#b45309',
+    color: c.accent.warningText,
     marginTop: 6,
     fontWeight: '600',
     lineHeight: 15,
@@ -966,7 +972,7 @@ const makeStyles = (c) => ({
   },
   chipWithIcon: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
-  chipTextSelected: { color: '#fff' },
+  chipTextSelected: { color: c.text.onHero },
   chipEmpty: {
     fontSize: 12,
     color: c.text.muted,
@@ -1048,7 +1054,7 @@ const makeStyles = (c) => ({
     borderRadius: 12,
     alignItems: 'center',
   },
-  submitBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+  submitBtnText: { color: c.text.onHero, fontWeight: '700', fontSize: 15 },
   cancelBtn: { backgroundColor: c.bg.surfaceAlt },
   cancelBtnText: { color: c.text.secondary, fontWeight: '700', fontSize: 15 },
 });

@@ -124,6 +124,6 @@ const makeStyles = (c) => ({
   countBadgeText: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#fff',
+    color: c.text.onHero,
   },
 });

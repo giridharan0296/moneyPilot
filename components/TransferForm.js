@@ -727,8 +727,7 @@ export default function TransferForm({
             />
           </AmountCalculatorButton>
           <Text style={styles.helperSmall}>
-            Interest is logged as an expense under Bills → Loan Interest. The
-            principal portion reduces the liability only.
+            Interest is logged under Bills → Loan Interest. Principal reduces the liability.
           </Text>
           </>
           ) : null}
@@ -1105,9 +1104,9 @@ const makeStyles = (c) => ({
     marginBottom: spacing.sm,
     padding: spacing.md,
     borderRadius: radii.md,
-    backgroundColor: '#dc262615',
+    backgroundColor: c.accent.expense + '15',
     borderLeftWidth: 3,
-    borderLeftColor: '#dc2626',
+    borderLeftColor: c.accent.expense,
   },
   loansBannerTitle: {
     fontSize: 13,
@@ -1123,7 +1122,7 @@ const makeStyles = (c) => ({
   loansBannerLink: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#dc2626',
+    color: c.accent.expense,
     marginTop: spacing.sm,
   },
   // Kind selector — 2x2 tile grid

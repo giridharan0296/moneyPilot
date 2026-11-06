@@ -20,7 +20,7 @@ import GoalProgressBar from '../components/GoalProgressBar';
 import AppButton from '../components/AppButton';
 import ScreenHelpIntro from '../components/ScreenHelpIntro';
 import AppIcon from '../components/AppIcon';
-import { StatusBadge } from '../components/UiPrimitives';
+import { EmptyState as VisualEmptyState, StatusBadge } from '../components/UiPrimitives';
 import { HELP_GOALS } from '../lib/helpContent';
 import { useGoals } from '../contexts/GoalsContext';
 import { useNetWorth } from '../contexts/NetWorthContext';
@@ -71,7 +71,10 @@ export function GoalsPane({
   onEditingChange,
   lockKindOnCreate = false,
 }) {
-  const route = routeProp ?? useRoute();
+  // Hooks must run unconditionally: always read the navigator route, then
+  // prefer the one the caller passed.
+  const navRoute = useRoute();
+  const route = routeProp ?? navRoute;
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const { goals, addGoal, updateGoal, deleteGoal, restoreGoal, setGoalActive } =
@@ -417,7 +420,7 @@ function GoalCard({
               <AppIcon
                 name={meta.icon}
                 size={12}
-                color={meta.color ?? '#6b7280'}
+                color={meta.color ?? themeColors.text.secondary}
                 strokeWidth={2.2}
               />
             )}
@@ -528,19 +531,14 @@ function GoalCard({
 }
 
 function EmptyState() {
-  const styles = useThemedStyles(makeStyles);
-  const themeColors = useThemeColors();
   return (
-    <View style={styles.empty}>
-      <View style={styles.emptyIconWrap}>
-        <AppIcon name="flag" size={44} color={themeColors.text.muted} strokeWidth={1.7} />
-      </View>
-      <Text style={styles.emptyTitle}>No goals yet</Text>
-      <Text style={styles.emptyBody}>
-        Set a savings target or a spending cap and watch progress tick up
-        automatically as you add transactions. Tap + in the header to add one.
-      </Text>
-    </View>
+    <VisualEmptyState
+      hero
+      icon="flag"
+      title="No goals yet"
+      body="Set a savings target or a spending cap. Progress updates as you add transactions."
+      hint="Start with (+) to create your first goal."
+    />
   );
 }
 

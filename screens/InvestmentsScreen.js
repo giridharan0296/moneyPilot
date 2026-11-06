@@ -21,6 +21,8 @@ import {
 } from 'react-native';
 
 import InvestHub from '../components/InvestHub';
+import InvestOverview from '../components/InvestOverview';
+import { INVEST_HUB_V2_ENABLED } from '../constants';
 import GoldChitPanel from '../components/GoldChitPanel';
 import TransactionsList from '../components/TransactionsList';
 import AppIcon from '../components/AppIcon';
@@ -28,7 +30,7 @@ import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 
 const FAB_SIZE = 56;
 
-export default function InvestmentsScreen({ navigation, route }) {
+export default function InvestmentsScreen({ navigation, route, embedded = false }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const focusId = route?.params?.focusId ?? null;
@@ -49,10 +51,14 @@ export default function InvestmentsScreen({ navigation, route }) {
         amountPrefix="→ "
         focusId={focusId}
         listHeaderPrefix={(
-          <>
-            <InvestHub navigation={navigation} />
-            <GoldChitPanel navigation={navigation} />
-          </>
+          INVEST_HUB_V2_ENABLED ? (
+            <InvestOverview navigation={navigation} />
+          ) : (
+            <>
+              <InvestHub navigation={navigation} hideNetWorth={embedded} />
+              <GoldChitPanel navigation={navigation} />
+            </>
+          )
         )}
         copy={{
           totalLabel: 'TOTAL INVESTED',
@@ -61,8 +67,8 @@ export default function InvestmentsScreen({ navigation, route }) {
           submitLabel: 'Add investment',
           notePlaceholder: 'e.g. Nifty50 index fund',
           emptyIcon: 'bar-chart-2',
-          emptyTitle: 'No investments logged yet.',
-          emptySub: 'Tap + below to log your first contribution.',
+          emptyTitle: 'No investments yet',
+          emptySub: 'Log SIPs, stocks and other contributions to track what you are building. Start with (+) to log your first one.',
         }}
       />
 

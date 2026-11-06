@@ -1,8 +1,9 @@
-import { Pressable, Text, View } from 'react-native';
+import { Dimensions, Pressable, Text, View } from 'react-native';
 
 import AppButton from './AppButton';
 import AppIcon from './AppIcon';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { withAlpha } from '../lib/colorAlpha';
 import { elevation, radii, spacing } from '../lib/theme';
 
 export function SectionHeader({ icon, title, subtitle, actionLabel, onAction, tint }) {
@@ -53,7 +54,7 @@ export function StatusBadge({ status, label, tone = 'neutral', icon }) {
     success: { bg: colors.accent.income + '18', fg: colors.accent.income },
     danger: { bg: colors.accent.expense + '18', fg: colors.accent.expense },
     info: { bg: colors.accent.primary + '18', fg: colors.accent.primary },
-    warning: { bg: '#f59e0b18', fg: '#b45309' },
+    warning: { bg: colors.accent.warning + '18', fg: colors.accent.warningText },
     neutral: { bg: colors.bg.surfaceAlt, fg: colors.text.secondary },
   };
   const palette = tones[resolvedTone] ?? tones.neutral;
@@ -72,7 +73,7 @@ export function InfoCallout({ title, body, tone = 'info', icon, compact = false 
   const tones = {
     info: { bg: colors.accent.primary + '0D', border: colors.accent.primary + '35', fg: colors.accent.primary },
     success: { bg: colors.accent.income + '0D', border: colors.accent.income + '35', fg: colors.accent.income },
-    warning: { bg: '#f59e0b0D', border: '#f59e0b35', fg: '#b45309' },
+    warning: { bg: colors.accent.warning + '0D', border: colors.accent.warning + '35', fg: colors.accent.warningText },
     danger: { bg: colors.accent.expense + '0D', border: colors.accent.expense + '35', fg: colors.accent.expense },
   };
   const palette = tones[tone] ?? tones.info;
@@ -89,10 +90,30 @@ export function InfoCallout({ title, body, tone = 'info', icon, compact = false 
   );
 }
 
-export function EmptyState({ icon = 'wallet', title, body, actionLabel, onAction, tint }) {
+// Empty state. The default is a small tile for use inside a card or list.
+// `hero` is the full-page version: a large, faded icon in a soft circle, centred
+// in the screen, with the description and an optional `hint` line under it
+// ("Tap + to add your first one"). Use it when the whole page has nothing yet.
+export function EmptyState({ icon = 'wallet', title, body, hint, actionLabel, onAction, tint, hero = false, children }) {
   const styles = useThemedStyles(makeStyles);
   const colors = useThemeColors();
   const color = tint ?? colors.accent.primary;
+  if (hero) {
+    return (
+      <View style={[styles.heroEmpty, { minHeight: Math.round(Dimensions.get('window').height * 0.55) }]}>
+        <View style={styles.heroCircle}>
+          <AppIcon name={icon} size={72} color={withAlpha(color, 0.3)} strokeWidth={1.6} />
+        </View>
+        <Text style={styles.heroTitle}>{title}</Text>
+        {body ? <Text style={styles.heroBody}>{body}</Text> : null}
+        {hint ? <Text style={styles.heroHint}>{hint}</Text> : null}
+        {actionLabel && onAction ? (
+          <AppButton label={actionLabel} onPress={onAction} style={styles.emptyAction} />
+        ) : null}
+        {children}
+      </View>
+    );
+  }
   return (
     <View style={styles.emptyState}>
       <View style={[styles.emptyIcon, { backgroundColor: color + '14' }]}>
@@ -143,6 +164,11 @@ const makeStyles = (c) => ({
   emptyTitle: { color: c.text.primary, fontSize: 16, fontWeight: '800', textAlign: 'center' },
   emptyBody: { color: c.text.secondary, fontSize: 13, lineHeight: 19, textAlign: 'center', marginTop: 5, maxWidth: 360 },
   emptyAction: { marginTop: spacing.md, minWidth: 160 },
+  heroEmpty: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl, paddingVertical: spacing['2xl'] },
+  heroCircle: { width: 148, height: 148, borderRadius: 74, backgroundColor: c.bg.surface, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.xl },
+  heroTitle: { color: c.text.primary, fontSize: 19, fontWeight: '800', textAlign: 'center' },
+  heroBody: { color: c.text.secondary, fontSize: 14, lineHeight: 21, textAlign: 'center', marginTop: 8, maxWidth: 340 },
+  heroHint: { color: c.text.muted, fontSize: 13, lineHeight: 19, textAlign: 'center', marginTop: 10, maxWidth: 340 },
   metricTile: { flex: 1, minWidth: 130, padding: spacing.md, borderRadius: radii.lg, backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle, ...elevation.card },
   metricTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   metricLabel: { color: c.text.secondary, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.35 },

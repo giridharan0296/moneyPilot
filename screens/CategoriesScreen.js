@@ -50,6 +50,7 @@ import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { COLOR_PALETTE } from '../constants';
 import { formatSubCategoryLabel } from '../lib/categoryDisplay';
 import { withAlpha } from '../lib/colorAlpha';
+import { DEFAULT_NATURE, NATURES, isNature, natureMeta, natureOfCategory, seedNature } from '../lib/nature';
 
 // The three flavours the screen can present. Order here drives the
 // segmented tab order below — Income first because "money in" is the
@@ -283,9 +284,10 @@ export default function CategoriesScreen({ navigation }) {
         {/* ---- Category rows ---- */}
         {items.length === 0 && !adding && (
           <EmptyState
+            hero
             icon="folder"
             title="No categories yet"
-            body="Tap + in the header to add your first one, or use the overflow menu (⋮) to load the built-in defaults."
+            body="Tap + to add one, or ⋮ to load the built-in defaults."
             actionLabel="Add category"
             onAction={() => setAdding(true)}
             tint={TYPES.find((t) => t.key === activeType)?.tint}
@@ -302,6 +304,9 @@ export default function CategoriesScreen({ navigation }) {
               initialEmoji={item.emoji}
               initialColor={item.color}
               submitLabel="Save"
+              showNature={activeType === 'expense'}
+              initialNature={item.nature ?? null}
+              autoNature={seedNature(item.id) ?? DEFAULT_NATURE}
               onCancel={() => setEditingId(null)}
               onSubmit={(data) => {
                 const ok = updateCategory(activeType, item.id, data);
@@ -325,6 +330,7 @@ export default function CategoriesScreen({ navigation }) {
               onUpdateSub={(subId, patch) =>
                 updateSubCategory(activeType, item.id, subId, patch)
               }
+              showNature={activeType === 'expense'}
             />
           ),
         )}
@@ -332,6 +338,7 @@ export default function CategoriesScreen({ navigation }) {
         {/* ---- Add-new form (opened from header +) ---- */}
         {adding ? (
           <EditorForm
+            showNature={activeType === 'expense'}
             onCancel={() => setAdding(false)}
             onSubmit={(data) => {
               const created = addCategory(activeType, data);
@@ -368,7 +375,7 @@ export default function CategoriesScreen({ navigation }) {
                   <AppIcon
                     name="rotate-ccw"
                     size={16}
-                    color="#b91c1c"
+                    color={themeColors.state.errorText}
                     strokeWidth={2.2}
                   />
                   <Text style={styles.menuItemText}>{copy.resetLabel}</Text>
@@ -402,6 +409,7 @@ function SwipeableCategoryRow({
   onAddSub,
   onDeleteSub,
   onUpdateSub,
+  showNature = false,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
@@ -542,6 +550,7 @@ function SwipeableCategoryRow({
           <Text style={styles.rowLabel} numberOfLines={1}>
             {item.label}
           </Text>
+          {showNature ? <NaturePill nature={natureOfCategory([item], item.id)} /> : null}
 
           {/* Sub-count pill — only when there ARE subs. Otherwise the
               small "+" hint tells the user tapping expands to add. */}
@@ -591,6 +600,9 @@ function SwipeableCategoryRow({
                   initialEmoji={sub.emoji}
                   initialColor={sub.color}
                   submitLabel="Save"
+                  showNature={showNature}
+                  initialNature={sub.nature ?? null}
+                  autoNature={natureOfCategory([{ ...item, subCategories: [] }], item.id, sub.id)}
                   onCancel={() => setEditingSubId(null)}
                   onSubmit={(data) => {
                     const ok = onUpdateSub?.(sub.id, data);
@@ -608,6 +620,7 @@ function SwipeableCategoryRow({
                       {formatSubCategoryLabel(sub.label)}
                     </Text>
                   </View>
+                  {showNature ? <NaturePill nature={natureOfCategory([item], item.id, sub.id)} /> : null}
                   <View style={styles.subActions}>
                   <TouchableOpacity
                     onPress={() => setEditingSubId(sub.id)}
@@ -646,7 +659,7 @@ function SwipeableCategoryRow({
                     <AppIcon
                       name="x"
                       size={12}
-                      color="#6b7280"
+                      color={themeColors.text.secondary}
                       strokeWidth={2.4}
                     />
                   </TouchableOpacity>
@@ -660,6 +673,8 @@ function SwipeableCategoryRow({
                 placeholderName="Sub-category (e.g. Delivery)"
                 defaultEmoji={item.emoji}
                 defaultColor={item.color}
+                showNature={showNature}
+                autoNature={natureOfCategory([item], item.id)}
                 onCancel={() => setAddingSub(false)}
                 onSubmit={(data) => {
                   const created = onAddSub?.(data);
@@ -692,6 +707,17 @@ function SwipeableCategoryRow({
   );
 }
 
+// Small coloured Must / Need / Want label on an expense row.
+function NaturePill({ nature }) {
+  const styles = useThemedStyles(makeStyles);
+  const meta = natureMeta(nature);
+  return (
+    <View style={[styles.naturePill, { backgroundColor: withAlpha(meta.color, 0.14) }]}>
+      <Text style={[styles.naturePillText, { color: meta.color }]}>{meta.short}</Text>
+    </View>
+  );
+}
+
 // ----------------------------------------------------------------------------
 // EditorForm — used for both add and edit flows on categories and
 // sub-categories. Self-contained so the whole categories screen can
@@ -707,12 +733,18 @@ function EditorForm({
   initialEmoji = '',
   initialColor,
   submitLabel = 'Add',
+  // Expense only: pick a must / need / want default. `autoNature` is what
+  // "Automatic" currently resolves to, shown so the choice is concrete.
+  showNature = false,
+  initialNature = null,
+  autoNature = 'need',
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const [label, setLabel] = useState(initialLabel);
   const [emoji, setEmoji] = useState(initialEmoji);
   const [color, setColor] = useState(initialColor ?? defaultColor);
+  const [nature, setNature] = useState(isNature(initialNature) ? initialNature : null);
   const [formError, setFormError] = useState(null);
 
   const handleSubmit = () => {
@@ -726,6 +758,8 @@ function EditorForm({
       label: trimmed,
       emoji: emoji.trim() || defaultEmoji || '📌',
       color,
+      // null clears an earlier choice back to the automatic default.
+      ...(showNature ? { nature } : {}),
     });
     setLabel('');
     setEmoji('');
@@ -782,6 +816,40 @@ function EditorForm({
           );
         })}
       </View>
+
+      {showNature ? (
+        <>
+          <Text style={styles.editorPickerLabel}>Nature of spending</Text>
+          <View style={styles.natureRow} accessibilityRole="radiogroup">
+            <TouchableOpacity
+              onPress={() => setNature(null)}
+              activeOpacity={0.7}
+              style={[styles.natureChip, nature == null && styles.natureChipAuto]}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: nature == null }}
+            >
+              <Text style={[styles.natureChipText, nature == null && { color: themeColors.text.primary }]}>
+                Auto · {natureMeta(autoNature).short}
+              </Text>
+            </TouchableOpacity>
+            {NATURES.map((n) => {
+              const selected = nature === n.id;
+              return (
+                <TouchableOpacity
+                  key={n.id}
+                  onPress={() => setNature(n.id)}
+                  activeOpacity={0.7}
+                  style={[styles.natureChip, selected && { backgroundColor: n.color, borderColor: n.color }]}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected }}
+                >
+                  <Text style={[styles.natureChipText, selected && { color: '#fff' }]}>{n.label}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </>
+      ) : null}
 
       <View style={styles.editorButtons}>
         <TouchableOpacity
@@ -908,7 +976,7 @@ const makeStyles = (c) => ({
     gap: 4,
   },
   deleteBehindText: {
-    color: '#fff',
+    color: c.text.onHero,
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.4,
@@ -1053,6 +1121,19 @@ const makeStyles = (c) => ({
     fontWeight: '600',
     marginTop: 2,
   },
+  natureRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  natureChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    backgroundColor: c.bg.surfaceAlt,
+  },
+  natureChipAuto: { borderColor: c.text.secondary },
+  natureChipText: { fontSize: 12, fontWeight: '700', color: c.text.secondary },
+  naturePill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
+  naturePillText: { fontSize: 10, fontWeight: '800' },
   editorColorRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1077,7 +1158,7 @@ const makeStyles = (c) => ({
   editorBtnCancel:     { backgroundColor: c.bg.surfaceAlt },
   editorBtnCancelText: { color: c.text.secondary, fontWeight: '600', fontSize: 13 },
   editorBtnSave:       { backgroundColor: '#2563eb' },
-  editorBtnSaveText:   { color: '#fff', fontWeight: '700', fontSize: 13 },
+  editorBtnSaveText:   { color: c.text.onHero, fontWeight: '700', fontSize: 13 },
 
   // ---- Overflow menu ----
   menuBackdrop: {

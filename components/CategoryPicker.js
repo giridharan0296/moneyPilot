@@ -38,15 +38,23 @@ import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 //   overall          { label, emoji } adds an "Overall" choice that is not a
 //                    category; pair with overallSelected + onSelectOverall
 //   justLabel        (categoryLabel) => text of the "no sub-category" row
+//   preferredCategoryIds / preferredSubIds
+//                    ids to show first in the quick rows (e.g. insurance ones)
 
 const QUICK_CATEGORIES = 6;
 const QUICK_SUBS = 6;
 const MAX_RESULTS = 40;
 
-function rankByUsage(items, counts) {
+// `preferred` ids come first, in the order given; the rest follow by how often
+// they were used, then in their original order.
+function rankByUsage(items, counts, preferred = []) {
+  const rank = (id) => {
+    const i = preferred.indexOf(id);
+    return i === -1 ? Infinity : i;
+  };
   return items
-    .map((item, index) => ({ item, index, n: counts.get(item.id) ?? 0 }))
-    .sort((a, b) => (b.n - a.n) || (a.index - b.index))
+    .map((item, index) => ({ item, index, n: counts.get(item.id) ?? 0, p: rank(item.id) }))
+    .sort((a, b) => (a.p - b.p) || (b.n - a.n) || (a.index - b.index))
     .map((entry) => entry.item);
 }
 
@@ -67,6 +75,8 @@ export default function CategoryPicker({
   overallSelected = false,
   onSelectOverall,
   justLabel = (name) => `Just ${name}`,
+  preferredCategoryIds = [],
+  preferredSubIds = [],
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
@@ -96,20 +106,20 @@ export default function CategoryPicker({
 
   // Top categories by use; the selected one is always visible and first.
   const quickCategories = useMemo(() => {
-    const top = rankByUsage(categories, categoryCounts).slice(0, QUICK_CATEGORIES);
+    const top = rankByUsage(categories, categoryCounts, preferredCategoryIds).slice(0, QUICK_CATEGORIES);
     if (selectedCategory && !top.some((c) => c.id === selectedCategory.id)) {
       return [selectedCategory, ...top.slice(0, QUICK_CATEGORIES - 1)];
     }
     return top;
-  }, [categories, categoryCounts, selectedCategory]);
+  }, [categories, categoryCounts, selectedCategory, preferredCategoryIds]);
 
   const quickSubs = useMemo(() => {
-    const top = rankByUsage(subCategories, subCounts).slice(0, QUICK_SUBS);
+    const top = rankByUsage(subCategories, subCounts, preferredSubIds).slice(0, QUICK_SUBS);
     if (selectedSub && !top.some((s) => s.id === selectedSub.id)) {
       return [selectedSub, ...top.slice(0, QUICK_SUBS - 1)];
     }
     return top;
-  }, [subCategories, subCounts, selectedSub]);
+  }, [subCategories, subCounts, selectedSub, preferredSubIds]);
 
   const drillCategory = categories.find((c) => c.id === drillId) ?? null;
 
@@ -194,6 +204,22 @@ export default function CategoryPicker({
         {hint ? <Text style={styles.listHint} numberOfLines={1}>{hint}</Text> : null}
       </View>
       {selected ? <AppIcon name="check" size={18} color={accentColor} strokeWidth={2.4} /> : trailing}
+    </TouchableOpacity>
+  );
+
+  // Small card used for categories and sub-categories in the sheet.
+  const tileFor = (key, emoji, text, selected, onPress, a11y) => (
+    <TouchableOpacity
+      key={key}
+      style={[styles.tile, selected && { borderColor: accentColor, backgroundColor: accentColor + '16' }]}
+      onPress={onPress}
+      activeOpacity={0.7}
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      accessibilityLabel={a11y ?? text}
+    >
+      <Text style={styles.tileEmoji}>{emoji}</Text>
+      <Text style={[styles.tileLabel, selected && { color: accentColor }]} numberOfLines={2}>{text}</Text>
     </TouchableOpacity>
   );
 
@@ -290,12 +316,26 @@ export default function CategoryPicker({
                 )
               ) : drillCategory ? (
                 <>
-                  {rowFor('just', drillCategory.emoji, justLabel(drillCategory.label), null, !overallSelected && drillCategory.id === categoryId && !subCategoryId, () => {
-                    if (drillCategory.id !== categoryId) onSelectCategory(drillCategory.id);
-                    else if (subCategoryId) onSelectSub(null);
-                    closeSheet();
-                  }, 'No sub-category')}
-                  {(drillCategory.subCategories ?? []).map((s) => rowFor(s.id, s.emoji ?? '', s.label, null, drillCategory.id === categoryId && s.id === subCategoryId, () => pickSub(drillCategory, s)))}
+                  <View style={styles.grid}>
+                    {tileFor(
+                      'just',
+                      drillCategory.emoji,
+                      justLabel(drillCategory.label),
+                      !overallSelected && drillCategory.id === categoryId && !subCategoryId,
+                      () => {
+                        if (drillCategory.id !== categoryId) onSelectCategory(drillCategory.id);
+                        else if (subCategoryId) onSelectSub(null);
+                        closeSheet();
+                      },
+                    )}
+                    {(drillCategory.subCategories ?? []).map((sub) => tileFor(
+                      sub.id,
+                      sub.emoji ?? '',
+                      sub.label,
+                      !overallSelected && drillCategory.id === categoryId && sub.id === subCategoryId,
+                      () => pickSub(drillCategory, sub),
+                    ))}
+                  </View>
                   <View style={styles.addRow}>
                     <QuickAddPickerItem
                       kind="subcategory"
@@ -392,7 +432,7 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.surface,
   },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.primary },
-  chipTextSelected: { color: '#fff' },
+  chipTextSelected: { color: c.text.onHero },
   backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
   sheet: {
     maxHeight: '85%',
@@ -420,9 +460,9 @@ const makeStyles = (c) => ({
   sheetBody: { flexGrow: 0 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   tile: {
-    width: '31.5%',
-    minHeight: 78,
-    paddingHorizontal: 6,
+    width: '23%', // four per row with the 8px gaps
+    minHeight: 76,
+    paddingHorizontal: 4,
     paddingVertical: 10,
     alignItems: 'center',
     justifyContent: 'center',
@@ -433,7 +473,7 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.surface,
   },
   tileEmoji: { fontSize: 22 },
-  tileLabel: { fontSize: 12, fontWeight: '700', color: c.text.primary, textAlign: 'center' },
+  tileLabel: { fontSize: 11, fontWeight: '700', color: c.text.primary, textAlign: 'center' },
   listRow: {
     minHeight: 48,
     flexDirection: 'row',

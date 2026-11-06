@@ -22,7 +22,7 @@ export default function SpeakToFillButton({
   onNeedsManualInput,
   whisperApiKey,
   audioUriGetter,
-  accentColor = '#2563eb',
+  accentColor = themeColors.accent.primary,
   disabled = false,
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -118,7 +118,7 @@ export default function SpeakToFillButton({
         accessibilityState={{ disabled: disabled || busy, busy: listening || busy }}
         style={[
           styles.micBtn,
-          { borderColor: listening ? '#dc2626' : accentColor },
+          { borderColor: listening ? themeColors.accent.expense : accentColor },
           listening && styles.micBtnLive,
           (disabled || busy) && styles.disabled,
         ]}
@@ -160,7 +160,7 @@ const makeStyles = (c) => ({
   },
   micBtnLive: {
     backgroundColor: '#dc2626',
-    borderColor: '#dc2626',
+    borderColor: c.accent.expense,
   },
   disabled: { opacity: 0.45 },
   preview: {
@@ -173,7 +173,7 @@ const makeStyles = (c) => ({
   },
   previewLabel: {
     fontSize: 10,
-    color: '#4338ca',
+    color: c.accent.investmentStrong,
     fontWeight: '700',
     letterSpacing: 0.5,
     marginBottom: 2,

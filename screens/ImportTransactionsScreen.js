@@ -976,10 +976,7 @@ export default function ImportTransactionsScreen({ navigation }) {
       </TouchableOpacity>
       {!fileName && (
         <Text style={styles.hint}>
-          Needs at least a Date and Amount column — any header names work,
-          you'll match them to fields next. Optional columns: Type,
-          Category, Sub-category, Account, Note, Tags, Currency, Exchange
-          rate.
+          Needs Date and Amount columns. Other columns are optional.
         </Text>
       )}
 
@@ -1061,10 +1058,10 @@ export default function ImportTransactionsScreen({ navigation }) {
           </View>
           <Text style={styles.hint}>
             {mixedMode
-              ? `Each row uses its own value from the Type column. Only ${selectedLabels} rows are imported; other types are skipped. Blank or unrecognized values are skipped until you map them under Value mapping.`
+              ? `Each row uses its own Type value. Only ${selectedLabels} rows are imported; blank or unrecognized values are skipped until mapped under Value mapping.`
               : isTransfer
-                ? 'All rows in this file will be imported as transfers between your own accounts.'
-                : `All rows in this file will be imported as ${type}s. Select more than one type if the file mixes types.`}
+                ? 'All rows are imported as transfers between your own accounts.'
+                : `All rows are imported as ${type}s. Select more than one type if the file mixes them.`}
           </Text>
           {mixedMode && !mapping.typeCol && (
             <Text style={styles.warnBox}>
@@ -1099,7 +1096,7 @@ export default function ImportTransactionsScreen({ navigation }) {
               {mixedMode ? (
                 <>
                   <Text style={styles.hint}>
-                    Date, Amount and Type apply to every row. Each row type then maps its own columns below.
+                    Date, Amount and Type apply to all rows. Each type maps its own columns below.
                   </Text>
                   {SHARED_FIELDS.map((f) => (
                     <ColumnMapper
@@ -1142,7 +1139,7 @@ export default function ImportTransactionsScreen({ navigation }) {
               {mixedMode && (
                 <ValueMapList
                   title="Type values"
-                  hint="Each distinct value in the Type column. Unrecognized ones skip their rows — map them here (e.g. Dr → Expense)."
+                  hint="Map each Type value. Unmapped values skip their rows (e.g. Dr → Expense)."
                   entries={distinctValuesByKind.type ?? []}
                   targetLabel={(v) => valueTargetLabel('type', typeValueMap[v])}
                   unmatched={(v) => resolveImportType(v) === null}
@@ -1152,7 +1149,7 @@ export default function ImportTransactionsScreen({ navigation }) {
               {!isTransfer && (
                 <ValueMapList
                   title="Category values"
-                  hint="Each distinct value in the Category column. Pick a category to override name matching."
+                  hint="Map each Category value, or leave it to match by name."
                   entries={distinctValuesByKind.category ?? []}
                   targetLabel={(v) => valueTargetLabel('category', categoryValueMap[v])}
                   unmatched={(v) => unmatchedCategorySet.has(v)}
@@ -1161,7 +1158,7 @@ export default function ImportTransactionsScreen({ navigation }) {
               )}
               <ValueMapList
                 title={isTransfer ? 'From / To account values' : 'Account values'}
-                hint="Each distinct account value in the file. Pick an account to override name matching."
+                hint="Map each Account value, or leave it to match by name."
                 entries={distinctValuesByKind.account ?? []}
                 targetLabel={(v) => valueTargetLabel('account', accountValueMap[v])}
                 unmatched={(v) => unmatchedAccountSet.has(v)}
@@ -1207,8 +1204,8 @@ export default function ImportTransactionsScreen({ navigation }) {
             <View style={styles.mappingEditor}>
           <Text style={styles.hint}>
             {isTransfer
-              ? "Used when a row's From or To account doesn't exactly match one of yours (case-insensitive label match)."
-              : "Used when a row's category or account doesn't exactly match one of yours — rare now that matching is lenient, but still there as a safety net."}
+              ? "Used when a row's From or To account doesn't match one of yours."
+              : "Used when a row's category or account doesn't match one of yours."}
           </Text>
 
           {isTransfer ? (
@@ -1480,7 +1477,7 @@ export default function ImportTransactionsScreen({ navigation }) {
                     Row preview
                   </Text>
                   <Text style={styles.hint}>
-                    Review every row before importing. Skipped rows show the raw CSV values so you can fix mapping or fallbacks above.
+                    Review before importing. Skipped rows show the raw values so you can fix the mapping.
                   </Text>
 
                   <View style={styles.chipRow}>
@@ -2030,7 +2027,7 @@ function MapAccountModal({ value, accounts, accountGroups, onClose, onSelect }) 
   return (
     <Modal visible={visible} transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
       <View style={styles.modalRoot}>
-        <Pressable style={styles.backdrop} onPress={onClose} />
+        <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
         <View style={[styles.mapSheet, { paddingBottom: Math.max(18, insets.bottom + 10) }]}>
           <View style={styles.mapSheetHeader}>
             <View style={{ flex: 1 }}>
@@ -2175,7 +2172,7 @@ function ValueMapModal({ target, groups, currentId, createGroups, existingAccoun
   return (
     <Modal visible={visible} transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
       <View style={styles.modalRoot}>
-        <Pressable style={styles.backdrop} onPress={onClose} />
+        <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
         <View style={[styles.mapSheet, { paddingBottom: Math.max(18, insets.bottom + 10) }]}>
           <View style={styles.mapSheetHeader}>
             <View style={{ flex: 1 }}>
@@ -2326,7 +2323,7 @@ function TransferFallbackPicker({ accounts, fromAccountId, toAccountId, onSelect
       )}
       {accounts.length === 1 && (
         <Text style={styles.hint}>
-          Only one account exists — Transfers need at least two. Add a second account in Settings, or via the + above.
+          Transfers need two accounts. Add another in Settings or with the + above.
         </Text>
       )}
     </>
@@ -2582,7 +2579,7 @@ const makeStyles = (c) => ({
     borderWidth: 1, borderColor: c.border.subtle, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10,
     fontSize: 14, color: c.text.primary, marginBottom: 6,
   },
-  newAccountHint: { fontSize: 12, color: '#b45309', marginBottom: 8 },
+  newAccountHint: { fontSize: 12, color: c.accent.warningText, marginBottom: 8 },
 
   errorList: {
     marginTop: 12,
@@ -2601,7 +2598,7 @@ const makeStyles = (c) => ({
     alignItems: 'center',
   },
   confirmButtonDisabled: { backgroundColor: withAlpha(c.accent.primary, 0.4) },
-  confirmText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  confirmText: { color: c.text.onHero, fontSize: 15, fontWeight: '700' },
 
   footer: {
     marginTop: 8,

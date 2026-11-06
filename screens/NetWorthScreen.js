@@ -23,17 +23,21 @@
 // row to expand into edit mode.
 // ----------------------------------------------------------------------------
 
+import { MASKED_AMOUNT, areAmountsHidden } from '../lib/privacyState';
 import React, { useEffect, useMemo, useState } from 'react';
 import DateTimePicker from '../components/DatePicker';
 import {
   ScrollView,
+  StyleSheet,
   View,
   Text,
   TextInput,
   TouchableOpacity,
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
+  Pressable,
   useWindowDimensions,
 } from 'react-native';
 
@@ -59,6 +63,13 @@ import {
 } from '../lib/currency';
 import { moneyText } from '../lib/theme';
 import { useNavigation } from '@react-navigation/native';
+import { NETWORTH_LAYOUT_V2_ENABLED, WEALTH_SEGMENTS_ENABLED } from '../constants';
+import { useTransactions } from '../contexts/TransactionsContext';
+import { baseAmountOf } from '../lib/currency';
+import { averageMonthlySpend, liquidityTiers, monthsOfCover } from '../lib/netWorthLiquidity';
+import { buildMovement } from '../lib/netWorthMovement';
+import { usePeriodPrefs } from '../lib/periodPrefs';
+import { countStale, valueFreshness } from '../lib/staleValues';
 import {
   EPF_ASSET_CATEGORY,
   EPF_INVESTMENT_SUB_CATEGORY,
@@ -80,7 +91,177 @@ import { portfolioKindLabel } from '../lib/portfolioNetWorthSync';
 
 function formatMoney(n) {
   if (!isFinite(n)) return '0.00';
+  if (areAmountsHidden()) return MASKED_AMOUNT;
   return Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// How much of the assets is in each category: one stacked bar plus a legend.
+// Tapping a legend row scrolls nothing; the grouped lists below carry the detail.
+function AllocationCard({ rows, total, movable, immovable, baseCurrency }) {
+  const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
+  if (!rows.length || !(total > 0)) return null;
+  const shown = rows.slice(0, 6);
+  const restValue = rows.slice(6).reduce((sum, r) => sum + r.value, 0);
+  return (
+    <View style={styles.allocCard}>
+      <Text style={styles.allocTitle}>Where your assets are</Text>
+      <View style={styles.allocBar} accessibilityRole="image" accessibilityLabel="Asset allocation">
+        {rows.map((r) => (
+          <View key={r.id} style={{ flex: r.value, backgroundColor: r.color ?? themeColors.text.muted }} />
+        ))}
+      </View>
+      {shown.map((r) => (
+        <View key={r.id} style={styles.allocRow}>
+          <View style={[styles.allocDot, { backgroundColor: r.color ?? themeColors.text.muted }]} />
+          <Text style={styles.allocLabel} numberOfLines={1}>{r.emoji} {r.label}</Text>
+          <Text style={styles.allocPct}>{Math.round((r.value / total) * 100)}%</Text>
+          <Text style={styles.allocValue}>{formatMoneyDisplay(r.value, baseCurrency)}</Text>
+        </View>
+      ))}
+      {restValue > 0 ? (
+        <View style={styles.allocRow}>
+          <View style={[styles.allocDot, { backgroundColor: themeColors.text.muted }]} />
+          <Text style={styles.allocLabel}>Other</Text>
+          <Text style={styles.allocPct}>{Math.round((restValue / total) * 100)}%</Text>
+          <Text style={styles.allocValue}>{formatMoneyDisplay(restValue, baseCurrency)}</Text>
+        </View>
+      ) : null}
+      <Text style={styles.allocFoot}>
+        Movable {formatMoneyDisplay(movable, baseCurrency)} · Immovable {formatMoneyDisplay(immovable, baseCurrency)}
+      </Text>
+    </View>
+  );
+}
+
+// Bottom sheet explaining the change shown under the net worth number.
+function MovementSheet({ movement, baseCurrency, onClose }) {
+  const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
+  if (!movement) return null;
+  const money = (n) => formatMoneyDisplay(n, baseCurrency, { withSign: true });
+  const tone = (n) => (n >= 0 ? themeColors.accent.income : themeColors.accent.expense);
+  const sinceText = movement.fromPriorMonth
+    ? 'this month'
+    : `since ${new Date(movement.since).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
+  // Paying debt down helps net worth, so show debt as its effect.
+  const debtEffect = -movement.liabilitiesDelta;
+  const rows = [
+    { label: 'Saved from income', hint: 'Income minus spending', value: movement.saved },
+    { label: 'Growth and other changes', hint: 'Market moves, revaluations and the rest', value: movement.growth },
+  ];
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.sheetWrap}>
+        <Pressable style={styles.sheetBackdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
+        <View style={styles.sheet}>
+          <ScrollView>
+            <Text style={styles.moveTitle}>What moved your net worth</Text>
+            <Text style={[styles.moveTotal, { color: tone(movement.delta) }]}>
+              {money(movement.delta)} {sinceText}
+            </Text>
+
+            <Text style={styles.moveHead}>Where it came from</Text>
+            {rows.map((r) => (
+              <View key={r.label} style={styles.moveRow}>
+                <View style={styles.moveCopy}>
+                  <Text style={styles.moveLabel}>{r.label}</Text>
+                  <Text style={styles.moveHint}>{r.hint}</Text>
+                </View>
+                <Text style={[styles.moveValue, { color: tone(r.value) }]}>{money(r.value)}</Text>
+              </View>
+            ))}
+
+            <Text style={styles.moveHead}>Assets and debt</Text>
+            <View style={styles.moveRow}>
+              <Text style={[styles.moveLabel, styles.moveCopy]}>Assets</Text>
+              <Text style={[styles.moveValue, { color: tone(movement.assetsDelta) }]}>{money(movement.assetsDelta)}</Text>
+            </View>
+            <View style={styles.moveRow}>
+              <Text style={[styles.moveLabel, styles.moveCopy]}>{debtEffect >= 0 ? 'Debt paid down' : 'Debt added'}</Text>
+              <Text style={[styles.moveValue, { color: tone(debtEffect) }]}>{money(debtEffect)}</Text>
+            </View>
+
+            <Text style={styles.moveHead}>Biggest movers</Text>
+            {movement.movers.length > 0 ? movement.movers.slice(0, 6).map((m) => (
+              <View key={m.id} style={styles.moveRow}>
+                <Text style={[styles.moveLabel, styles.moveCopy]} numberOfLines={1}>{m.emoji} {m.label}</Text>
+                <Text style={[styles.moveValue, { color: tone(m.effect) }]}>{money(m.effect)}</Text>
+              </View>
+            )) : (
+              <Text style={styles.moveHint}>
+                {movement.hasCategoryDetail
+                  ? 'No category changed by much.'
+                  : 'Category detail starts with today. Check back in a few days.'}
+              </Text>
+            )}
+
+            <Text style={styles.moveFoot}>
+              Saved is income minus spending since the start of the period. Growth is everything else, so both are estimates.
+            </Text>
+          </ScrollView>
+          <TouchableOpacity style={styles.moveClose} onPress={onClose} accessibilityRole="button">
+            <Text style={styles.moveCloseText}>Close</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+// How quickly the assets could be turned into cash.
+function LiquidityCard({ tiers, total, reachable, cover, baseCurrency }) {
+  const styles = useThemedStyles(makeStyles);
+  if (!(total > 0)) return null;
+  return (
+    <View style={styles.allocCard}>
+      <Text style={styles.allocTitle}>How quickly you can reach it</Text>
+      <View style={styles.allocBar} accessibilityRole="image" accessibilityLabel="Liquidity split">
+        {tiers.filter((t) => t.value > 0).map((t) => (
+          <View key={t.id} style={{ flex: t.value, backgroundColor: t.color }} />
+        ))}
+      </View>
+      {tiers.map((t) => (
+        <View key={t.id} style={styles.allocRow}>
+          <View style={[styles.allocDot, { backgroundColor: t.color }]} />
+          <Text style={styles.allocLabel}>{t.label}</Text>
+          <Text style={styles.allocPct}>{Math.round(t.percent)}%</Text>
+          <Text style={styles.allocValue}>{formatMoneyDisplay(t.value, baseCurrency)}</Text>
+        </View>
+      ))}
+      <Text style={styles.allocFoot}>
+        Within days: {formatMoneyDisplay(reachable, baseCurrency)}
+        {cover != null ? ` · about ${cover >= 120 ? '10+ years' : `${cover.toFixed(cover >= 10 ? 0 : 1)} months`} of your spending` : ''}
+      </Text>
+    </View>
+  );
+}
+
+// EPF is one kind of asset, so its section stays folded to a single row until
+// it is needed.
+function CollapsibleEpf({ epfAssets, epfTotal, baseCurrency, children }) {
+  const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <TouchableOpacity
+        style={styles.epfRow}
+        onPress={() => setOpen((v) => !v)}
+        activeOpacity={0.7}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel="Provident Fund (EPF)"
+      >
+        <Text style={styles.epfRowTitle}>Provident Fund (EPF)</Text>
+        <Text style={styles.epfRowMeta}>
+          {epfAssets.length > 0 ? formatMoneyDisplay(epfTotal, baseCurrency) : 'Add'}
+        </Text>
+        <AppIcon name={open ? 'chevron-down' : 'chevron-right'} size={16} color={themeColors.text.muted} strokeWidth={2.2} />
+      </TouchableOpacity>
+      {open ? children : null}
+    </>
+  );
 }
 
 export default function NetWorthScreen() {
@@ -166,6 +347,251 @@ export default function NetWorthScreen() {
       onUndo: () => restoreLiability(item),
     });
   };
+
+  // ---- New layout state ----
+  const [addRequest, setAddRequest] = useState(null); // { kind: 'asset' | 'liability', nonce }
+  const { income, expenses } = useTransactions();
+  const periodPrefs = usePeriodPrefs();
+  const [movementOpen, setMovementOpen] = useState(false);
+  const movement = useMemo(() => buildMovement({
+    history,
+    summary,
+    income,
+    expenses,
+    fxRates,
+    baseCurrency,
+    assetMeta: Object.fromEntries(assetCategories.map((cat) => [cat.id, cat])),
+    liabilityMeta: Object.fromEntries(liabilityCategories.map((cat) => [cat.id, cat])),
+    monthStartDay: periodPrefs.monthStartDay,
+  }), [history, summary, income, expenses, fxRates, baseCurrency, assetCategories, liabilityCategories, periodPrefs]);
+  const change = movement;
+  const assetsTotalBase = summary.totalAssets;
+  const liquidity = useMemo(
+    () => liquidityTiers(summary.assetsByCategory, epfTotal),
+    [summary.assetsByCategory, epfTotal],
+  );
+  const monthsCover = useMemo(() => monthsOfCover(
+    liquidity.reachable,
+    averageMonthlySpend(expenses, (tx) => baseAmountOf(tx, fxRates, baseCurrency, 'amount')),
+  ), [liquidity.reachable, expenses, fxRates, baseCurrency]);
+  const staleCount = useMemo(
+    () => countStale(assets) + countStale(liabilities),
+    [assets, liabilities],
+  );
+
+  const askWhatToAdd = () => {
+    Alert.alert('Add to net worth', undefined, [
+      { text: 'Asset', onPress: () => setAddRequest({ kind: 'asset', nonce: Date.now() }) },
+      { text: 'Liability', onPress: () => setAddRequest({ kind: 'liability', nonce: Date.now() }) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  if (NETWORTH_LAYOUT_V2_ENABLED) {
+    return (
+      <KeyboardAvoidingView
+        style={styles.root}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView contentContainerStyle={[styles.container, styles.containerV2]} keyboardShouldPersistTaps="handled">
+          <ScreenHelpIntro title="Net worth" help={HELP_NET_WORTH} />
+
+          <View style={styles.heroCard}>
+            <Text style={styles.heroLabel}>NET WORTH</Text>
+            <Text
+              style={[
+                styles.heroValue,
+                { color: netWorthPositive ? themeColors.text.primary : themeColors.accent.expense },
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.7}
+            >
+              {formatMoneyDisplay(summary.netWorth, baseCurrency)}
+            </Text>
+            {change ? (
+              <TouchableOpacity
+                onPress={() => setMovementOpen(true)}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel="See what moved your net worth"
+              >
+                <Text
+                  style={[
+                    styles.heroChange,
+                    { color: change.delta >= 0 ? themeColors.accent.income : themeColors.accent.expense },
+                  ]}
+                >
+                  {change.delta >= 0 ? '▲' : '▼'} {formatMoneyDisplay(Math.abs(change.delta), baseCurrency)}
+                  {change.percent != null ? ` · ${Math.abs(change.percent).toFixed(1)}%` : ''}
+                  {change.fromPriorMonth
+                    ? ' this month'
+                    : ` since ${new Date(change.since).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`}
+                  {'  ›'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            <View style={styles.heroBreakdownRow}>
+              <View style={styles.heroPill}>
+                <Text style={styles.heroPillLabel}>Assets</Text>
+                <Text style={[styles.heroPillValue, { color: themeColors.accent.income }]}>
+                  {formatMoneyDisplay(summary.totalAssets, baseCurrency)}
+                </Text>
+              </View>
+              <View style={styles.heroPill}>
+                <Text style={styles.heroPillLabel}>Liabilities</Text>
+                <Text style={[styles.heroPillValue, { color: themeColors.accent.expense }]}>
+                  {formatMoneyDisplay(summary.totalLiabilities, baseCurrency)}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          <View style={styles.chartCard}>
+            <Text style={styles.chartTitle}>Net worth over time</Text>
+            <NetWorthChart
+              history={chartHistory}
+              width={chartWidth}
+              defaultRangeId={hasEstimatedRealEstate ? 'all' : '90d'}
+              baseCurrency={baseCurrency}
+            />
+          </View>
+
+          <AllocationCard
+            rows={summary.assetsByCategory}
+            total={assetsTotalBase}
+            movable={assetClassification.movable}
+            immovable={assetClassification.immovable}
+            baseCurrency={baseCurrency}
+          />
+
+          <LiquidityCard
+            tiers={liquidity.tiers}
+            total={liquidity.total}
+            reachable={liquidity.reachable}
+            cover={monthsCover}
+            baseCurrency={baseCurrency}
+          />
+
+          {staleCount > 0 ? (
+            <View style={styles.staleNote}>
+              <AppIcon name="alert-triangle" size={14} color={styles.staleNoteText.color} strokeWidth={2.1} />
+              <Text style={styles.staleNoteText}>
+                {staleCount} value{staleCount === 1 ? ' was' : 's were'} last updated over 6 months ago. Tap a row to refresh it.
+              </Text>
+            </View>
+          ) : null}
+
+          {hasPortfolioSyncedAssets ? (
+            <View style={styles.syncNotice}>
+              <AppIcon name="briefcase" size={14} color={styles.syncNoticeText.color} strokeWidth={2.1} />
+              <Text style={styles.syncNoticeText}>
+                Synced from Portfolio. Updates when you log units or refresh prices.
+              </Text>
+            </View>
+          ) : null}
+
+          <CollapsibleEpf epfAssets={epfAssets} epfTotal={epfTotal} baseCurrency={baseCurrency}>
+            <EpfQuickSection
+              epfAssets={epfAssets}
+              epfTotal={epfTotal}
+              allAssets={assets}
+              assetCategories={assetCategories}
+              findCategory={findAssetCategory}
+              onAdd={addAsset}
+              onUpdate={updateAsset}
+              onDelete={undoableDeleteAsset}
+              showUndoableToast={showUndoableToast}
+              baseCurrency={baseCurrency}
+              fxRates={fxRates}
+            />
+          </CollapsibleEpf>
+
+          <ItemSection
+            grouped
+            addRequest={addRequest?.kind === 'asset' ? addRequest : null}
+            title="Assets"
+            subtitle=""
+            total={summary.totalAssets}
+            items={nonEpfAssets}
+            categories={assetCategories}
+            findCategory={findAssetCategory}
+            amountKey="value"
+            amountLabel="Current value"
+            namePlaceholder="e.g. HDFC Savings, 3BHK Bangalore"
+            onAdd={addAsset}
+            onUpdate={updateAsset}
+            onDelete={undoableDeleteAsset}
+            emptyMessage="No other assets yet. Tap + to add cash, property, gold or anything else you own."
+            accent={themeColors.accent.income}
+            baseCurrency={baseCurrency}
+            fxRates={fxRates}
+          />
+
+          <ItemSection
+            grouped
+            addRequest={addRequest?.kind === 'liability' ? addRequest : null}
+            title="Liabilities"
+            subtitle=""
+            total={summary.totalLiabilities}
+            items={liabilities}
+            categories={liabilityCategories}
+            findCategory={findLiabilityCategory}
+            amountKey="outstanding"
+            amountLabel="Outstanding"
+            namePlaceholder="e.g. Home Loan, HDFC Credit Card"
+            onAdd={addLiability}
+            onUpdate={updateLiability}
+            onDelete={undoableDeleteLiability}
+            emptyMessage="No liabilities. Tap + to add loans or credit balances."
+            accent={themeColors.accent.expense}
+            baseCurrency={baseCurrency}
+            fxRates={fxRates}
+          />
+
+          {WEALTH_SEGMENTS_ENABLED ? null : (
+            <>
+          <Text style={styles.toolsTitle} accessibilityRole="header">Investments</Text>
+          <View style={styles.toolsRow}>
+            {[
+              { icon: 'pie-chart', label: 'Log', route: 'InvestmentsHome' },
+              { icon: 'briefcase', label: 'Portfolio', route: 'Portfolio' },
+              { icon: 'scale', label: 'Rebalance', route: 'PortfolioBalance' },
+              { icon: 'bar-chart-2', label: 'Market mix', route: 'MarketAllocation' },
+            ].map((tool) => (
+              <TouchableOpacity
+                key={tool.route}
+                style={styles.toolChip}
+                onPress={() => navigation.navigate(tool.route)}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={tool.label}
+              >
+                <AppIcon name={tool.icon} size={16} color={themeColors.accent.primary} strokeWidth={2.1} />
+                <Text style={styles.toolChipText}>{tool.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+            </>
+          )}
+        </ScrollView>
+
+        {movementOpen ? (
+          <MovementSheet movement={movement} baseCurrency={baseCurrency} onClose={() => setMovementOpen(false)} />
+        ) : null}
+
+        <TouchableOpacity
+          style={[styles.fab, { backgroundColor: themeColors.accent.primary }]}
+          onPress={askWhatToAdd}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Add an asset or liability"
+        >
+          <AppIcon name="plus" size={26} color="#fff" strokeWidth={2.6} />
+        </TouchableOpacity>
+      </KeyboardAvoidingView>
+    );
+  }
 
   return (
     <KeyboardAvoidingView
@@ -590,7 +1016,7 @@ function EpfQuickSection({
         <View style={{ flex: 1 }}>
           <Text style={styles.sectionTitle}>Employee Provident Fund (EPF)</Text>
           <Text style={styles.sectionSubtitle}>
-            Add one row per UAN. Record monthly contributions or update the passbook balance anytime.
+            One row per UAN. Add monthly contributions or update the passbook balance.
           </Text>
         </View>
         <Text style={[styles.sectionTotal, { color: investmentAccent }]}>
@@ -765,48 +1191,44 @@ function ItemSection({
   accent,
   baseCurrency,
   fxRates,
+  grouped = false,
+  addRequest = null,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [folded, setFolded] = useState(() => new Set());
 
-  return (
-    <View style={styles.section}>
-      <View style={styles.sectionHeader}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.sectionTitle}>{title}</Text>
-          <Text style={styles.sectionSubtitle}>{subtitle}</Text>
-        </View>
-        <Text style={[styles.sectionTotal, { color: accent }]}>
-          {formatMoneyCurrency(total, baseCurrency)}
-        </Text>
-        {!adding ? (
-          <TouchableOpacity
-            onPress={() => { setEditingId(null); setAdding(true); }}
-            hitSlop={6}
-            style={[
-              styles.sectionAddBtn,
-              { borderColor: themeColors.accent.income },
-            ]}
-            accessibilityRole="button"
-            accessibilityLabel={`Add ${title.toLowerCase().replace(/s$/, '')}`}
-          >
-            <AppIcon
-              name="plus"
-              size={16}
-              color={themeColors.accent.income}
-              strokeWidth={2.4}
-            />
-          </TouchableOpacity>
-        ) : null}
-      </View>
+  // The screen's single Add button asks this section to open its form.
+  useEffect(() => {
+    if (addRequest) { setEditingId(null); setAdding(true); }
+  }, [addRequest?.nonce]);
 
-      {items.length === 0 && !adding && (
-        <Text style={styles.emptyMessage}>{emptyMessage}</Text>
-      )}
+  // Items by category, in the category list's order, with a subtotal each.
+  const groups = useMemo(() => {
+    if (!grouped) return [];
+    const byId = new Map();
+    for (const item of items) {
+      const list = byId.get(item.categoryId) ?? [];
+      list.push(item);
+      byId.set(item.categoryId, list);
+    }
+    const ordered = [];
+    for (const cat of categories) {
+      if (byId.has(cat.id)) { ordered.push({ cat, list: byId.get(cat.id) }); byId.delete(cat.id); }
+    }
+    for (const [id, list] of byId) ordered.push({ cat: findCategory(id) ?? { id, label: 'Other', emoji: '📦' }, list });
+    return ordered.map((g) => ({
+      ...g,
+      subtotal: g.list.reduce((sum, it) => {
+        const v = Number(it[`${amountKey}InBase`] ?? it[amountKey]);
+        return sum + (Number.isFinite(v) ? v : 0);
+      }, 0),
+    }));
+  }, [grouped, items, categories, amountKey, findCategory]);
 
-      {items.map((item) => {
+  const renderItem = (item) => {
         const cat = findCategory(item.categoryId);
         const isEditing = editingId === item.id;
         if (isEditing) {
@@ -915,6 +1337,12 @@ function ItemSection({
                       ? `${cat?.label ?? 'Gold'} · open chit`
                       : (cat?.label ?? 'Other')}
               </Text>
+              {(() => {
+                const fresh = valueFreshness(item);
+                return fresh ? (
+                  <Text style={[styles.itemFresh, fresh.stale && styles.itemFreshStale]}>{fresh.text}</Text>
+                ) : null;
+              })()}
               {(item.linkedAccountId || item.linkedPortfolioSync || item.chitOpen) ? (
                 <StatusBadge status="synced" />
               ) : null}
@@ -955,24 +1383,100 @@ function ItemSection({
             </View>
           </TouchableOpacity>
         );
-      })}
+  };
+
+  const addForm = (
+    <ItemForm
+      amountKey={amountKey}
+      amountLabel={amountLabel}
+      namePlaceholder={namePlaceholder}
+      categories={categories}
+      submitLabel={`Add ${title.toLowerCase().replace(/s$/, '')}`}
+      accent={accent}
+      onCancel={() => setAdding(false)}
+      onSubmit={(data) => {
+        const result = onAdd(data);
+        if (result) setAdding(false);
+      }}
+      baseCurrency={baseCurrency}
+      fxRates={fxRates}
+    />
+  );
+
+  return (
+    <View style={styles.section}>
+      <View style={styles.sectionHeader}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.sectionTitle}>{title}</Text>
+          {subtitle ? <Text style={styles.sectionSubtitle}>{subtitle}</Text> : null}
+        </View>
+        <Text style={[styles.sectionTotal, { color: accent }]}>
+          {formatMoneyCurrency(total, baseCurrency)}
+        </Text>
+        {!adding && !grouped ? (
+          <TouchableOpacity
+            onPress={() => { setEditingId(null); setAdding(true); }}
+            hitSlop={6}
+            style={[
+              styles.sectionAddBtn,
+              { borderColor: themeColors.accent.income },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={`Add ${title.toLowerCase().replace(/s$/, '')}`}
+          >
+            <AppIcon
+              name="plus"
+              size={16}
+              color={themeColors.accent.income}
+              strokeWidth={2.4}
+            />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+
+      {items.length === 0 && !adding && (
+        <Text style={styles.emptyMessage}>{emptyMessage}</Text>
+      )}
+
+      {grouped
+        ? groups.map((g) => {
+          const isFolded = folded.has(g.cat.id);
+          return (
+            <View key={g.cat.id} style={styles.groupBlock}>
+              <TouchableOpacity
+                style={styles.groupHead}
+                onPress={() => setFolded((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(g.cat.id)) next.delete(g.cat.id); else next.add(g.cat.id);
+                  return next;
+                })}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: !isFolded }}
+                accessibilityLabel={`${g.cat.label}, ${g.list.length} item${g.list.length === 1 ? '' : 's'}`}
+              >
+                <Text style={styles.groupHeadTitle} numberOfLines={1}>{g.cat.emoji} {g.cat.label}</Text>
+                <Text style={styles.groupHeadCount}>{g.list.length}</Text>
+                <Text style={styles.groupHeadTotal}>{formatMoneyDisplay(g.subtotal, baseCurrency)}</Text>
+                <AppIcon name={isFolded ? 'chevron-right' : 'chevron-down'} size={15} color={themeColors.text.muted} strokeWidth={2.2} />
+              </TouchableOpacity>
+              {isFolded ? null : g.list.map(renderItem)}
+            </View>
+          );
+        })
+        : items.map(renderItem)}
 
       {adding ? (
-        <ItemForm
-          amountKey={amountKey}
-          amountLabel={amountLabel}
-          namePlaceholder={namePlaceholder}
-          categories={categories}
-          submitLabel={`Add ${title.toLowerCase().replace(/s$/, '')}`}
-          accent={accent}
-          onCancel={() => setAdding(false)}
-          onSubmit={(data) => {
-            const result = onAdd(data);
-            if (result) setAdding(false);
-          }}
-          baseCurrency={baseCurrency}
-          fxRates={fxRates}
-        />
+        grouped ? (
+          <Modal visible transparent animationType="slide" onRequestClose={() => setAdding(false)}>
+            <KeyboardAvoidingView style={styles.sheetWrap} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+              <Pressable style={styles.sheetBackdrop} onPress={() => setAdding(false)} accessibilityRole="button" accessibilityLabel="Close" />
+              <View style={styles.sheet}>
+                <ScrollView keyboardShouldPersistTaps="handled">{addForm}</ScrollView>
+              </View>
+            </KeyboardAvoidingView>
+          </Modal>
+        ) : addForm
       ) : null}
     </View>
   );
@@ -1320,7 +1824,7 @@ function ItemForm({
           {isPhysicalMetal && <>
           <Text style={styles.formLabel}>Physical metal</Text>
           <View style={styles.chipRow}>
-            {[['gold', '🥇 Gold'], ['silver', '🥈 Silver']].map(([id, label]) => (
+            {[['gold', 'Gold'], ['silver', 'Silver']].map(([id, label]) => (
               <TouchableOpacity key={id} style={[styles.chip, metal === id && { borderColor: accent, backgroundColor: accent + '20' }]}
                 onPress={() => { setMetal(id); setPurity(id === 'gold' ? '24k' : '999'); }}>
                 <Text style={styles.chipText}>{label}</Text>
@@ -1472,6 +1976,84 @@ function ItemForm({
 const makeStyles = (c) => ({
   root: { flex: 1, backgroundColor: c.bg.canvas },
   container: { padding: 16, paddingBottom: 60 },
+  containerV2: { paddingBottom: 110 },
+  heroChange: { fontSize: 13, fontWeight: '700', marginTop: 4 },
+
+  // Allocation
+  allocCard: {
+    backgroundColor: c.bg.surface, borderRadius: 16, padding: 16, marginBottom: 16,
+    borderWidth: 1, borderColor: c.border.subtle, gap: 8,
+  },
+  allocTitle: { fontSize: 15, fontWeight: '700', color: c.text.primary },
+  allocBar: { flexDirection: 'row', height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: c.bg.surfaceAlt },
+  allocRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  allocDot: { width: 10, height: 10, borderRadius: 5 },
+  allocLabel: { flex: 1, fontSize: 13, color: c.text.primary },
+  allocPct: { width: 40, textAlign: 'right', fontSize: 12, color: c.text.secondary, fontWeight: '700' },
+  allocValue: { minWidth: 84, textAlign: 'right', fontSize: 13, fontWeight: '700', color: c.text.primary },
+  allocFoot: { fontSize: 11, color: c.text.muted, marginTop: 2 },
+
+  // EPF folded row
+  epfRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingHorizontal: 16,
+    backgroundColor: c.bg.surface, borderRadius: 16, borderWidth: 1, borderColor: c.border.subtle, marginBottom: 16,
+  },
+  epfRowTitle: { flex: 1, fontSize: 15, fontWeight: '700', color: c.text.primary },
+  epfRowMeta: { fontSize: 14, fontWeight: '700', color: c.text.secondary },
+
+  // Stale values
+  itemFresh: { fontSize: 11, color: c.text.muted, marginTop: 2 },
+  itemFreshStale: { color: c.accent.gold, fontWeight: '700' },
+  staleNote: {
+    flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, marginBottom: 16, borderRadius: 12,
+    backgroundColor: c.state.warningSurface ?? c.bg.surfaceAlt, borderWidth: 1, borderColor: c.border.subtle,
+  },
+  staleNoteText: { flex: 1, fontSize: 12, lineHeight: 17, color: c.state.warningSurfaceText ?? c.text.secondary },
+
+  // What moved it
+  moveTitle: { fontSize: 18, fontWeight: '800', color: c.text.primary },
+  moveTotal: { fontSize: 15, fontWeight: '800', marginTop: 4, marginBottom: 8 },
+  moveHead: { fontSize: 12, fontWeight: '800', color: c.text.muted, textTransform: 'uppercase', letterSpacing: 0.6, marginTop: 14, marginBottom: 6 },
+  moveRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36 },
+  moveCopy: { flex: 1, minWidth: 0 },
+  moveLabel: { fontSize: 14, fontWeight: '600', color: c.text.primary },
+  moveHint: { fontSize: 11, color: c.text.muted, marginTop: 1 },
+  moveValue: { fontSize: 14, fontWeight: '800' },
+  moveFoot: { fontSize: 11, lineHeight: 16, color: c.text.muted, marginTop: 16 },
+  moveClose: { marginTop: 10, minHeight: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: c.border.strong },
+  moveCloseText: { fontSize: 14, fontWeight: '700', color: c.text.primary },
+
+  // Grouped lists
+  groupBlock: { marginBottom: 6 },
+  groupHead: {
+    flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingVertical: 6,
+    borderBottomWidth: 1, borderBottomColor: c.border.subtle, marginBottom: 6,
+  },
+  groupHeadTitle: { flex: 1, fontSize: 13, fontWeight: '800', color: c.text.secondary },
+  groupHeadCount: { fontSize: 12, fontWeight: '700', color: c.text.muted },
+  groupHeadTotal: { fontSize: 13, fontWeight: '800', color: c.text.primary },
+
+  // Add sheet
+  sheetWrap: { flex: 1, justifyContent: 'flex-end' },
+  sheetBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.45)' },
+  sheet: {
+    maxHeight: '88%', backgroundColor: c.bg.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20,
+    padding: 12, paddingBottom: Platform.OS === 'ios' ? 30 : 16,
+  },
+
+  // Investment tools + add button
+  toolsTitle: { fontSize: 12, fontWeight: '700', color: c.text.secondary, letterSpacing: 0.8, textTransform: 'uppercase', marginBottom: 8, paddingHorizontal: 4 },
+  toolsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  toolChip: {
+    flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 999,
+    borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface,
+  },
+  toolChipText: { fontSize: 13, fontWeight: '700', color: c.text.primary },
+  fab: {
+    position: 'absolute', right: 20, bottom: 24, width: 56, height: 56, borderRadius: 28,
+    alignItems: 'center', justifyContent: 'center',
+    shadowColor: '#000', shadowOpacity: 0.25, shadowRadius: 6, shadowOffset: { width: 0, height: 3 }, elevation: 6,
+  },
 
   // Hero
   heroCard: {

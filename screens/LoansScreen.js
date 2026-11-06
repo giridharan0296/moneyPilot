@@ -164,26 +164,27 @@ export default function LoansScreen({ navigation, embedded = false }) {
         {/* Hero */}
         <View style={styles.hero}>
           <View style={styles.heroTitleRow}>
-            <AppIcon name="landmark" size={22} color="#dc2626" strokeWidth={2.1} />
+            <AppIcon name="landmark" size={22} color={themeColors.accent.expense} strokeWidth={2.1} />
             <Text style={styles.heroTitle}>Loans</Text>
           </View>
           <View style={styles.heroRow}>
-            <MetricTile label="You owe" value={formatMoney(summary.owedByMe)} icon="upload" tint="#dc2626" />
-            <MetricTile label="Owed to you" value={formatMoney(summary.owedToMe)} icon="download" tint="#059669" />
+            <MetricTile label="You owe" value={formatMoney(summary.owedByMe)} icon="upload" tint={themeColors.accent.expense} />
+            <MetricTile label="Owed to you" value={formatMoney(summary.owedToMe)} icon="download" tint={themeColors.accent.income} />
           </View>
           <Text style={styles.heroFootnote}>
-            {summary.active} active · {summary.closed} closed. Bank EMIs and person-to-person IOUs both live here. Use Move only for cash between your own accounts.
+            {summary.active} active · {summary.closed} closed. Bank EMIs and person-to-person IOUs both live here. Use Transfer only for cash between your own accounts.
           </Text>
         </View>
 
         {loans.length === 0 && (
           <VisualEmptyState
+            hero
             icon="landmark"
             title="No loans tracked yet"
-            body={`HDFC home loan → Bank / EMI. ${formatMoney(5000)} to Rahul → Person. Outstanding, payments, and payoff all stay on this screen.`}
+            body={`HDFC home loan → Bank / EMI. ${formatMoney(5000)} to Rahul → Person. Balance and payments stay here.`}
             actionLabel="Add first loan"
             onAction={() => openLoan({ mode: 'new' })}
-            tint="#dc2626"
+            tint={themeColors.accent.expense}
           />
         )}
 
@@ -225,7 +226,7 @@ export default function LoansScreen({ navigation, embedded = false }) {
         )}
 
         <Text style={styles.footer}>
-          Tap a row to open it · swipe left to delete. Use Move only to shift
+          Tap a row to open it · swipe left to delete. Use Transfer only to shift
           cash between your own accounts. Payments against a loan are logged
           here and update Net Worth automatically.
         </Text>
@@ -340,7 +341,7 @@ const makeStyles = (c) => ({
   },
   rowEmoji: {
     width: 34, height: 34, borderRadius: 17,
-    backgroundColor: '#fee2e2',
+    backgroundColor: c.state.errorSurface,
     alignItems: 'center', justifyContent: 'center',
     marginRight: spacing.md,
   },

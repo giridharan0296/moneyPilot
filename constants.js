@@ -31,10 +31,28 @@ export const STORAGE_KEYS = {
   // Last successful Backup export (ISO). Device-local nag only — not
   // required inside the backup JSON itself.
   last_backup_at:                 '@financeApp/backup/lastAt/v1',
+  // Google Drive backup preferences: { enabled, frequency, email, lastDriveBackupAt, lastError }
+  drive_backup_prefs:             '@financeApp/backup/drivePrefs/v1',
+  // Daily reminder: { dailyEnabled, hour, minute }
+  reminder_prefs:                 '@financeApp/reminders/prefs/v1',
+  // Budget alerts already sent: { baselined, fired: { "budgetId|periodStart|level": true } }
+  budget_alerts_fired:            '@financeApp/reminders/budgetAlerts/v1',
+  // 'true' when amounts are masked everywhere (privacy mode)
+  hide_amounts:                   '@financeApp/privacy/hideAmounts/v1',
+  // 'true' when the app asks for fingerprint / face / phone PIN on open
+  app_lock:                       '@financeApp/privacy/appLock/v1',
+  // 'true' when backups are encrypted with the user's passphrase
+  backup_protection:              '@financeApp/backup/protection/v1',
+  // More tab: routes pinned to the Quick access row, e.g. ["Reports", ...]
+  more_pins:                      '@financeApp/ui/morePins/v1',
+  // Week start day (0 = Sunday) and month start date (1-28): { weekStartDay, monthStartDay }
+  period_prefs:                   '@financeApp/settings/periodPrefs/v1',
   setup_checklist_dismissed:      '@financeApp/onboarding/setupDismissed/v1',
   setup_currency_confirmed:       '@financeApp/onboarding/currencyConfirmed/v1',
   guided_onboarding_step:         '@financeApp/onboarding/guidedStep/v1',
   welcome_screen_seen:            '@financeApp/onboarding/welcomeSeen/v1',
+  setup_wizard_done:              '@financeApp/onboarding/wizardDone/v1',
+  setup_wizard_pending:           '@financeApp/onboarding/wizardPending/v1',
   ui_collapsible_sections:        '@financeApp/ui/collapsibleSections/v1',
   dashboard_layout:               '@financeApp/ui/dashboardLayout/v1',
 
@@ -55,10 +73,15 @@ export const STORAGE_KEYS = {
   // SecureStore key holding the Whisper API key. Same reasoning as
   // ai_api_key_secret above — a separate SecureStore-only key so the
   // value never touches AsyncStorage. Value: raw API key string.
+  // The backup passphrase (secure store only, never in a backup)
+  backup_passphrase_secret:       '@financeApp/secrets/backupPassphrase/v1',
   whisper_api_key_secret:         '@financeApp/secrets/whisperApiKey/v1',
 
   // Recurring transaction rules (subscriptions, salary, SIPs, ...).
   recurring_rules:                '@financeApp/recurring/rules/v1',
+
+  // One-off planned receivables / payments that feed the cash-flow forecast.
+  planned_payments:               '@financeApp/planned/payments/v1',
 
   // Budgets: per-category (or overall) spending limits per period.
   budgets:                        '@financeApp/budgets/v1',
@@ -175,7 +198,6 @@ export const STORAGE_KEYS = {
 
   // Google Sign-In session blob (user profile + token metadata). Stored in
   // SecureStore via lib/secureKeyStore — not AsyncStorage.
-  auth_session_secret:            '@financeApp/secrets/authSession/v1',
 };
 
 // ---------------------------------------------------------------------------
@@ -433,6 +455,20 @@ const EXPENSE_CATEGORY_SEEDS = [
       // Auto-selected when a Transfer of kind 'loan_repayment' has a
       // non-zero interest split. See TransfersContext for the linkage.
       { id: 'bills_loan_interest',  label: 'Loan Interest',     emoji: '💳', color: '#dc2626' },
+    ],
+  },
+  {
+    // Insurance premiums, one sub-category per policy type (see
+    // lib/insurancePolicies.js). ULIP / endowment premiums are investments and
+    // live under Insurance Investments instead.
+    id: 'insurance', label: 'Insurance', emoji: '🛡️', color: '#0d9488',
+    subCategories: [
+      { id: 'ins_health',   label: 'Health',            emoji: '🏥', color: '#0d9488' },
+      { id: 'ins_term',     label: 'Term life',         emoji: '🛡️', color: '#14b8a6' },
+      { id: 'ins_motor',    label: 'Motor',             emoji: '🚗', color: '#0891b2' },
+      { id: 'ins_home',     label: 'Home',              emoji: '🏠', color: '#059669' },
+      { id: 'ins_travel',   label: 'Travel',            emoji: '✈️', color: '#0ea5e9' },
+      { id: 'ins_accident', label: 'Personal accident', emoji: '🩹', color: '#10b981' },
     ],
   },
   {
@@ -902,15 +938,25 @@ const INVESTMENT_CATEGORY_SEEDS = [
 
 export const DEFAULT_INVESTMENT_CATEGORIES = ensureOthersSubcategories(INVESTMENT_CATEGORY_SEEDS);
 
-// Account GROUPS are containers ("Bank Accounts", "Wallets", "Cash", ...).
+// Account GROUPS are containers ("Savings Account", "Digital Accounts", "Cash", ...).
 // Groups hold one or more concrete accounts. Transactions reference an
 // account's id — the group is derived by lookup.
-export const DEFAULT_ACCOUNT_GROUPS = [
-  { id: 'grp_bank',   label: 'Bank Accounts', emoji: '🏦', color: '#0ea5e9' },
-  { id: 'grp_wallet', label: 'Digital Accounts', emoji: '📲', color: '#8b5cf6' },
-  { id: 'grp_cash',   label: 'Cash',          emoji: '💵', color: '#84cc16' },
-  { id: 'grp_credit', label: 'Credit Cards',  emoji: '💳', color: '#ec4899' },
+// Every built-in account group. A group is the "type" of an account, so these
+// cover the usual kinds. Fresh installs start with DEFAULT_ACCOUNT_GROUPS
+// (just Cash, with its Cash account); every other group is a suggestion on the
+// Accounts screen, and is only created together with its first account. Ids are fixed so a suggested group is the same one on every device
+// and in every backup.
+export const ACCOUNT_GROUP_PRESETS = [
+  { id: 'grp_cash',       label: 'Cash',               emoji: '💵', color: '#84cc16' },
+  { id: 'grp_savings',    label: 'Savings Account',    emoji: '🏦', color: '#0ea5e9' },
+  { id: 'grp_salary',     label: 'Salary Account',     emoji: '💼', color: '#14b8a6' },
+  { id: 'grp_investment', label: 'Investment Account', emoji: '📈', color: '#6366f1' },
+  { id: 'grp_credit',     label: 'Credit Cards',       emoji: '💳', color: '#ec4899' },
+  { id: 'grp_wallet',     label: 'Digital Accounts',   emoji: '📲', color: '#8b5cf6' },
+  { id: 'grp_current',    label: 'Current Account',    emoji: '🏢', color: '#3b82f6' },
 ];
+
+export const DEFAULT_ACCOUNT_GROUPS = ACCOUNT_GROUP_PRESETS.slice(0, 1);
 
 // Seed exactly ONE default account so the very first "Add expense" flow
 // doesn't dead-end at "No account, add one in Settings". Cash is the safe
@@ -939,3 +985,32 @@ export const SCAN_UPLOAD_ENABLED = false;
 // Compact category picker (summary row + quick picks + searchable sheet).
 // Set to false to go back to the full wrapping chip rows.
 export const CATEGORY_SHEET_ENABLED = true;
+
+// Store transactions in SQLite (one row each) instead of rewriting a JSON list
+// on every save. Existing JSON data is imported once and left in place as a
+// backup. Set to false to go back to the JSON lists.
+export const SQLITE_ENABLED = true;
+
+// More tab as a searchable grid of small tiles, with Settings behind a gear icon.
+// Set to false to go back to the long list of rows.
+export const MORE_GRID_ENABLED = true;
+
+// Net Worth screen: hero with change, chart first, allocation bar, grouped lists,
+// one Add button. Set to false to go back to the original layout.
+export const NETWORTH_LAYOUT_V2_ENABLED = true;
+
+// Loans live in the More menu (More > Loans), not as a tab of Transactions.
+// Set to false to put the Loans tab back in Transactions.
+export const LOANS_IN_MORE_ENABLED = true;
+
+// Wealth tab with a Net worth / Investments switch. Set to false to go back to
+// Net Worth alone, with the investment links on that page.
+export const WEALTH_SEGMENTS_ENABLED = true;
+
+// Investments half of Wealth: value and gain first, labelled Rebalance / Market mix
+// buttons, gold chits folded. Set to false for the old hub of three link chips.
+export const INVEST_HUB_V2_ENABLED = true;
+
+// Add-transaction form: amount, category, account, date and note first; split, nature,
+// tags and voice note behind "More options". False shows everything, as before.
+export const ADD_FORM_ESSENTIALS_ENABLED = true;

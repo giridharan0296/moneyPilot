@@ -1,10 +1,7 @@
 // ----------------------------------------------------------------------------
 // DatePicker — cross-platform wrapper around a date picker.
 //
-// This file is the DEFAULT (native) implementation. Metro's platform-specific
-// extension resolution automatically picks `DatePicker.web.js` when bundling
-// for the browser, so the native bundle never sees the HTML implementation and
-// vice-versa.
+// Native implementation (iOS/Android).
 //
 // The wrapper keeps the prop surface used across the app:
 //   <DatePicker value={date} mode="date" display="..." maximumDate={...}

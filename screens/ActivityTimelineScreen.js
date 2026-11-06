@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ScrollView, SectionList, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ScrollView, SectionList, Text, TouchableOpacity, View } from 'react-native';
 
 import ActivitySearchPane from '../components/ActivitySearchPane';
 import AppIcon from '../components/AppIcon';
@@ -31,11 +31,6 @@ import { radii, spacing } from '../lib/theme';
 import { openTransactionsTab } from '../lib/navigationTabReset';
 import { withAlpha } from '../lib/colorAlpha';
 
-const VIEW_MODES = [
-  { id: 'timeline', label: 'Timeline' },
-  { id: 'search', label: 'Find' },
-];
-
 const FILTERS = [
   ['all', 'All'], ['income', 'Income'], ['expense', 'Expenses'],
   ['transfer', 'Transfers'], ['investment', 'Investments'], ['loan', 'Loans'],
@@ -56,7 +51,6 @@ export default function ActivityTimelineScreen({ navigation, route }) {
   const { showToast, showUndoableToast } = useToast();
   const [viewMode, setViewMode] = useState(route?.params?.mode === 'search' ? 'search' : 'timeline');
   const [filter, setFilter] = useState('all');
-  const [query, setQuery] = useState('');
   // The transaction (income/expense/investment) currently open for editing,
   // opened directly from a Timeline/Find tap instead of navigating to the
   // Transactions tab and leaving the user stranded there after closing —
@@ -74,13 +68,11 @@ export default function ActivityTimelineScreen({ navigation, route }) {
   }), [expenses, income, investments, transfers, loans, accounts, categories, baseCurrency]);
 
   const sections = useMemo(() => {
-    const needle = query.trim().toLowerCase();
     const visible = items.filter((item) =>
-      (filter === 'all' || item.type === filter)
-      && (!needle || `${item.title} ${item.subtitle} ${item.searchText} ${item.amount}`.toLowerCase().includes(needle)),
+      filter === 'all' || item.type === filter,
     );
     return groupTimelineByDate(visible);
-  }, [items, filter, query]);
+  }, [items, filter]);
 
   const typeList = (type) => (type === 'income' ? income : type === 'investment' ? investments : expenses);
 
@@ -271,50 +263,38 @@ export default function ActivityTimelineScreen({ navigation, route }) {
 
   return (
     <View style={styles.screen}>
-      <View style={styles.modeSwitchWrap}>
-        <View style={styles.modeSwitch}>
-          {VIEW_MODES.map(({ id, label }) => {
-            const active = viewMode === id;
-            return (
-              <TouchableOpacity
-                key={id}
-                onPress={() => setViewMode(id)}
-                style={[styles.modeSegment, active && styles.modeSegmentActive]}
-                activeOpacity={0.75}
-              >
-                <Text style={[styles.modeSegmentText, active && styles.modeSegmentTextActive]}>
-                  {label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-      </View>
-
       {viewMode === 'search' ? (
-        <ActivitySearchPane
-          navigation={navigation}
-          onOpenItem={(tx, type) => setEditingTx({ item: tx, type })}
-        />
+        <>
+          <TouchableOpacity
+            style={styles.backToTimeline}
+            onPress={() => setViewMode('timeline')}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Back to the timeline"
+          >
+            <AppIcon name="chevron-left" size={16} color={colors.text.secondary} strokeWidth={2.2} />
+            <Text style={styles.backToTimelineText}>Timeline</Text>
+          </TouchableOpacity>
+          <ActivitySearchPane
+            navigation={navigation}
+            autoFocusSearch
+            onOpenItem={(tx, type) => setEditingTx({ item: tx, type })}
+          />
+        </>
       ) : (
         <>
           <View style={styles.controls}>
-            <View style={styles.searchBar}>
+            <TouchableOpacity
+              style={styles.searchBar}
+              onPress={() => setViewMode('search')}
+              activeOpacity={0.75}
+              accessibilityRole="search"
+              accessibilityLabel="Search all activity"
+            >
               <AppIcon name="search" size={17} color={colors.text.secondary} strokeWidth={2} />
-              <TextInput
-                value={query}
-                onChangeText={setQuery}
-                placeholder="Filter timeline by note, account, loan…"
-                placeholderTextColor={colors.text.muted}
-                style={styles.searchInput}
-                autoCapitalize="none"
-              />
-              {query ? (
-                <TouchableOpacity onPress={() => setQuery('')} hitSlop={8}>
-                  <AppIcon name="x" size={16} color={colors.text.secondary} strokeWidth={2} />
-                </TouchableOpacity>
-              ) : null}
-            </View>
+              <Text style={styles.searchPlaceholder}>Search income, expenses, transfers, loans…</Text>
+              <Text style={styles.searchFilters}>Filters</Text>
+            </TouchableOpacity>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
               {FILTERS.map(([id, label]) => (
                 <TouchableOpacity
@@ -397,6 +377,10 @@ function ActivityRow({ item, onPress }) {
 
 const makeStyles = (c) => ({
   screen: { flex: 1, backgroundColor: c.bg.canvas },
+  backToTimeline: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', paddingHorizontal: spacing.md, paddingTop: spacing.sm },
+  backToTimelineText: { fontSize: 13, fontWeight: '700', color: c.text.secondary },
+  searchPlaceholder: { flex: 1, fontSize: 14, color: c.text.muted },
+  searchFilters: { fontSize: 12, fontWeight: '800', color: c.accent.primary },
   modeSwitchWrap: {
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.md,

@@ -25,7 +25,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   DeviceEventEmitter,
-  Platform,
   Text,
   TouchableOpacity,
   View,
@@ -36,10 +35,13 @@ import IncomeScreen from './IncomeScreen';
 import ExpensesScreen from './ExpensesScreen';
 import TransfersScreen from './TransfersScreen';
 import LoansScreen from './LoansScreen';
+import { LOANS_IN_MORE_ENABLED } from '../constants';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { elevation, radii, spacing } from '../lib/theme';
 
-const TAB_KEYS = ['income', 'expense', 'transfer', 'loan'];
+const TAB_KEYS = LOANS_IN_MORE_ENABLED
+  ? ['income', 'expense', 'transfer']
+  : ['income', 'expense', 'transfer', 'loan'];
 
 const FAB_SIZE = 56;
 
@@ -50,8 +52,8 @@ export default function TransactionsScreen({ route }) {
   const TAB_META = useMemo(() => ({
     income:   { label: 'Income', tint: themeColors.accent.income,  icon: 'wallet', addLabel: 'income' },
     expense:  { label: 'Expense', tint: themeColors.accent.expense, icon: 'credit-card', addLabel: 'expense' },
-    transfer: { label: 'Move', tint: '#0ea5e9', icon: 'arrow-right-left', addLabel: 'transfer' },
-    loan:     { label: 'Loans', tint: '#dc2626', icon: 'landmark', addLabel: 'loan' },
+    transfer: { label: 'Transfer', tint: themeColors.accent.sky, icon: 'arrow-right-left', addLabel: 'transfer' },
+    loan:     { label: 'Loans', tint: themeColors.accent.expense, icon: 'landmark', addLabel: 'loan' },
   }), [themeColors.accent.income, themeColors.accent.expense]);
 
   const [activeTab, setActiveTab] = useState(
@@ -291,8 +293,5 @@ const makeStyles = (c) => ({
     justifyContent: 'center',
     zIndex: 30,
     ...elevation.floating,
-    ...(Platform.OS === 'web'
-      ? { boxShadow: '0 8px 24px rgba(15,23,42,0.28)' }
-      : null),
   },
 });

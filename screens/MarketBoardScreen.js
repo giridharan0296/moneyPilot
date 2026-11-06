@@ -11,6 +11,7 @@ import AppIcon from '../components/AppIcon';
 import HelpSheet from '../components/HelpSheet';
 import { useThemedStyles } from '../contexts/ThemeContext';
 import { fetchIndianMarketBoard } from '../lib/fundamentals';
+import { friendlyMarketError } from '../lib/marketError';
 
 const money = (value) => Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const percent = (value) => `${Number(value || 0) >= 0 ? '+' : ''}${Number(value || 0).toFixed(2)}%`;
@@ -81,7 +82,7 @@ export default function MarketBoardScreen({ route, navigation }) {
       setFetchedAt(result.fetchedAt);
     } catch (e) {
       if (id !== reqId.current) return;
-      setError(e?.message || 'Could not load market data.');
+      setError(friendlyMarketError(e));
     } finally {
       if (id === reqId.current) setLoading(false);
     }

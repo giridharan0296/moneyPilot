@@ -13,6 +13,8 @@ import {
 import DateTimeField from './DateTimeField';
 import RecurrenceRow from './RecurrenceRow';
 import CategoryPicker from './CategoryPicker';
+import NatureChips from './NatureChips';
+import { isNature, natureOfCategory } from '../lib/nature';
 import VoiceRecorder from './VoiceRecorder';
 import VoicePlayer from './VoicePlayer';
 import SpeakToFillButton from './SpeakToFillButton';
@@ -63,7 +65,7 @@ import {
 } from '../lib/payslipIncome';
 import { PAYSLIP_PDF_ALERTS, readPayslipPdf } from '../lib/readPayslipPdf';
 import { buildBillMessages, buildBillNote, normalizeBill, parseBillReply } from '../lib/parseBill';
-import { CATEGORY_SHEET_ENABLED, SCAN_UPLOAD_ENABLED } from '../constants';
+import { ADD_FORM_ESSENTIALS_ENABLED, CATEGORY_SHEET_ENABLED, SCAN_UPLOAD_ENABLED } from '../constants';
 import { parseReceiptText } from '../lib/parseReceiptText';
 import { isQuickReadSupported, recognizeReceiptLines } from '../lib/receiptOcr';
 import { pickBillImage } from '../lib/readBillImage';
@@ -74,11 +76,15 @@ import { showLimitAlert } from './FeatureGate';
 import {
   CURRENCIES,
   currencyMeta,
+  formatMoney,
   lookupRateOrOne,
 } from '../lib/currency';
 import { formatSubCategoryLabel } from '../lib/categoryDisplay';
 import { isNewMarketInstrument } from '../lib/portfolioHoldings';
 import { FREQUENCIES } from '../lib/recurring';
+import { computeAccountBalances } from '../lib/accountBalances';
+import { checkSpendAgainstMinimum, normalizeMinBalance } from '../lib/minBalance';
+import { useTransfers } from '../contexts/TransfersContext';
 import {
   aggregateOpeningLots,
   openingLotsFromSaved,
@@ -145,12 +151,7 @@ function belongsToMarket(item, marketCountry) {
 }
 
 function alertPayslipUser(title, message) {
-  if (Platform.OS === 'web') {
-    // eslint-disable-next-line no-alert
-    window.alert(`${title}\n\n${message}`);
-  } else {
-    Alert.alert(title, message);
-  }
+  Alert.alert(title, message);
 }
 
 const INCOME_ENTRY_MODES = [
@@ -185,7 +186,7 @@ export default function TransactionForm({
   accounts,
   accountGroups = [],
   initialValues,
-  accentColor = '#2563eb',
+  accentColor = themeColors.accent.primary,
   submitLabel = 'Save',
   notePlaceholder = 'e.g. lunch with team',
   type = null,
@@ -222,6 +223,8 @@ export default function TransactionForm({
     initialValues?.accountId ?? accounts[0]?.id
   );
   const [date, setDate] = useState(initialValues?.date ?? new Date());
+  const [nature, setNature] = useState(isNature(initialValues?.nature) ? initialValues.nature : null);
+  const [showMore, setShowMore] = useState(false);
   const [note, setNote] = useState(initialValues?.note ?? '');
   const autoNoteRef = useRef(null);
   const [tags, setTags] = useState(
@@ -475,6 +478,7 @@ export default function TransactionForm({
   const subCategories = selectedCategory?.subCategories ?? [];
   const selectedSubCategory = subCategories.find((s) => s.id === subCategoryId) ?? null;
   const selectedAccount = accounts.find((account) => account.id === accountId) ?? null;
+  const { transfers: allTransfers } = useTransfers();
   const marketCountry = marketCountryFor(categoryId, selectedSubCategory);
   const tracksMarketInstrument = type === 'investment' && (
     categoryId === 'stocks' || categoryId === 'mutual_funds' || categoryId === 'etfs' || subCategoryId === 'gold_etf'
@@ -621,7 +625,7 @@ export default function TransactionForm({
   const [pdfFileName, setPdfFileName] = useState('');
   const [billPhase, setBillPhase] = useState('idle'); // idle | reading
   const [billResult, setBillResult] = useState(null);
-  // Quick read (on device, free) on phones; AI on web and desktop.
+  // Quick read (on device, free) when supported; otherwise AI.
   const [scanEngine, setScanEngine] = useState(() => (isQuickReadSupported() ? 'quick' : 'ai'));
   // Raw OCR lines from the last Quick read, shown so a misread can be diagnosed.
   const [ocrLines, setOcrLines] = useState(null);
@@ -1214,6 +1218,15 @@ export default function TransactionForm({
         failValidation('Enter a chit name (e.g. Tanishq 20g gold chit).');
         return;
       }
+      // The international price leaves out duty, GST and the shop's margin, so
+      // it is lower than what the shop charges and overstates the grams. Only
+      // the user's own saved jeweller rate (today only) is trusted without a
+      // typed shop rate.
+      const shopRateTyped = chitShopRate.trim() !== '' && parseFloat(chitShopRate) > 0;
+      if (!shopRateTyped && !chitMetalRates?.manual) {
+        failValidation('Enter the shop rate in ₹/g from your chit receipt or jeweller. The international price is only an estimate and gives the wrong grams.');
+        return;
+      }
       const weightResult = computeChitWeightGrams({
         amount: parsed,
         purity: chitPurity,
@@ -1252,6 +1265,8 @@ export default function TransactionForm({
       amount: parsed,
       categoryId,
       subCategoryId: subCategoryId ?? null,
+      // Expense only; null = follow the category default (lib/nature.js).
+      nature: type === 'expense' && isNature(nature) ? nature : null,
       accountId,
       date,
       note: (isHistoricalEntry && !note.trim())
@@ -1455,6 +1470,144 @@ export default function TransactionForm({
     if (text) applyTranscript(text);
   };
 
+  // Warn (never block) when this entry would take the account under its
+  // minimum balance. Skipped while editing: the balance already includes it.
+  const minBalanceWarning = useMemo(() => {
+    if (type === 'income' || initialValues?.id) return null;
+    if (!selectedAccount || normalizeMinBalance(selectedAccount.minBalance) == null) return null;
+    const spend = Number(amount);
+    if (!(spend > 0)) return null;
+    const accountCurrency = selectedAccount.currency ?? baseCurrency;
+    if (currency && currency !== accountCurrency) return null;
+    const balance = computeAccountBalances({
+      accounts: [selectedAccount],
+      income,
+      expenses,
+      investments,
+      transfers: allTransfers,
+      fxRates,
+      baseCurrency,
+      asOf: new Date().toISOString(),
+    }).get(selectedAccount.id);
+    const check = checkSpendAgainstMinimum({ balance, minBalance: selectedAccount.minBalance, spend });
+    if (!check.breach) return null;
+    const money = (n) => formatMoney(n, accountCurrency);
+    return `${selectedAccount.label} would have ${money(check.after)}, under its minimum of ${money(check.min)}.`;
+  }, [type, initialValues, selectedAccount, amount, currency, baseCurrency, income, expenses, investments, allTransfers, fxRates]);
+
+  // Fields most entries never use. Shown behind "More options" unless one of
+  // them already has something in it (for example tags filled in by voice).
+  useEffect(() => {
+    if (tags.length > 0 || voiceNote || splitRows.length > 0 || nature) setShowMore(true);
+  }, [tags, voiceNote, splitRows.length, nature]);
+  const showAdvanced = !ADD_FORM_ESSENTIALS_ENABLED || showMore;
+  const moreSummary = [
+    splitRows.length > 0 ? 'split' : null,
+    nature ? 'nature' : null,
+    tags.length > 0 ? `${tags.length} tag${tags.length === 1 ? '' : 's'}` : null,
+    voiceNote ? 'voice note' : null,
+  ].filter(Boolean).join(' · ') || (type === 'expense' ? 'Split, nature, tags, voice note' : 'Tags, voice note');
+  const moreOptions = (
+    <>
+      {type === 'expense' && splitRows.length === 0 && (
+        <NatureChips
+          value={nature}
+          autoNature={natureOfCategory(categories, categoryId, subCategoryId)}
+          onChange={setNature}
+        />
+      )}
+
+      {type === 'expense' && (
+        <View style={styles.splitSection}>
+          <TouchableOpacity
+            onPress={() => setSplitRows((rows) => rows.length ? [] : [{ id: Date.now().toString(), categoryId, amount: '' }])}
+            style={styles.splitToggle}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.splitToggleText}>
+              {splitRows.length ? 'Remove expense split' : 'Split this expense'}
+            </Text>
+          </TouchableOpacity>
+          {splitRows.length > 0 && (
+            <>
+              <Text style={styles.splitHint}>Assign the full receipt amount across categories.</Text>
+              {splitRows.map((row, index) => (
+                <View key={row.id} style={styles.splitRow}>
+                  <View style={styles.splitCategory}>
+                    {CATEGORY_SHEET_ENABLED ? (
+                      <CategoryPicker
+                        type={type}
+                        categories={categories}
+                        categoryId={row.categoryId}
+                        subCategoryId={null}
+                        label={null}
+                        showQuick={false}
+                        withSubs={false}
+                        accentColor={accentColor}
+                        onSelectCategory={(id) => setSplitRows((rows) => rows.map((item) => item.id === row.id ? { ...item, categoryId: id } : item))}
+                        onSelectSub={() => {}}
+                        onSelectPair={() => {}}
+                      />
+                    ) : (
+                    <ChipRow
+                      items={categories}
+                      selectedId={row.categoryId}
+                      onSelect={(id) => setSplitRows((rows) => rows.map((item) => item.id === row.id ? { ...item, categoryId: id } : item))}
+                      accentColor={accentColor}
+                      emptyText="No categories"
+                    />
+                    )}
+                  </View>
+                  <TextInput
+                    style={styles.splitAmount}
+                    value={row.amount}
+                    onChangeText={(value) => setSplitRows((rows) => rows.map((item) => item.id === row.id ? { ...item, amount: value } : item))}
+                    keyboardType="decimal-pad"
+                    placeholder="Amount"
+                    placeholderTextColor={themeColors.text.muted}
+                  />
+                  {splitRows.length > 1 && (
+                    <TouchableOpacity onPress={() => setSplitRows((rows) => rows.filter((item) => item.id !== row.id))} style={styles.splitRemove}>
+                      <Text style={styles.splitRemoveText}>×</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              ))}
+              <TouchableOpacity
+                onPress={() => setSplitRows((rows) => [...rows, { id: `${Date.now()}_${rows.length}`, categoryId: categories[0]?.id ?? null, amount: '' }])}
+                style={styles.splitAdd}
+              >
+                <Text style={[styles.splitAddText, { color: accentColor }]}>+ Add category</Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+      )}
+
+      <Text style={styles.label}>Tags</Text>
+      <TagInput
+        ref={tagInputRef}
+        value={tags}
+        onChange={setTags}
+        suggestions={tagSuggestions}
+        placeholder="e.g. vacation, work, reimbursable"
+      />
+
+      <Text style={styles.label}>Voice note attachment (optional)</Text>
+      {voiceNote ? (
+        <VoicePlayer
+          voiceNote={voiceNote}
+          onDelete={handleDeleteVoice}
+          onTranscribe={whisperApiKey ? handleTranscribe : null}
+          transcribing={transcribing}
+        />
+      ) : (
+        <VoiceRecorder onRecorded={handleRecorded} accentColor={accentColor} />
+      )}
+
+    </>
+  );
+
   return (
     <View style={styles.formRoot}>
       <ScrollView
@@ -1500,7 +1653,7 @@ export default function TransactionForm({
                   <AppIcon
                     name={m.icon}
                     size={14}
-                    color={active ? accentColor : '#6b7280'}
+                    color={active ? accentColor : themeColors.text.secondary}
                     strokeWidth={2.1}
                   />
                   <Text style={[
@@ -1613,7 +1766,7 @@ export default function TransactionForm({
               }}
               keyboardType="decimal-pad"
               placeholder="0.00"
-              placeholderTextColor="#9aa0a6"
+              placeholderTextColor={themeColors.text.muted}
             />
           </AmountCalculatorButton>
         </>
@@ -1719,7 +1872,7 @@ export default function TransactionForm({
               }}
               keyboardType="decimal-pad"
               placeholder="0.00"
-              placeholderTextColor="#9aa0a6"
+              placeholderTextColor={themeColors.text.muted}
             />
           </AmountCalculatorButton>
         </>
@@ -1776,73 +1929,6 @@ export default function TransactionForm({
         </>
       )}
 
-      {type === 'expense' && (
-        <View style={styles.splitSection}>
-          <TouchableOpacity
-            onPress={() => setSplitRows((rows) => rows.length ? [] : [{ id: Date.now().toString(), categoryId, amount: '' }])}
-            style={styles.splitToggle}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.splitToggleText}>
-              {splitRows.length ? 'Remove expense split' : 'Split this expense'}
-            </Text>
-          </TouchableOpacity>
-          {splitRows.length > 0 && (
-            <>
-              <Text style={styles.splitHint}>Assign the full receipt amount across categories.</Text>
-              {splitRows.map((row, index) => (
-                <View key={row.id} style={styles.splitRow}>
-                  <View style={styles.splitCategory}>
-                    {CATEGORY_SHEET_ENABLED ? (
-                      <CategoryPicker
-                        type={type}
-                        categories={categories}
-                        categoryId={row.categoryId}
-                        subCategoryId={null}
-                        label={null}
-                        showQuick={false}
-                        withSubs={false}
-                        accentColor={accentColor}
-                        onSelectCategory={(id) => setSplitRows((rows) => rows.map((item) => item.id === row.id ? { ...item, categoryId: id } : item))}
-                        onSelectSub={() => {}}
-                        onSelectPair={() => {}}
-                      />
-                    ) : (
-                    <ChipRow
-                      items={categories}
-                      selectedId={row.categoryId}
-                      onSelect={(id) => setSplitRows((rows) => rows.map((item) => item.id === row.id ? { ...item, categoryId: id } : item))}
-                      accentColor={accentColor}
-                      emptyText="No categories"
-                    />
-                    )}
-                  </View>
-                  <TextInput
-                    style={styles.splitAmount}
-                    value={row.amount}
-                    onChangeText={(value) => setSplitRows((rows) => rows.map((item) => item.id === row.id ? { ...item, amount: value } : item))}
-                    keyboardType="decimal-pad"
-                    placeholder="Amount"
-                    placeholderTextColor="#9aa0a6"
-                  />
-                  {splitRows.length > 1 && (
-                    <TouchableOpacity onPress={() => setSplitRows((rows) => rows.filter((item) => item.id !== row.id))} style={styles.splitRemove}>
-                      <Text style={styles.splitRemoveText}>×</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              ))}
-              <TouchableOpacity
-                onPress={() => setSplitRows((rows) => [...rows, { id: `${Date.now()}_${rows.length}`, categoryId: categories[0]?.id ?? null, amount: '' }])}
-                style={styles.splitAdd}
-              >
-                <Text style={[styles.splitAddText, { color: accentColor }]}>+ Add category</Text>
-              </TouchableOpacity>
-            </>
-          )}
-        </View>
-      )}
-
       <Text style={styles.label}>
         {type === 'investment' ? 'From account (source)' : 'Account'}
       </Text>
@@ -1882,6 +1968,10 @@ export default function TransactionForm({
         }}
       />
       </View>
+
+      {minBalanceWarning ? (
+        <InfoCallout icon="alert-triangle" title="Below minimum balance" body={minBalanceWarning} compact />
+      ) : null}
 
       {/* Broker / destination picker — investment mode only.
           Rationale: an investment transaction is really a transfer
@@ -1968,17 +2058,26 @@ export default function TransactionForm({
             })}
           </View>
 
-          <Text style={styles.label}>Shop rate (optional ₹/g for {purityLabel(chitPurity)})</Text>
+          <Text style={styles.label}>Shop rate (₹/g for {purityLabel(chitPurity)})</Text>
           <TextInput
             style={styles.panelInput}
             value={chitShopRate}
             onChangeText={setChitShopRate}
             keyboardType="decimal-pad"
-            placeholder={chitReferenceRate
-              ? chitRateHint
-              : 'e.g. 7050'}
+            placeholder="e.g. 7050"
             placeholderTextColor={themeColors.text.muted}
           />
+          {chitShopRate.trim() === '' ? (
+            chitMetalRates?.manual ? (
+              <Text style={styles.helperSmallDim}>
+                Using your saved jeweller rate. Type the shop rate to override it.
+              </Text>
+            ) : (
+              <Text style={styles.helperSmallDim}>
+                From your chit receipt or the jeweller’s board.
+              </Text>
+            )
+          ) : null}
           {chitReferenceRate && chitShopRate.trim() === '' && (
             <TouchableOpacity
               onPress={() => setChitShopRate(String(Math.round(chitReferenceRate)))}
@@ -1986,7 +2085,9 @@ export default function TransactionForm({
               activeOpacity={0.7}
             >
               <Text style={styles.chitUseRefText}>
-                Use reference ₹{Math.round(chitReferenceRate).toLocaleString('en-IN')}/g
+                {chitMetalRates?.manual
+                  ? `Use my saved rate ₹${Math.round(chitReferenceRate).toLocaleString('en-IN')}/g`
+                  : `Use international estimate ₹${Math.round(chitReferenceRate).toLocaleString('en-IN')}/g`}
               </Text>
             </TouchableOpacity>
           )}
@@ -2004,7 +2105,9 @@ export default function TransactionForm({
               ≈ {formatChitGrams(chitWeightPreview.grams, 3)}
               {' · '}
               ₹{Math.round(chitWeightPreview.ratePerGram).toLocaleString('en-IN')}/g
-              {chitWeightPreview.usedShopRate ? ' (shop)' : (chitMetalRates?.historical ? ' (historical ref)' : ' (reference)')}
+              {chitWeightPreview.usedShopRate
+                ? ' (shop rate)'
+                : (chitMetalRates?.manual ? ' (your saved rate)' : ' (estimate, not the shop rate)')}
             </Text>
           ) : (
             <Text style={styles.helperSmallDim}>
@@ -2052,7 +2155,7 @@ export default function TransactionForm({
             <InfoCallout
               icon="rotate-ccw"
               title="Historical holding"
-              body="Record units you already owned before tracking. Portfolio and Net Worth update; your bank balance does not change."
+              body="Units you owned before tracking. Your bank balance does not change."
               compact
             />
           ) : null}
@@ -2082,7 +2185,7 @@ export default function TransactionForm({
               icon="alert-triangle"
               tone="warning"
               title="Already logged"
-              body="This instrument already has other logged purchases. A historical entry on top of those would double-count your units. Switch to “New purchase” instead, or edit the existing entry from Portfolio."
+              body="Already has logged purchases. A historical entry would double-count units. Use “New purchase” instead."
               compact
             />
           ) : null}
@@ -2282,7 +2385,7 @@ export default function TransactionForm({
                 onChangeText={setFxRate}
                 keyboardType="decimal-pad"
                 placeholder="e.g. 88.40"
-                placeholderTextColor="#9ca3af"
+                placeholderTextColor={themeColors.text.muted}
               />
               {(!isFinite(parseFloat(fxRate)) || parseFloat(fxRate) <= 0) ? (
                 <StatusBadge status="missing_fx_rate" />
@@ -2350,7 +2453,7 @@ export default function TransactionForm({
           setNote(value);
         }}
         placeholder={notePlaceholder}
-        placeholderTextColor="#9aa0a6"
+        placeholderTextColor={themeColors.text.muted}
         multiline
       />
 
@@ -2408,30 +2511,21 @@ export default function TransactionForm({
         </TouchableOpacity>
       ) : null}
 
-      <Text style={styles.label}>Tags</Text>
-      <TagInput
-        ref={tagInputRef}
-        value={tags}
-        onChange={setTags}
-        suggestions={tagSuggestions}
-        placeholder="e.g. vacation, work, reimbursable"
-      />
-
-      {Platform.OS !== 'web' && (
-        <>
-          <Text style={styles.label}>Voice note attachment (optional)</Text>
-          {voiceNote ? (
-            <VoicePlayer
-              voiceNote={voiceNote}
-              onDelete={handleDeleteVoice}
-              onTranscribe={whisperApiKey ? handleTranscribe : null}
-              transcribing={transcribing}
-            />
-          ) : (
-            <VoiceRecorder onRecorded={handleRecorded} accentColor={accentColor} />
-          )}
-        </>
-      )}
+      {ADD_FORM_ESSENTIALS_ENABLED ? (
+        <TouchableOpacity
+          style={styles.moreToggle}
+          onPress={() => setShowMore((v) => !v)}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: showMore }}
+          accessibilityLabel="More options"
+        >
+          <Text style={styles.moreToggleTitle}>More options</Text>
+          <Text style={styles.moreToggleHint} numberOfLines={1}>{moreSummary}</Text>
+          <AppIcon name={showMore ? 'chevron-down' : 'chevron-right'} size={16} color={themeColors.text.muted} strokeWidth={2.2} />
+        </TouchableOpacity>
+      ) : null}
+      {showAdvanced ? moreOptions : null}
 
       <ManualTranscriptModal
         visible={manualTranscript !== null}
@@ -3174,6 +3268,12 @@ const makeStyles = (c) => ({
     fontWeight: '700',
     color: c.accent.gold,
   },
+  moreToggle: {
+    marginTop: 16, minHeight: 46, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8,
+    borderRadius: 10, backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle,
+  },
+  moreToggleTitle: { color: c.text.primary, fontSize: 13, fontWeight: '800' },
+  moreToggleHint: { flex: 1, color: c.text.muted, fontSize: 11, fontWeight: '600' },
   chitUseRefBtn: {
     alignSelf: 'flex-start',
     paddingVertical: 4,
@@ -3236,8 +3336,8 @@ const makeStyles = (c) => ({
     borderRadius: 12,
     borderWidth: 1.5,
     borderStyle: 'dashed',
-    borderColor: '#2563eb',
-    backgroundColor: '#2563eb0d',
+    borderColor: c.accent.primary,
+    backgroundColor: c.accent.primary + '0d',
   },
   uploadPdfBtnBusy: {
     borderStyle: 'solid',
@@ -3295,7 +3395,7 @@ const makeStyles = (c) => ({
   payslipSummary: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#059669',
+    color: c.accent.income,
     marginTop: 4,
   },
   chip: {
@@ -3310,7 +3410,7 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.surface,
   },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
-  chipTextSelected: { color: '#fff' },
+  chipTextSelected: { color: c.text.onHero },
   subChip: {
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -3457,13 +3557,13 @@ const makeStyles = (c) => ({
   summaryPillText: { fontSize: 11, fontWeight: '700' },
   summaryMissedPill: {
     borderWidth: 1,
-    borderColor: '#fca5a5',
+    borderColor: c.accent.expense + '55',
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    backgroundColor: '#fef2f2',
+    backgroundColor: c.state.errorSurface,
   },
-  summaryMissedText: { fontSize: 11, fontWeight: '700', color: '#b91c1c' },
+  summaryMissedText: { fontSize: 11, fontWeight: '700', color: c.state.errorText },
 
   modalBackdrop: {
     flex: 1,
@@ -3507,5 +3607,5 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.surfaceAlt,
   },
   modalBtnGhostText: { color: c.text.secondary, fontWeight: '600', fontSize: 14 },
-  modalBtnPrimaryText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  modalBtnPrimaryText: { color: c.text.onHero, fontWeight: '700', fontSize: 14 },
 });

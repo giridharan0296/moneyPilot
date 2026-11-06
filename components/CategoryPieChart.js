@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import Svg, { G, Path, Rect } from 'react-native-svg';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
@@ -318,7 +318,6 @@ export function PieLegendList({
               selected && styles.legendItemSelected,
               selected && { borderLeftColor: r.color },
               pressed && !selected && styles.legendItemPressed,
-              Platform.OS === 'web' && selected && styles.legendItemSelectedWeb,
             ]}
           >
             <View style={styles.legendHeader}>
@@ -470,11 +469,6 @@ const makeStyles = (c) => ({
   legendItemPressed: {
     backgroundColor: c.bg.surfaceAlt,
     opacity: 0.92,
-  },
-  legendItemSelectedWeb: {
-    outlineStyle: 'solid',
-    outlineWidth: 1,
-    outlineColor: c.border.strong,
   },
   legendHeader: {
     flexDirection: 'row',

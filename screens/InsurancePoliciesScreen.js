@@ -194,7 +194,7 @@ export default function InsurancePoliciesScreen({ navigation }) {
               onPress={() => openRecurringSetup(policy)}
               contentStyle={styles.actionBtn}
             >
-              <AppIcon name="repeat" size={16} color="#f59e0b" strokeWidth={2} />
+              <AppIcon name="repeat" size={16} color={themeColors.accent.warning} strokeWidth={2} />
               <Text style={styles.actionText}>Set recurring</Text>
             </PressableScale>
           ) : null}
@@ -212,8 +212,8 @@ export default function InsurancePoliciesScreen({ navigation }) {
             onPress={() => handleDelete(policy)}
             contentStyle={styles.actionBtn}
           >
-            <AppIcon name="trash-2" size={16} color="#dc2626" strokeWidth={2} />
-            <Text style={[styles.actionText, { color: '#dc2626' }]}>Delete</Text>
+            <AppIcon name="trash-2" size={16} color={themeColors.accent.expense} strokeWidth={2} />
+            <Text style={[styles.actionText, { color: themeColors.accent.expense }]}>Delete</Text>
           </PressableScale>
         </View>
 
@@ -234,7 +234,7 @@ export default function InsurancePoliciesScreen({ navigation }) {
     <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
       <ScreenHelpIntro
         title="Insurance policies"
-        subtitle="Track premiums and renewals — log each payment as a normal transaction."
+        subtitle="Premiums and renewals. Log each payment as a normal transaction."
         help={HELP_INSURANCE}
       />
 
@@ -274,9 +274,10 @@ export default function InsurancePoliciesScreen({ navigation }) {
 
       {visiblePolicies.length === 0 && !creating ? (
         <VisualEmptyState
-          icon="landmark"
+          hero
+          icon="shield"
           title="No policies yet"
-          body="Add health, term, motor, or other policies to track renewals and log premiums quickly."
+          body="Add a policy to track renewals and log premiums."
           actionLabel="Add policy"
           onAction={() => setCreating(true)}
         />

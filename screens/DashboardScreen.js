@@ -9,6 +9,12 @@
 // one screen. The filter still drives Transactions and Reports.
 // ----------------------------------------------------------------------------
 
+import { computeAccountBalances } from '../lib/accountBalances';
+import { formatMoneyDisplay } from '../lib/currency';
+import { flowInvestments } from '../lib/reports';
+import { isBelowMinimum, normalizeMinBalance } from '../lib/minBalance';
+import { toggleAmountsHidden, useAmountsHidden } from '../lib/privacy';
+import { usePeriodPrefs } from '../lib/periodPrefs';
 import { useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState } from 'react';
 import {
   DeviceEventEmitter,
@@ -73,6 +79,7 @@ export default function DashboardScreen({ route }) {
 
   const { expenses, income, investments, ready } = useTransactions();
   const { accounts, findCategory, baseCurrency, fxRates } = useSettings();
+  const periodPrefs = usePeriodPrefs(); // week / month start: redraws the period figures
   const netWorth = useNetWorth();
   const navigation = useNavigation();
   const isFocused = useIsFocused();
@@ -92,6 +99,9 @@ export default function DashboardScreen({ route }) {
   const [setupDismissed, setSetupDismissed] = useState(false);
   const [currencyConfirmed, setCurrencyConfirmed] = useState(false);
   const [onboardingReady, setOnboardingReady] = useState(false);
+  // null = wizard never ran, 'finished' | 'skipped' once it has.
+  const [wizardResult, setWizardResult] = useState(null);
+  const wizardDone = wizardResult != null;
   const [onboardingVisible, setOnboardingVisible] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState(0);
   useEffect(() => {
@@ -99,8 +109,11 @@ export default function DashboardScreen({ route }) {
       STORAGE_KEYS.setup_checklist_dismissed,
       STORAGE_KEYS.setup_currency_confirmed,
       STORAGE_KEYS.guided_onboarding_step,
+      STORAGE_KEYS.setup_wizard_done,
     ]).then((rows) => {
       const values = Object.fromEntries(rows);
+      const wizard = values[STORAGE_KEYS.setup_wizard_done];
+      if (wizard === 'finished' || wizard === 'skipped') setWizardResult(wizard);
       if (values[STORAGE_KEYS.setup_checklist_dismissed] === '1') setSetupDismissed(true);
       if (values[STORAGE_KEYS.setup_currency_confirmed] === '1') setCurrencyConfirmed(true);
       const savedStep = Number(values[STORAGE_KEYS.guided_onboarding_step]);
@@ -118,18 +131,22 @@ export default function DashboardScreen({ route }) {
     expenses,
     investments,
   });
-  const showSetupChecklist = ready && !setupDismissed && !setupComplete;
+  // A finished wizard replaces the "Get started" card; a skipped one keeps it
+  // as the reminder.
+  const showSetupChecklist = ready && !setupDismissed && !setupComplete && wizardResult !== 'finished';
 
   // The tour opens by itself once per app launch while setup is incomplete.
   // Closing it only closes it for now — it doesn't reopen on every tab focus.
   const autoOpenedRef = useRef(false);
   useEffect(() => {
     if (autoOpenedRef.current) return;
-    if (isFocused && ready && onboardingReady && !setupDismissed && !setupComplete) {
+    // Not after the first-run wizard: it already covered currency and accounts.
+    // The tour stays reachable from More → Guided onboarding.
+    if (isFocused && ready && onboardingReady && !wizardDone && !setupDismissed && !setupComplete) {
       autoOpenedRef.current = true;
       setOnboardingVisible(true);
     }
-  }, [isFocused, ready, onboardingReady, setupDismissed, setupComplete]);
+  }, [isFocused, ready, onboardingReady, wizardDone, setupDismissed, setupComplete]);
 
   useEffect(() => {
     if (!route?.params?.startOnboarding) return;
@@ -158,10 +175,12 @@ export default function DashboardScreen({ route }) {
     setCurrencyConfirmed(true);
     setSetupDismissed(true);
     setOnboardingVisible(false);
+    setOnboardingStep(0);
     AsyncStorage.multiSet([
       [STORAGE_KEYS.setup_currency_confirmed, '1'],
       [STORAGE_KEYS.setup_checklist_dismissed, '1'],
     ]).catch(() => {});
+    AsyncStorage.removeItem(STORAGE_KEYS.guided_onboarding_step).catch(() => {});
   }, []);
 
   const exploreWithDemo = useCallback(() => {
@@ -177,8 +196,25 @@ export default function DashboardScreen({ route }) {
   const go = useCallback((target) => navigation.navigate(...target), [navigation]);
 
   const openSearch = useCallback(() => {
-    navigation.navigate('More', { screen: 'Search', initial: false });
+    // Same stack entry the More menu uses, opened in Find mode, so the two
+    // entry points never stack two copies of the screen.
+    navigation.navigate('More', { screen: 'ActivityTimeline', params: { mode: 'search' }, initial: false });
   }, [navigation]);
+
+  // Accounts that have a minimum balance rule and are currently under it,
+  // furthest under first. Only accounts with a rule are priced at all.
+  const lowBalanceAccounts = useMemo(() => {
+    const ruled = (accounts ?? []).filter((a) => normalizeMinBalance(a.minBalance) != null);
+    if (ruled.length === 0) return [];
+    const balances = computeAccountBalances({
+      accounts: ruled, income, expenses, investments, transfers, fxRates, baseCurrency,
+      asOf: new Date().toISOString(),
+    });
+    return ruled
+      .map((a) => ({ account: a, balance: balances.get(a.id) ?? 0 }))
+      .filter(({ account, balance }) => isBelowMinimum(balance, account.minBalance))
+      .sort((x, y) => (x.balance - x.account.minBalance) - (y.balance - y.account.minBalance));
+  }, [accounts, income, expenses, investments, transfers, fxRates, baseCurrency, isFocused]);
 
   const openAccounts = useCallback(() => {
     navigation.navigate('More', { screen: 'Accounts', initial: false });
@@ -236,7 +272,7 @@ export default function DashboardScreen({ route }) {
         color: cat?.color ?? themeColors.accent.chartFallback,
       };
     }),
-    [expenses, fxRates, baseCurrency, findCategory, themeColors, isFocused],
+    [expenses, fxRates, baseCurrency, findCategory, themeColors, isFocused, periodPrefs],
   );
 
   // Trend built from the ledger's own dates (see buildNetWorthSeriesFromData),
@@ -267,7 +303,7 @@ export default function DashboardScreen({ route }) {
   ]);
   const nwChange = useMemo(
     () => (hasNetWorthData ? netWorthChange(nwHistory, netWorth.summary.netWorth) : null),
-    [nwHistory, netWorth.summary.netWorth, hasNetWorthData, isFocused],
+    [nwHistory, netWorth.summary.netWorth, hasNetWorthData, isFocused, periodPrefs],
   );
   // Latest activity across everything, newest first, excluding future-dated rows.
   const recentActivity = useMemo(() => {
@@ -276,7 +312,7 @@ export default function DashboardScreen({ route }) {
     return [
       ...income.filter(started).map((i) => ({ ...i, __type: 'income' })),
       ...expenses.filter(started).map((e) => ({ ...e, __type: 'expense' })),
-      ...investments.filter(started).map((v) => ({ ...v, __type: 'investment' })),
+      ...flowInvestments(investments).filter(started).map((v) => ({ ...v, __type: 'investment' })),
       ...transfers.filter(started).map((t) => ({ ...t, __type: 'transfer' })),
     ]
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
@@ -343,8 +379,15 @@ export default function DashboardScreen({ route }) {
   }, [navigation]);
   const showAddMenu = useCallback(() => setAddSheetVisible(true), []);
 
+  const amountsHidden = useAmountsHidden();
   useLayoutEffect(() => {
     const buttons = [
+      {
+        label: amountsHidden ? 'Show amounts' : 'Hide amounts',
+        icon: amountsHidden ? 'eye-off' : 'eye',
+        size: 21,
+        onPress: toggleAmountsHidden,
+      },
       { label: 'Search transactions', icon: 'search', size: 21, onPress: openSearch },
       { label: 'Add transaction', icon: 'plus', size: 22, onPress: showAddMenu },
       { label: 'Customize Home', icon: 'more-vertical', size: 20, onPress: () => setCustomizerVisible(true) },
@@ -367,7 +410,7 @@ export default function DashboardScreen({ route }) {
         </View>
       ),
     });
-  }, [navigation, showAddMenu, openSearch, themeColors.text.primary]);
+  }, [navigation, showAddMenu, openSearch, themeColors.text.primary, amountsHidden]);
 
   const nwReady = netWorth.ready;
 
@@ -410,6 +453,33 @@ export default function DashboardScreen({ route }) {
               </TouchableOpacity>
             ) : null}
           </View>
+        ) : null}
+
+        {lowBalanceAccounts.length > 0 ? (
+          <TouchableOpacity
+            style={[styles.banner, styles.errorBanner, styles.lowBalanceBanner]}
+            onPress={openAccounts}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel="Open accounts below their minimum balance"
+          >
+            <AppIcon name="alert-triangle" size={18} color={themeColors.state.errorText} strokeWidth={2.2} />
+            <View style={styles.bannerCopy}>
+              <Text style={styles.errorTitle}>
+                {lowBalanceAccounts.length === 1
+                  ? `${lowBalanceAccounts[0].account.label} is below its minimum`
+                  : `${lowBalanceAccounts.length} accounts are below their minimum`}
+              </Text>
+              <Text style={styles.errorBody}>
+                {lowBalanceAccounts.slice(0, 3).map(({ account, balance }) => {
+                  const code = account.currency ?? baseCurrency;
+                  return `${account.label}: ${formatMoneyDisplay(balance, code, { exact: true })} of ${formatMoneyDisplay(account.minBalance, code, { exact: true })}`;
+                }).join('\n')}
+                {lowBalanceAccounts.length > 3 ? `\n+${lowBalanceAccounts.length - 3} more` : ''}
+              </Text>
+            </View>
+            <AppIcon name="chevron-right" size={16} color={themeColors.state.errorText} strokeWidth={2.2} />
+          </TouchableOpacity>
         ) : null}
 
         {lastSweep ? (
@@ -541,7 +611,7 @@ export default function DashboardScreen({ route }) {
                 <Text style={styles.backupTitle}>
                   {backupNag.never ? 'Back up your data' : `Last backup ${backupNag.daysAgo}d ago`}
                 </Text>
-                <Text style={styles.backupSub}>Export a JSON backup so you don’t lose transactions.</Text>
+                <Text style={styles.backupSub}>Save a backup to Google Drive or Files so you don’t lose transactions.</Text>
               </View>
               <Text style={styles.backupCta}>Backup</Text>
             </TouchableOpacity>
@@ -596,6 +666,7 @@ const makeStyles = (c) => ({
     backgroundColor: c.state.errorSurface,
     borderColor: c.state.errorText,
   },
+  lowBalanceBanner: { alignItems: 'center' },
   errorTitle: { fontSize: 13, fontWeight: '700', color: c.state.errorText },
   errorBody: { fontSize: 12, lineHeight: 17, color: c.state.errorText, marginTop: 3 },
   errorAction: { fontSize: 12, fontWeight: '700', color: c.state.errorText, marginTop: 8, textDecorationLine: 'underline' },

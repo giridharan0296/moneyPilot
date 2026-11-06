@@ -38,6 +38,7 @@ export default function PressableScale({
   scaleTo = 0.975,
   disabled = false,
   onPress,
+  onLongPress,
   onPressIn,
   onPressOut,
   accessibilityRole = 'button',
@@ -76,6 +77,7 @@ export default function PressableScale({
   return (
     <Pressable
       onPress={disabled ? undefined : handlePress}
+      onLongPress={disabled ? undefined : onLongPress}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       disabled={disabled}

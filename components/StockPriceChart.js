@@ -85,7 +85,7 @@ export default function StockPriceChart({
       ? ((last - first) / first) * 100
       : null;
   const up = changePct == null ? true : changePct >= 0;
-  const stroke = up ? '#059669' : '#dc2626';
+  const stroke = up ? colors.accent.income : colors.accent.expense;
 
   return (
     <View style={styles.wrap}>

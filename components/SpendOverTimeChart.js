@@ -12,6 +12,7 @@
 //   - Soft area fill under the curve
 // ----------------------------------------------------------------------------
 
+import { MASKED_AMOUNT, areAmountsHidden } from '../lib/privacyState';
 import { Fragment, useMemo, useState } from 'react';
 import { Text, TouchableOpacity, View } from 'react-native';
 import Svg, {
@@ -375,6 +376,7 @@ function Stat({ label, value, sub }) {
 
 function compactMoney(n) {
   if (!isFinite(n)) return '—';
+  if (areAmountsHidden()) return '₹••';
   const v = Math.abs(n);
   if (v >= 10000000) return `₹${(v / 10000000).toFixed(1).replace(/\.0$/, '')}Cr`;
   if (v >= 100000) return `₹${(v / 100000).toFixed(1).replace(/\.0$/, '')}L`;
@@ -395,7 +397,7 @@ const makeStyles = (c) => ({
     borderRadius: 999,
     backgroundColor: c.bg.surface,
     borderWidth: 1,
-    borderColor: c.border?.subtle || '#e5e7eb',
+    borderColor: c.border?.subtle || c.border.subtle,
   },
   chipActive: {
     backgroundColor: c.text.primary,

@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { saveTextFile } from '../lib/saveFile';
+import { BACKUP_APP_ID, BACKUP_SCHEMA_VERSION } from '../lib/backupFormat';
 import { pickTextFile } from '../lib/openFile';
 import { STORAGE_KEYS, AI_PROVIDER_PRESETS, DEFAULT_AI_CONFIG } from '../constants';
 import { useSettings } from '../contexts/SettingsContext';
@@ -23,6 +24,7 @@ import { useBudgets } from '../contexts/BudgetContext';
 import { useTransfers } from '../contexts/TransfersContext';
 import { useGoals } from '../contexts/GoalsContext';
 import { useInsurancePolicies } from '../contexts/InsurancePoliciesContext';
+import { usePlannedPayments } from '../contexts/PlannedPaymentsContext';
 import { useLoans } from '../contexts/LoansContext';
 import { useAiInsights } from '../contexts/AiInsightsContext';
 import {
@@ -45,6 +47,12 @@ import {
 import AppIcon from '../components/AppIcon';
 import HelpSheet from '../components/HelpSheet';
 import { useDemoRestore } from '../hooks/useDemoRestore';
+import { useBackupPayload } from '../hooks/useBackupPayload';
+import DriveBackupSection from '../components/DriveBackupSection';
+import BackupProtectionRow from '../components/BackupProtectionRow';
+import PassphraseModal from '../components/PassphraseModal';
+import { decryptBackupText, isEncryptedBackup } from '../lib/backupCrypto';
+import { protectBackupText } from '../lib/backupProtection';
 
 // Bump when the backup shape changes in an incompatible way. Older
 // versions of the app will refuse to restore a file with a higher
@@ -74,8 +82,8 @@ import { useDemoRestore } from '../hooks/useDemoRestore';
 //     settingsMigrations is unioned with the current app's expected
 //     keys on restore.
 // v8: adds `insurancePolicies` list. Older backups restore fine with [].
-const BACKUP_SCHEMA_VERSION = 8;
-const BACKUP_APP_ID = 'expense-tracker';
+// v9: adds `plannedPayments` list (one-off planned receivables / payments).
+//     Older backups restore fine with [].
 
 // YYYY-MM-DD-HHmm used as filename suffix — always sortable, avoids
 // characters that some file systems / share-sheet targets reject.
@@ -126,6 +134,7 @@ function validateBackupSections(d) {
     ['transfers',              isArrayOrMissing(d.transfers)],
     ['goals',                  isArrayOrMissing(d.goals)],
     ['insurancePolicies',      isArrayOrMissing(d.insurancePolicies)],
+    ['plannedPayments',        isArrayOrMissing(d.plannedPayments)],
     ['loans',                  isArrayOrMissing(d.loans)],
     ['customLoanKinds',        isArrayOrMissing(d.customLoanKinds)],
     ['currency',               isObjOrMissing(d.currency)],
@@ -248,9 +257,12 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
     restoreState: restoreInsurancePolicies,
   } = useInsurancePolicies();
 
+  const { restoreState: restorePlannedPayments } = usePlannedPayments();
+
   const { clearCache: clearAiInsightsCache } = useAiInsights();
 
   const { applyRestore, loadDemoData } = useDemoRestore();
+  const { buildPayload } = useBackupPayload();
 
   const { mode: themeMode, fontId, setThemeMode, setFontId } = useTheme();
   // BK-M2: include theme mode + font in backup payload. Lightweight
@@ -324,52 +336,9 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
   const handleBackup = async () => {
     setBackingUp(true);
     try {
-      const payload = {
-        app: BACKUP_APP_ID,
-        schemaVersion: BACKUP_SCHEMA_VERSION,
-        exportedAt: new Date().toISOString(),
-        data: {
-          transactions: { expenses, income, investments },
-          categories,
-          accounts,
-          accountGroups,
-          portfolio: { holdings, pricesUpdatedAt },
-          netWorth: { assets, liabilities, history: netWorthHistory },
-          recurring: { rules: recurringRules },
-          budgets,
-          transfers,
-          goals,
-          insurancePolicies,
-          loans,
-          customLoanKinds,
-          // F9 Tier-2 (multi-currency). The base currency + FX rate
-          // table are the parameters that give meaning to every
-          // amountInBase / valueInBase snapshot on rows. If a backup
-          // is restored on a device with a different base, the row
-          // snapshots would silently be misread — so we bundle them.
-          currency: {
-            baseCurrency,
-            fxRates,
-          },
-          // BK-M2: user preferences + one-shot migration flags.
-          // Theme is a pure preference. settingsMigrations lets a
-          // restore skip redundant merges; the restoring device
-          // still unions with its own expected keys so a newer app
-          // still runs any new migrations shipped since the backup.
-          preferences: {
-            theme: themeMode,
-            font: fontId,
-            settingsMigrations,
-            // Broker auto-suggestion map. Small, purely a UX
-            // convenience — losing it just means the picker won't
-            // pre-fill on the restored device until the user picks
-            // a broker again. Bundled inside `preferences` (not at
-            // top-level) to keep the backup shape narrow.
-            brokerDefaultsBySubCategory,
-          },
-        },
-      };
-      const json = JSON.stringify(payload, null, 2);
+      const payload = buildPayload();
+      // Sealed with the passphrase when backup protection is on.
+      const json = await protectBackupText(JSON.stringify(payload, null, 2));
       const stamp = fileStamp();
       const result = await saveTextFile({
         filename: `finance-backup-${stamp}.json`,
@@ -385,7 +354,10 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
         if (result.reason === 'no_share' && result.savedTo) {
           Alert.alert('Backup saved', `Saved to:\n${result.savedTo}`);
         } else {
-          Alert.alert('Backup exported', 'Keep the JSON file somewhere safe.');
+          Alert.alert(
+            'Backup ready',
+            'If you chose Google Drive, the file is now in your Drive. Keep it somewhere other than this phone. To restore, tap Restore from file and pick it from Drive.',
+          );
         }
       }
     } catch (e) {
@@ -410,8 +382,22 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
     try {
       const picked = await pickTextFile({ mimeTypes: ['application/json', '*/*'] });
       if (picked.cancelled) return;
-      const text = picked.text;
+      await restoreFromText(picked.text);
+    } finally {
+      setRestoring(false);
+    }
+  };
 
+  // Validates a backup's text and, after confirmation, applies it. Shared by
+  // "Restore from file" and "Restore from Google Drive".
+  // Asking for the passphrase of a protected backup; resolves with it, or null if cancelled.
+  const [passAsk, setPassAsk] = useState(null);
+  const askPassphrase = (error) => new Promise((resolve) => {
+    setPassAsk({ error, resolve: (value) => { setPassAsk(null); resolve(value); } });
+  });
+
+  const restoreFromText = async (text) => {
+    try {
       let payload;
       try {
         payload = JSON.parse(text);
@@ -421,6 +407,32 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
           'This file isn\'t valid JSON. Pick a backup exported from this app.',
         );
         return;
+      }
+
+      // A protected backup is opened with its passphrase first.
+      if (isEncryptedBackup(payload)) {
+        let opened = null;
+        let problem = null;
+        for (let attempt = 0; attempt < 3 && opened == null; attempt += 1) {
+          const pass = await askPassphrase(problem);
+          if (pass == null) return; // cancelled
+          try {
+            opened = await decryptBackupText(payload, pass);
+          } catch (e) {
+            problem = e?.code === 'WRONG_PASSPHRASE' ? 'Wrong passphrase. Try again.' : (e?.message ?? 'Could not open the backup.');
+            if (e?.code !== 'WRONG_PASSPHRASE') break;
+          }
+        }
+        if (opened == null) {
+          Alert.alert('Could not open this backup', problem ?? 'The passphrase was not accepted.');
+          return;
+        }
+        try {
+          payload = JSON.parse(opened);
+        } catch {
+          Alert.alert('Invalid file', 'The backup opened but its contents are damaged.');
+          return;
+        }
       }
 
       // Signature checks.
@@ -499,6 +511,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
         `${(d.transfers ?? []).length} transfers`,
         `${(d.goals ?? []).length} goals`,
         `${(d.insurancePolicies ?? []).length} insurance policies`,
+        `${(d.plannedPayments ?? []).length} planned payments`,
         `${(d.loans ?? []).length} loans`,
         `${(d.netWorth?.history ?? []).length} NW snapshots`,
         d.currency?.baseCurrency
@@ -517,15 +530,17 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
           {
             text: 'Restore',
             style: 'destructive',
-            onPress: () => applyRestore(payload),
+            onPress: () => {
+              applyRestore(payload);
+              // The data now matches a backup file, so don't nag right away.
+              AsyncStorage.setItem(STORAGE_KEYS.last_backup_at, new Date().toISOString()).catch(() => {});
+            },
           },
         ],
       );
     } catch (e) {
       console.warn('Restore failed:', e);
       Alert.alert('Restore failed', e.message ?? 'Unknown error');
-    } finally {
-      setRestoring(false);
     }
   };
 
@@ -549,7 +564,8 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
     STORAGE_KEYS.portfolio_holdings, STORAGE_KEYS.portfolio_prices_updated_at,
     STORAGE_KEYS.assets, STORAGE_KEYS.liabilities, STORAGE_KEYS.networth_history,
     STORAGE_KEYS.recurring_rules, STORAGE_KEYS.budgets, STORAGE_KEYS.transfers,
-    STORAGE_KEYS.goals, STORAGE_KEYS.insurance_policies, STORAGE_KEYS.loans, STORAGE_KEYS.ai_insights_cache,
+    STORAGE_KEYS.goals, STORAGE_KEYS.insurance_policies, STORAGE_KEYS.planned_payments,
+    STORAGE_KEYS.loans, STORAGE_KEYS.ai_insights_cache,
   ].filter(Boolean);
 
   const handleResetAll = () => {
@@ -559,7 +575,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
         + 'It clears transfers, loans, holdings, net worth, recurring rules, '
         + 'budgets and goals. Reset everything also removes master data and '
         + 'preferences. Default accounts and categories will then be restored.\n\n'
-        + 'Consider tapping "Backup (JSON)" first if you might want '
+        + 'Consider tapping "Back up to Drive / Files" first if you might want '
         + 'this data back. This action CANNOT be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
@@ -574,11 +590,6 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
   // surface with the same partial-restore UI, and every context re-
   // hydrates atomically. Two-tap confirm because it REPLACES current
   // data — same posture as Restore.
-  //
-  // WEB CAVEAT: react-native-web's Alert polyfill does NOT invoke the
-  // `onPress` callback for multi-button alerts, so tapping "Load demo
-  // data" would silently no-op in the browser. Branch on Platform to
-  // use window.confirm() there.
   const handleLoadDemo = () => loadDemoData();
 
   // NOTE: `confirmResetCategories` (BK-H6) used to live here, wrapping
@@ -612,6 +623,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
       restoreTransfers({ transfers: [] });
       restoreGoals({ goals: [] });
       restoreInsurancePolicies({ insurancePolicies: [] });
+      restorePlannedPayments({ plannedPayments: [] });
       // customLoanKinds deliberately omitted — like accounts/categories,
       // loan kinds are master data and FINANCIAL_DATA_KEYS doesn't wipe
       // them from storage, so leave them alone in memory too.
@@ -639,6 +651,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
       restoreTransfers({ transfers: [] });
       restoreGoals({ goals: [] });
       restoreInsurancePolicies({ insurancePolicies: [] });
+      restorePlannedPayments({ plannedPayments: [] });
       restoreLoans({ loans: [], customLoanKinds: [] });
       // Categories/accounts/brokers reset to app defaults automatically
       // when their section is omitted from the payload (see
@@ -697,6 +710,8 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
               body={
                 'CSV is a spreadsheet-friendly export of your transactions only.\n\n'
                 + 'JSON Backup is a complete round-trip file — restoring it on this app rebuilds every screen.\n\n'
+                + 'BACKING UP TO GOOGLE DRIVE:\n'
+                + 'Tap Back up to Drive / Files, then choose Drive in the share sheet and pick a folder. To restore on this or another phone, tap Restore from file and browse to the file in Drive. No sign-in is needed inside this app.\n\n'
                 + 'INCLUDED in the JSON backup:\n'
                 + '• Transactions, categories, accounts, holdings\n'
                 + '• Assets, liabilities, recurring rules\n'
@@ -749,7 +764,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
                   <AppIcon name="save" size={15} color={themeColors.text.onHero} strokeWidth={2.1} />
                 )}
                 <Text style={styles.backupBtnPrimaryText}>
-                  {backingUp ? 'Preparing…' : 'Backup (JSON)'}
+                  {backingUp ? 'Preparing…' : 'Back up to Drive / Files'}
                 </Text>
               </View>
             </TouchableOpacity>
@@ -773,7 +788,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
                   />
                 )}
                 <Text style={styles.backupBtnGhostText}>
-                  {restoring ? 'Opening…' : 'Restore'}
+                  {restoring ? 'Opening…' : 'Restore from file'}
                 </Text>
               </View>
             </TouchableOpacity>
@@ -787,8 +802,19 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
                   hour: '2-digit',
                   minute: '2-digit',
                 })}`
-              : 'No backup on this device yet — export a JSON copy periodically.'}
+              : 'No backup yet. Save a copy to Google Drive or Files so a lost or reset phone does not lose your data.'}
           </Text>
+          <BackupProtectionRow />
+          <DriveBackupSection onRestoreText={restoreFromText} />
+          <PassphraseModal
+            visible={!!passAsk}
+            mode="enter"
+            error={passAsk?.error ?? null}
+            message="This backup is protected."
+            onSubmit={(value) => passAsk?.resolve(value)}
+            onCancel={() => passAsk?.resolve(null)}
+          />
+
           {/* The old "Backup includes …" paragraph + orange "NOT
               included" warning that used to live here have moved into
               the InfoChip in the section header — tap ⓘ to read them.
@@ -832,7 +858,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
             </View>
           </TouchableOpacity>
           <View style={styles.backupHelpWarnRow}>
-            <AppIcon name="alert-triangle" size={12} color="#b45309" strokeWidth={2} />
+            <AppIcon name="alert-triangle" size={12} color={themeColors.accent.warningText} strokeWidth={2} />
             <Text style={styles.backupHelpWarn}>
               Replaces all current data. Tap Backup first if you want
               your real data back.
@@ -842,10 +868,8 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
 
         {/* VOICE NOTES STORAGE — disk-usage report + safe cleanup actions.
             Kept inside the "Backup & maintenance" group because it's a
-            disk / storage operation, not a feature toggle. Only surfaces
-            on native — web has no voice-note filesystem to clean. */}
-        {Platform.OS !== 'web' && (
-          <VoiceNotesSection
+            disk / storage operation, not a feature toggle. */}
+        <VoiceNotesSection
             referencedPaths={
               // Collect every voice-note file path still linked to a
               // live transaction OR a live transfer. The cleanup helpers
@@ -861,7 +885,6 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
                 .filter(Boolean)
             }
           />
-        )}
           </>
         )}
 
@@ -886,7 +909,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
             accessibilityHint="Clears every transaction, category, account, budget, transfer, goal, holding, and preference from this device."
           >
             <View style={styles.dangerBtnIconWrap}>
-              <AppIcon name="bomb" size={28} color="#b91c1c" strokeWidth={1.9} />
+              <AppIcon name="bomb" size={28} color={themeColors.state.errorText} strokeWidth={1.9} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.dangerBtnTitle}>Reset everything</Text>
@@ -1151,10 +1174,7 @@ export function AiInsightsSection({ config, apiKey, keyEncrypted, onChange }) {
         <View style={{ flex: 1 }}>
           <Text style={styles.sectionTitle}>AI Insights</Text>
           <Text style={styles.sectionSubtitle}>
-            Optional. Sends an aggregate summary of your finances to an
-            LLM (OpenAI / Groq / OpenRouter / DeepSeek / Cursor / custom) to
-            surface actionable observations. Individual transactions
-            are never sent.
+            Optional. Sends a summary (never individual transactions) to the AI provider you choose.
           </Text>
         </View>
       </View>
@@ -1164,7 +1184,7 @@ export function AiInsightsSection({ config, apiKey, keyEncrypted, onChange }) {
       <TouchableOpacity
         style={[
           styles.aiToggle,
-          enabled && { backgroundColor: '#6366f1', borderColor: '#6366f1' },
+          enabled && { backgroundColor: '#6366f1', borderColor: themeColors.accent.investment },
         ]}
         activeOpacity={0.85}
         onPress={toggleEnabled}
@@ -1210,7 +1230,7 @@ export function AiInsightsSection({ config, apiKey, keyEncrypted, onChange }) {
             >
               <View style={[
                 styles.aiCheckbox,
-                consentAccepted && { backgroundColor: '#6366f1', borderColor: '#6366f1' },
+                consentAccepted && { backgroundColor: '#6366f1', borderColor: themeColors.accent.investment },
               ]}>
                 {consentAccepted && (
                   <AppIcon name="check" size={12} color="#fff" strokeWidth={3} />
@@ -1234,7 +1254,7 @@ export function AiInsightsSection({ config, apiKey, keyEncrypted, onChange }) {
                   onPress={() => changeProvider(key)}
                   style={[
                     styles.aiProviderChip,
-                    active && { backgroundColor: '#6366f1', borderColor: '#6366f1' },
+                    active && { backgroundColor: '#6366f1', borderColor: themeColors.accent.investment },
                   ]}
                 >
                   <Text style={[
@@ -1256,19 +1276,19 @@ export function AiInsightsSection({ config, apiKey, keyEncrypted, onChange }) {
           <View style={[
             styles.aiKeyBadge,
             {
-              backgroundColor: withAlpha(keyEncrypted ? '#059669' : '#f59e0b', 0.094),
-              borderColor:     withAlpha(keyEncrypted ? '#059669' : '#f59e0b', 0.33),
+              backgroundColor: withAlpha(keyEncrypted ? themeColors.accent.income : themeColors.accent.warning, 0.094),
+              borderColor:     withAlpha(keyEncrypted ? themeColors.accent.income : themeColors.accent.warning, 0.33),
             },
           ]}>
             <AppIcon
               name={keyEncrypted ? 'check' : 'alert-triangle'}
               size={12}
-              color={keyEncrypted ? '#059669' : '#b45309'}
+              color={keyEncrypted ? themeColors.accent.income : themeColors.accent.warningText}
               strokeWidth={2.4}
             />
             <Text style={[
               styles.aiKeyBadgeText,
-              { color: keyEncrypted ? '#065f46' : '#7c2d12' },
+              { color: keyEncrypted ? themeColors.state.successSurfaceText : themeColors.state.warningSurfaceText },
             ]}>
               {keyEncrypted
                 ? (Platform.OS === 'ios'
@@ -1276,9 +1296,7 @@ export function AiInsightsSection({ config, apiKey, keyEncrypted, onChange }) {
                     : Platform.OS === 'android'
                       ? 'Encrypted · Android Keystore'
                       : 'Encrypted · device secure store')
-                : Platform.OS === 'web'
-                  ? 'Browser storage — not encrypted'
-                  : 'Not encrypted — rebuild app (expo-secure-store missing)'}
+                : 'Not encrypted — rebuild app (expo-secure-store missing)'}
             </Text>
           </View>
           <View style={{ gap: 8, marginTop: 8 }}>
@@ -1354,7 +1372,7 @@ export function AiInsightsSection({ config, apiKey, keyEncrypted, onChange }) {
           {currentPreset.docs && provider !== 'custom' && (
             <Text style={styles.whisperHelp}>
               {provider === 'cursor'
-                ? 'Paste a Cursor Dashboard user API key (Cloud Agents). Browsers cannot call Cursor (CORS) — use Electron or Android/iOS. Insights starts a no-repo agent, then deletes it. Does not work for voice transcription.'
+                ? 'Paste a Cursor Dashboard user API key (Cloud Agents). Insights starts a no-repo agent, then deletes it. Does not work for voice transcription.'
                 : `Get a key from the provider's console. Preset default: ${currentPreset.model}`}
             </Text>
           )}
@@ -1367,7 +1385,7 @@ export function AiInsightsSection({ config, apiKey, keyEncrypted, onChange }) {
           <TouchableOpacity
             style={[
               styles.aiToggle,
-              confirmBeforeSend && { backgroundColor: '#6366f1', borderColor: '#6366f1' },
+              confirmBeforeSend && { backgroundColor: '#6366f1', borderColor: themeColors.accent.investment },
               { marginTop: 16 },
             ]}
             activeOpacity={0.85}
@@ -1459,8 +1477,7 @@ export function WhisperKeySection({ apiKey, onSave, keyEncrypted }) {
         <View style={{ flex: 1 }}>
           <Text style={styles.sectionTitle}>Voice Transcription</Text>
           <Text style={styles.sectionSubtitle}>
-            Optional. Uses OpenAI Whisper to auto-fill the note field from your
-            voice recording. Costs ~$0.006 / minute of audio.
+            Optional. Turns voice notes into note text with OpenAI Whisper (about $0.006 per minute).
           </Text>
         </View>
       </View>
@@ -1472,7 +1489,7 @@ export function WhisperKeySection({ apiKey, onSave, keyEncrypted }) {
               <AppIcon
                 name={hasKey ? 'check' : 'settings'}
                 size={14}
-                color={hasKey ? '#059669' : themeColors.text.secondary}
+                color={hasKey ? themeColors.accent.income : themeColors.text.secondary}
                 strokeWidth={2.2}
               />
             </View>
@@ -1515,19 +1532,19 @@ export function WhisperKeySection({ apiKey, onSave, keyEncrypted }) {
           <View style={[
             styles.aiKeyBadge,
             {
-              backgroundColor: withAlpha(keyEncrypted ? '#059669' : '#f59e0b', 0.094),
-              borderColor:     withAlpha(keyEncrypted ? '#059669' : '#f59e0b', 0.33),
+              backgroundColor: withAlpha(keyEncrypted ? themeColors.accent.income : themeColors.accent.warning, 0.094),
+              borderColor:     withAlpha(keyEncrypted ? themeColors.accent.income : themeColors.accent.warning, 0.33),
             },
           ]}>
             <AppIcon
               name={keyEncrypted ? 'check' : 'alert-triangle'}
               size={12}
-              color={keyEncrypted ? '#059669' : '#b45309'}
+              color={keyEncrypted ? themeColors.accent.income : themeColors.accent.warningText}
               strokeWidth={2.4}
             />
             <Text style={[
               styles.aiKeyBadgeText,
-              { color: keyEncrypted ? '#065f46' : '#7c2d12' },
+              { color: keyEncrypted ? themeColors.state.successSurfaceText : themeColors.state.warningSurfaceText },
             ]}>
               {keyEncrypted
                 ? (Platform.OS === 'ios'
@@ -1535,9 +1552,7 @@ export function WhisperKeySection({ apiKey, onSave, keyEncrypted }) {
                     : Platform.OS === 'android'
                       ? 'Encrypted · Android Keystore'
                       : 'Encrypted · device secure store')
-                : Platform.OS === 'web'
-                  ? 'Browser storage — not encrypted'
-                  : 'Not encrypted — rebuild app (expo-secure-store missing)'}
+                : 'Not encrypted — rebuild app (expo-secure-store missing)'}
             </Text>
           </View>
           <TextInput
@@ -1697,7 +1712,7 @@ const makeStyles = (c) => ({
   },
   resetLink: {
     fontSize: 12,
-    color: '#2563eb',
+    color: c.accent.primary,
     fontWeight: '600',
     paddingHorizontal: 8,
   },
@@ -1878,8 +1893,8 @@ const makeStyles = (c) => ({
     alignItems: 'center',
   },
   currencyChipActive: {
-    borderColor: '#2563eb',
-    backgroundColor: '#dbeafe',
+    borderColor: c.accent.primary,
+    backgroundColor: c.state.infoSurface,
   },
   currencyChipCode: {
     fontSize: 11,
@@ -1926,7 +1941,7 @@ const makeStyles = (c) => ({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#c7d2fe',
-    backgroundColor: '#eff6ff',
+    backgroundColor: c.state.infoSurface,
   },
   fxAddTitle: {
     fontSize: 13,
@@ -1984,7 +1999,7 @@ const makeStyles = (c) => ({
   },
   subEdit: {
     width: 22, height: 22, borderRadius: 11,
-    backgroundColor: '#dbeafe',
+    backgroundColor: c.state.infoSurface,
     alignItems: 'center', justifyContent: 'center',
     marginRight: 6,
   },
@@ -1997,7 +2012,7 @@ const makeStyles = (c) => ({
     borderStyle: 'dashed',
     borderColor: '#c7d2fe',
   },
-  addSubButtonText: { color: '#2563eb', fontWeight: '600', fontSize: 11 },
+  addSubButtonText: { color: c.accent.primary, fontWeight: '600', fontSize: 11 },
 
   exportBtn: {
     backgroundColor: c.bg.hero,
@@ -2006,7 +2021,7 @@ const makeStyles = (c) => ({
     alignItems: 'center',
   },
   exportBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'center' },
-  exportBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+  exportBtnText: { color: c.text.onHero, fontWeight: '700', fontSize: 15 },
 
   backupButtonRow: {
     flexDirection: 'row',
@@ -2025,7 +2040,7 @@ const makeStyles = (c) => ({
   },
   backupBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 6, justifyContent: 'center' },
   backupBtnPrimaryText: {
-    color: '#fff',
+    color: c.text.onHero,
     fontWeight: '700',
     fontSize: 13,
   },
@@ -2035,7 +2050,7 @@ const makeStyles = (c) => ({
     borderColor: '#c7d2fe',
   },
   backupBtnGhostText: {
-    color: '#2563eb',
+    color: c.accent.primary,
     fontWeight: '700',
     fontSize: 13,
   },
@@ -2057,7 +2072,7 @@ const makeStyles = (c) => ({
   },
   backupHelpWarn: {
     fontSize: 11,
-    color: '#b45309',
+    color: c.accent.warningText,
     fontWeight: '600',
     lineHeight: 15,
     flexShrink: 1,
@@ -2124,8 +2139,8 @@ const makeStyles = (c) => ({
   },
   themeChipInner: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   themeChipActive: {
-    borderColor: '#2563eb',
-    backgroundColor: '#eff6ff',
+    borderColor: c.accent.primary,
+    backgroundColor: c.state.infoSurface,
   },
   themeChipText: {
     fontSize: 13,
@@ -2133,7 +2148,7 @@ const makeStyles = (c) => ({
     color: c.text.secondary,
   },
   themeChipTextActive: {
-    color: '#1d4ed8',
+    color: c.state.infoSurfaceText,
   },
 
   // Font picker chips (Look & feel → Font) — compact wrap, like theme chips
@@ -2151,8 +2166,8 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.surfaceAlt,
   },
   fontChipActive: {
-    borderColor: '#2563eb',
-    backgroundColor: '#eff6ff',
+    borderColor: c.accent.primary,
+    backgroundColor: c.state.infoSurface,
   },
   fontChipText: {
     fontSize: 13,
@@ -2160,7 +2175,7 @@ const makeStyles = (c) => ({
     color: c.text.secondary,
   },
   fontChipTextActive: {
-    color: '#1d4ed8',
+    color: c.state.infoSurfaceText,
   },
 
   addForm: {
@@ -2223,7 +2238,7 @@ const makeStyles = (c) => ({
   formBtnCancel: { backgroundColor: c.bg.surfaceAlt },
   formBtnCancelText: { color: c.text.secondary, fontWeight: '600' },
   formBtnAdd: { backgroundColor: c.accent.primary },
-  formBtnAddText: { color: '#fff', fontWeight: '700' },
+  formBtnAddText: { color: c.text.onHero, fontWeight: '700' },
 
   whisperStatusRow: {
     flexDirection: 'row',
@@ -2250,7 +2265,7 @@ const makeStyles = (c) => ({
     justifyContent: 'center',
   },
   whisperBtnPrimary: { backgroundColor: c.accent.primary },
-  whisperBtnPrimaryText: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  whisperBtnPrimaryText: { color: c.text.onHero, fontWeight: '700', fontSize: 13 },
   whisperBtnGhost: {
     backgroundColor: c.bg.surfaceAlt,
     borderWidth: 1,
@@ -2297,8 +2312,8 @@ const makeStyles = (c) => ({
     padding: 12,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: withAlpha('#6366f1', 0.2),
-    backgroundColor: withAlpha('#6366f1', 0.063),
+    borderColor: withAlpha(c.accent.investment, 0.2),
+    backgroundColor: withAlpha(c.accent.investment, 0.063),
   },
   aiPrivacyTitle: {
     fontSize: 13,

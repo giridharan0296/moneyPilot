@@ -20,6 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors as staticColors, radii, spacing, type, elevation } from '../lib/theme';
 import { useThemeColors } from './ThemeContext';
 import AppIcon from '../components/AppIcon';
+import * as Haptics from 'expo-haptics';
 
 // ----------------------------------------------------------------------------
 // ToastContext — one-at-a-time bottom snackbar with optional Undo.
@@ -145,6 +146,10 @@ export function ToastProvider({ children }) {
 
   const showToast = useCallback(
     (message, opts = {}) => {
+      // A small confirmation tap on saves. Harmless where haptics don't exist.
+      if (opts.variant === 'success') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
       show({
         message,
         variant: opts.variant ?? 'default',

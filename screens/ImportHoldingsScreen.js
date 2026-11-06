@@ -268,9 +268,8 @@ export default function ImportHoldingsScreen({ navigation }) {
       </TouchableOpacity>
       {!fileName && (
         <Text style={styles.hint}>
-          Needs at least a Symbol and Quantity column — columns matching
-          {' '}{selectedBroker?.label ?? 'this broker'}'s usual export are
-          auto-detected, and any column can be mapped manually below if not.
+          Needs a Symbol and Quantity column.
+          {' '}{selectedBroker?.label ?? 'This broker'}'s usual columns are detected; map any others below.
         </Text>
       )}
 
@@ -364,8 +363,7 @@ export default function ImportHoldingsScreen({ navigation }) {
 
           {result.format === 'tradebook' && (
             <Text style={styles.hint}>
-              Read as a tradebook: {result.tradeCount} trades combined into {result.holdings.length} holdings at average cost.
-              A tradebook has no current prices, so values show cost until prices update.
+              Read as a tradebook: {result.tradeCount} trades combined into {result.holdings.length} holdings at average cost. Values show cost until prices update.
             </Text>
           )}
 
@@ -445,7 +443,7 @@ export default function ImportHoldingsScreen({ navigation }) {
         onRequestClose={() => setBrokerPickerOpen(false)}
       >
         <View style={styles.modalRoot}>
-          <Pressable style={styles.modalBackdrop} onPress={() => setBrokerPickerOpen(false)} />
+          <Pressable style={styles.modalBackdrop} onPress={() => setBrokerPickerOpen(false)} accessibilityRole="button" accessibilityLabel="Close" />
           <View style={styles.brokerSheet}>
             <View style={styles.sheetHandle} />
             <Text style={styles.sheetTitle}>Select broker</Text>
@@ -756,7 +754,7 @@ const makeStyles = (c) => ({
     paddingHorizontal: 24,
   },
   confirmButtonDisabled: { backgroundColor: withAlpha(c.accent.income, 0.4) },
-  confirmText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  confirmText: { color: c.text.onHero, fontSize: 15, fontWeight: '700' },
 
   warningRow: {
     flexDirection: 'row',

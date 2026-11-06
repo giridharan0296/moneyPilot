@@ -13,10 +13,12 @@
 //   App            — configuration
 // ----------------------------------------------------------------------------
 
-import { useMemo } from 'react';
-import { ScrollView, View, Text } from 'react-native';
+import { useLayoutEffect, useMemo, useState } from 'react';
+import { Alert, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
+import AppIcon from '../components/AppIcon';
 import MenuRow, { MenuGroup } from '../components/MenuRow';
+import MoreTile from '../components/MoreTile';
 import { useInsurancePolicies } from '../contexts/InsurancePoliciesContext';
 import { useLoans } from '../contexts/LoansContext';
 import { usePortfolio } from '../contexts/PortfolioContext';
@@ -25,7 +27,10 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useTransfers } from '../contexts/TransfersContext';
-import { SCAN_UPLOAD_ENABLED } from '../constants';
+import { MORE_GRID_ENABLED, SCAN_UPLOAD_ENABLED } from '../constants';
+import { filterMenuItems } from '../lib/moreMenuSearch';
+import { toggleMorePin, useMorePins } from '../lib/morePins';
+import { resolvePins } from '../lib/morePinsCore';
 import { buildDataHealthReport } from '../lib/dataHealth';
 import { renewalStatus } from '../lib/insurancePolicies';
 import { upcomingOccurrence } from '../lib/recurring';
@@ -40,14 +45,14 @@ const RECURRING_DUE_SOON_DAYS = 7;
 // screen — so color stops being decorative noise and can actually help you
 // spot a row while scanning. See `attentionBadges` in the component for the
 // "needs attention" count some rows carry.
-const SECTIONS = [
+export const SECTIONS = [
   {
     title: 'Analyze',
     items: [
       { route: 'Reports', icon: 'bar-chart-2', name: 'Reports', desc: 'Categories, 12-month trend, top spends and savings rate.', color: 'investment' },
       { route: 'ActivityTimeline', icon: 'search', name: 'Activity & search', desc: 'Timeline of everything, plus advanced transaction search.', color: 'primary' },
       { route: 'AccountActivity', icon: 'wallet', name: 'Account activity', desc: 'Opening, money in/out and closing balance per account.', color: 'income' },
-      { route: 'CashFlow', icon: 'trending-up', name: 'Cash flow forecast', desc: 'Project your balance from recurring rules, 30–180 days out.', color: 'orange' },
+      { route: 'CashFlow', icon: 'trending-up', name: 'Cash flow forecast', desc: 'Project your balance from recurring rules, loans and planned payments, 30–180 days out.', color: 'orange' },
       { route: 'DataHealth', icon: 'check', name: 'Data check', desc: 'Find broken links, bad imports and duplicates before they skew totals.', color: 'gold', badgeTone: 'danger' },
     ],
   },
@@ -55,6 +60,8 @@ const SECTIONS = [
     title: 'Track',
     items: [
       { route: 'RecurringTransactions', icon: 'repeat', name: 'Recurring', desc: 'Auto-add salary, rent, subscriptions and SIPs.', color: 'lime' },
+      { route: 'Loans', icon: 'landmark', name: 'Loans', desc: 'EMIs, IOUs and money lent.', keywords: 'emi loan borrow lend debt iou', color: 'expense' },
+      { route: 'PlannedPayments', icon: 'calendar', name: 'Planned payments', desc: 'One-off money you expect in or must pay out, shown in the cash flow forecast.', color: 'sky' },
       { route: 'InsurancePolicies', icon: 'shield', name: 'Insurance', desc: 'Policies, premiums and renewal dates.', color: 'teal' },
     ],
   },
@@ -80,10 +87,12 @@ const SECTIONS = [
     title: 'Settings',
     items: [
       { route: 'GuidedOnboarding', icon: 'sparkles', name: 'Guided onboarding', desc: 'Replay the quick tour of accounts, transactions, and reports.', color: 'yellow' },
-      { route: 'SettingsAppearance', icon: 'sun', name: 'Appearance', desc: 'Theme and app-wide font.', color: 'violet' },
-      { route: 'SettingsAccountsData', icon: 'wallet', name: 'Accounts & data', desc: 'Google sign-in, financial accounts, categories, brokers, and currency.', color: 'sky' },
-      { route: 'SettingsAI', icon: 'sparkles', name: 'AI', desc: 'AI Insights provider and voice-transcription credentials.', color: 'cyan' },
-      { route: 'SettingsAdvanced', icon: 'wrench', name: 'Advanced', desc: 'Export, backup, restore, demo data, storage, and reset.', color: 'expense' },
+      { route: 'SettingsAppearance', icon: 'sun', name: 'Appearance', desc: 'Theme and app-wide font.', keywords: 'theme dark light font hide amounts privacy', color: 'violet' },
+      { route: 'SettingsAccountsData', icon: 'wallet', name: 'Accounts & data', desc: 'Financial accounts, categories, brokers, and currency.', keywords: 'accounts categories groups brokers currency minimum balance', color: 'sky' },
+      { route: 'SettingsPeriods', icon: 'calendar', name: 'Week & month start', desc: 'First day of the week and the date your month starts.', keywords: 'week monday sunday month start salary day period cycle', color: 'teal' },
+      { route: 'SettingsReminders', icon: 'bell', name: 'Alarm setting', desc: 'Daily reminder, bills, renewals and budget alerts.', keywords: 'reminder notification alarm daily', color: 'orange' },
+      { route: 'SettingsAI', icon: 'sparkles', name: 'AI', desc: 'AI Insights provider and voice-transcription credentials.', keywords: 'insights openai whisper voice key provider', color: 'cyan' },
+      { route: 'SettingsAdvanced', icon: 'wrench', name: 'Advanced', desc: 'Export, backup, restore, demo data, storage, and reset.', keywords: 'backup restore export import drive google storage reset delete demo data', color: 'expense' },
     ],
   },
 ];
@@ -127,11 +136,155 @@ export default function MoreMenuScreen({ navigation }) {
     baseCurrency, holdings, loans,
   }), [expenses, income, investments, transfers, accounts, categories, baseCurrency, holdings, loans]);
 
+  const goTo = (item) => {
+    if (item.route === 'GuidedOnboarding') {
+      // An overlay driven by Dashboard state, not a screen of its own.
+      navigation.getParent()?.navigate('Dashboard', { startOnboarding: Date.now() });
+      return;
+    }
+    navigation.navigate(item.route);
+  };
+
   const attentionBadges = {
     InsurancePolicies: insuranceDueSoon,
     RecurringTransactions: recurringDueSoon,
     DataHealth: dataHealthReport.errorCount + dataHealthReport.warningCount,
   };
+
+  const [query, setQuery] = useState('');
+  const results = useMemo(() => filterMenuItems(SECTIONS, query), [query]);
+  const pins = useMorePins();
+  const gridSections = useMemo(
+    () => SECTIONS.filter((s) => s.title !== 'Settings'),
+    [],
+  );
+  // Features that can be pinned: every tile in the grid.
+  const pinnable = useMemo(() => gridSections.flatMap((s) => s.items), [gridSections]);
+  const pinnedItems = useMemo(() => resolvePins(pins, pinnable), [pins, pinnable]);
+
+  const openTileMenu = (item) => {
+    const pinned = pins.includes(item.route);
+    Alert.alert(item.name, item.desc, [
+      {
+        text: pinned ? 'Remove from Quick access' : 'Pin to Quick access',
+        onPress: async () => {
+          const res = await toggleMorePin(item.route);
+          if (!res.ok) {
+            Alert.alert('Quick access is full', 'Remove one first (long-press it), then pin this one.');
+          }
+        },
+      },
+      { text: 'Close', style: 'cancel' },
+    ]);
+  };
+
+  // Settings live behind a gear in the header in grid mode.
+  useLayoutEffect(() => {
+    if (!MORE_GRID_ENABLED) return;
+    navigation.setOptions({
+      headerRight: () => (
+        <TouchableOpacity
+          onPress={() => navigation.navigate('SettingsHub')}
+          hitSlop={12}
+          style={{ paddingHorizontal: 12 }}
+          accessibilityRole="button"
+          accessibilityLabel="Settings"
+        >
+          <AppIcon name="settings" size={22} color={colors.text.primary} strokeWidth={2.2} />
+        </TouchableOpacity>
+      ),
+    });
+  }, [navigation, colors.text.primary]);
+
+  if (MORE_GRID_ENABLED) {
+    const searching = query.trim().length > 0;
+    return (
+      <ScrollView style={styles.screen} contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+        <View style={styles.searchBox}>
+          <AppIcon name="search" size={16} color={colors.text.muted} strokeWidth={2} />
+          <TextInput
+            style={styles.searchInput}
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search features"
+            placeholderTextColor={colors.text.muted}
+            autoCorrect={false}
+            returnKeyType="search"
+            accessibilityLabel="Search features"
+          />
+          {searching ? (
+            <TouchableOpacity onPress={() => setQuery('')} hitSlop={10} accessibilityRole="button" accessibilityLabel="Clear search">
+              <AppIcon name="x" size={16} color={colors.text.muted} strokeWidth={2.2} />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        {searching ? (
+          results.length === 0 ? (
+            <Text style={styles.empty}>No feature matches "{query.trim()}".</Text>
+          ) : (
+            <MenuGroup>
+              {results.map((item, i) => (
+                <MenuRow
+                  key={item.route}
+                  grouped
+                  first={i === 0}
+                  icon={item.icon}
+                  title={item.name}
+                  description={item.desc}
+                  tint={colors.accent[item.color] ?? colors.accent.primary}
+                  badge={attentionBadges[item.route]}
+                  badgeTone={item.badgeTone}
+                  onPress={() => goTo(item)}
+                />
+              ))}
+            </MenuGroup>
+          )
+        ) : (
+          <>
+          {pinnedItems.length > 0 ? (
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle} accessibilityRole="header">Quick access</Text>
+              <View style={styles.grid}>
+                {pinnedItems.map((item) => (
+                  <MoreTile
+                    key={`pin_${item.route}`}
+                    icon={item.icon}
+                    title={item.name}
+                    tint={colors.accent[item.color] ?? colors.accent.primary}
+                    badge={attentionBadges[item.route]}
+                    badgeTone={item.badgeTone}
+                    onPress={() => goTo(item)}
+                    onLongPress={() => openTileMenu(item)}
+                  />
+                ))}
+              </View>
+            </View>
+          ) : null}
+          {gridSections.map((section) => (
+            <View key={section.title} style={styles.section}>
+              <Text style={styles.sectionTitle} accessibilityRole="header">{section.title}</Text>
+              <View style={styles.grid}>
+                {section.items.map((item) => (
+                  <MoreTile
+                    key={item.route}
+                    icon={item.icon}
+                    title={item.name}
+                    tint={colors.accent[item.color] ?? colors.accent.primary}
+                    badge={attentionBadges[item.route]}
+                    badgeTone={item.badgeTone}
+                    onPress={() => goTo(item)}
+                    onLongPress={() => openTileMenu(item)}
+                  />
+                ))}
+              </View>
+            </View>
+          ))}
+          </>
+        )}
+      </ScrollView>
+    );
+  }
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
@@ -173,6 +326,14 @@ const makeStyles = (c) => ({
   screen: { flex: 1, backgroundColor: c.bg.canvas },
   container: { padding: 16, paddingBottom: 40 },
   section: { marginBottom: 20 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  searchBox: {
+    flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, minHeight: 44,
+    borderRadius: 12, borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface,
+    marginBottom: 16,
+  },
+  searchInput: { flex: 1, fontSize: 14, color: c.text.primary, paddingVertical: 10 },
+  empty: { textAlign: 'center', color: c.text.muted, fontSize: 13, paddingVertical: 32 },
   sectionTitle: {
     fontSize: 12,
     fontWeight: '600',

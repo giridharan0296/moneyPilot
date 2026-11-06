@@ -68,7 +68,7 @@ export default function CustomReportCard({
         />
       </View>
       <Text style={styles.hint}>
-        Say what you want, for example “last FY expenses” or “last two years loans”.
+        Try “last FY expenses” or “last two years loans”.
       </Text>
 
       {heard ? <Text style={styles.heard}>“{heard}”</Text> : null}
@@ -198,7 +198,7 @@ const makeStyles = (c) => ({
     borderRadius: radii.xl,
     padding: spacing.lg,
     borderWidth: 1,
-    borderColor: '#7c3aed55',
+    borderColor: c.accent.violet + '55',
     gap: spacing.sm,
   },
   titleRow: {
@@ -209,7 +209,7 @@ const makeStyles = (c) => ({
   },
   title: { flex: 1, fontSize: 16, fontWeight: '800', color: c.text.primary },
   hint: { fontSize: 12, color: c.text.secondary, lineHeight: 17 },
-  heard: { fontSize: 13, fontWeight: '600', color: '#7c3aed', fontStyle: 'italic' },
+  heard: { fontSize: 13, fontWeight: '600', color: c.accent.violet, fontStyle: 'italic' },
   result: {
     marginTop: spacing.sm,
     paddingTop: spacing.md,
@@ -248,5 +248,5 @@ const makeStyles = (c) => ({
   topRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 5, gap: 8 },
   topRank: { width: 16, fontSize: 11, fontWeight: '700', color: c.text.muted },
   topLabel: { flex: 1, fontSize: 13, color: c.text.primary, fontWeight: '600' },
-  topAmt: { fontSize: 13, fontWeight: '800', color: '#dc2626' },
+  topAmt: { fontSize: 13, fontWeight: '800', color: c.accent.expense },
 });

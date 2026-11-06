@@ -23,7 +23,7 @@ import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 // re-render the whole component every 100ms.
 // ----------------------------------------------------------------------------
 
-export default function VoiceRecorder({ onRecorded, accentColor = '#dc2626' }) {
+export default function VoiceRecorder({ onRecorded, accentColor = themeColors.accent.expense }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const recorder      = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -142,7 +142,7 @@ const makeStyles = (c) => ({
   btnDisabled: { opacity: 0.6 },
   btnInner: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   btnText: { fontSize: 14, fontWeight: '600', color: c.text.secondary },
-  btnTextActive: { color: '#fff' },
+  btnTextActive: { color: c.text.onHero },
   timerBox: {
     flexDirection: 'row',
     alignItems: 'center',

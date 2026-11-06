@@ -21,6 +21,7 @@ import { useNetWorth } from '../contexts/NetWorthContext';
 import { usePortfolio } from '../contexts/PortfolioContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
 import { useToast } from '../contexts/ToastContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { baseAmountOf, formatMoney as formatMoneyCurrency } from '../lib/currency';
@@ -356,7 +357,7 @@ export default function PortfolioBalanceScreen() {
               <AppIcon
                 name={s.action === 'over' ? 'arrow-down' : 'arrow-up'}
                 size={16}
-                color={s.action === 'over' ? '#dc2626' : '#059669'}
+                color={s.action === 'over' ? themeColors.accent.expense : themeColors.accent.income}
                 strokeWidth={2.2}
               />
             </View>
@@ -365,13 +366,13 @@ export default function PortfolioBalanceScreen() {
       )}
 
       {totalValue <= 0 && (
-        <View style={styles.emptyCard}>
-          <AppIcon name="pie-chart" size={36} color={themeColors.text.muted} strokeWidth={1.6} />
-          <Text style={styles.emptyTitle}>No portfolio value yet</Text>
-          <Text style={styles.emptySub}>
-            Log investments or import broker holdings to see your current mix.
-          </Text>
-        </View>
+        <VisualEmptyState
+          hero
+          icon="pie-chart"
+          title="No portfolio value yet"
+          body="Log investments or import holdings to see your split by asset type."
+          hint="Add an investment from the Investments tab to get started."
+        />
       )}
     </ScrollView>
   );

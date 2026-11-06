@@ -145,7 +145,7 @@ export default function PayslipReviewDialog({
             <View style={styles.reviewWarnBox}>
               {warnings.map((w, i) => (
                 <View key={i} style={styles.reviewWarnRow}>
-                  <AppIcon name="alert-triangle" size={12} color="#b45309" strokeWidth={2} />
+                  <AppIcon name="alert-triangle" size={12} color={themeColors.accent.warningText} strokeWidth={2} />
                   <Text style={styles.reviewWarnText}>{w}</Text>
                 </View>
               ))}
@@ -335,7 +335,7 @@ const makeStyles = (c) => ({
   incomeAmountPreview: {
     fontSize: 13,
     fontWeight: '800',
-    color: '#059669',
+    color: c.accent.income,
     lineHeight: 18,
   },
   incomeAmountHint: {
@@ -347,15 +347,15 @@ const makeStyles = (c) => ({
     marginTop: spacing.sm,
     padding: spacing.sm,
     borderRadius: radii.sm,
-    backgroundColor: '#fef3c7',
+    backgroundColor: c.state.warningSurface,
     borderWidth: 1,
-    borderColor: '#f59e0b',
+    borderColor: c.accent.warning,
     gap: 4,
   },
   reviewWarnRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
   reviewWarnText: {
     fontSize: 12,
-    color: '#92400e',
+    color: c.state.warningSurfaceText,
     lineHeight: 16,
     flexShrink: 1,
   },
@@ -387,6 +387,6 @@ const makeStyles = (c) => ({
   modalApplyText: {
     fontSize: 13,
     fontWeight: '800',
-    color: '#fff',
+    color: c.text.onHero,
   },
 });

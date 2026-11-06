@@ -29,6 +29,7 @@ import AppIcon             from '../components/AppIcon';
 import InsightCard         from '../components/InsightCard';
 import PreviewSummaryModal from '../components/PreviewSummaryModal';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
 import { useAiInsights } from '../contexts/AiInsightsContext';
 import { openTransactionsTab } from '../lib/navigationTabReset';
 
@@ -41,9 +42,13 @@ import { openTransactionsTab } from '../lib/navigationTabReset';
 // rather than its old dedicated tab. Route names inside the More stack
 // were preserved so this table is a one-line swap per entry.
 const ROUTE_TO_TAB = {
+  Plans:                  'Insights',
+  PlanChooser:            'Insights',
   Budgets:                'Insights',
   Loans:                  'Transactions',
   Goals:                  'Insights',
+  ActivityTimeline:       'More',
+  InsurancePolicies:      'More',
   RecurringTransactions:  'More',
   Transfers:              'Transactions',
   Portfolio:              'Invest',
@@ -119,6 +124,17 @@ export default function InsightsScreen({ navigation }) {
       openTransactionsTab(navigation, { initialTab: 'loan' });
       return;
     }
+    // Budgets / Goals are tabs of the single Plans screen. Routing to the
+    // legacy names would push a second Plans screen onto the stack, so open
+    // (or re-focus) Plans with the matching tab instead.
+    if (action.route === 'Budgets' || action.route === 'Goals') {
+      navigation.navigate('Insights', {
+        screen: 'Plans',
+        params: { tab: action.route === 'Budgets' ? 'budgets' : 'goals' },
+        initial: false,
+      });
+      return;
+    }
     const tab = ROUTE_TO_TAB[action.route];
     if (!tab) return;
     if (tab === 'Analysis') {
@@ -144,9 +160,9 @@ export default function InsightsScreen({ navigation }) {
   if (!configured && !isSample) {
     return (
       <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
-        <View style={[styles.ctaCard, { borderColor: '#6366f1' + '40' }]}>
-          <View style={[styles.iconBadge, { backgroundColor: '#6366f1' + '22' }]}>
-            <AppIcon name="sparkles" size={22} color="#6366f1" strokeWidth={2} />
+        <View style={[styles.ctaCard, { borderColor: themeColors.accent.investment + '40' }]}>
+          <View style={[styles.iconBadge, { backgroundColor: themeColors.accent.investment + '22' }]}>
+            <AppIcon name="sparkles" size={22} color={themeColors.accent.investment} strokeWidth={2} />
           </View>
           <Text style={styles.ctaTitle}>AI Insights is off</Text>
           <Text style={styles.ctaBody}>
@@ -177,7 +193,7 @@ export default function InsightsScreen({ navigation }) {
             onPress={showSampleInsights}
             activeOpacity={0.85}
           >
-            <AppIcon name="eye" size={16} color="#6366f1" strokeWidth={2.3} />
+            <AppIcon name="eye" size={16} color={themeColors.accent.investment} strokeWidth={2.3} />
             <Text style={styles.sampleButtonText}>View sample insights</Text>
           </TouchableOpacity>
         </View>
@@ -223,7 +239,7 @@ export default function InsightsScreen({ navigation }) {
 
       {isSample && (
         <View style={styles.sampleBanner}>
-          <AppIcon name="info" size={16} color="#4338ca" strokeWidth={2.2} />
+          <AppIcon name="info" size={16} color={themeColors.accent.investmentStrong} strokeWidth={2.2} />
           <Text style={styles.sampleBannerText}>
             These are example insights only. No financial data was analyzed or sent anywhere.
           </Text>
@@ -251,10 +267,10 @@ export default function InsightsScreen({ navigation }) {
       {hasInsights && (
         <View style={styles.pillsRow}>
           {[
-            { key: 'critical', label: 'Critical', tint: '#dc2626' },
-            { key: 'warn',     label: 'Warnings', tint: '#f59e0b' },
+            { key: 'critical', label: 'Critical', tint: themeColors.accent.expense },
+            { key: 'warn',     label: 'Warnings', tint: themeColors.accent.warning },
             { key: 'info',     label: 'Info',     tint: '#3b82f6' },
-            { key: 'good',     label: 'Good',     tint: '#059669' },
+            { key: 'good',     label: 'Good',     tint: themeColors.accent.income },
           ]
             .filter((p) => counts[p.key] > 0)
             .map((p) => (
@@ -276,7 +292,7 @@ export default function InsightsScreen({ navigation }) {
       {/* Error banner */}
       {error && (
         <View style={styles.errorCard}>
-          <AppIcon name="alert-triangle" size={16} color="#dc2626" strokeWidth={2.2} />
+          <AppIcon name="alert-triangle" size={16} color={themeColors.accent.expense} strokeWidth={2.2} />
           <Text style={styles.errorText}>{error}</Text>
         </View>
       )}
@@ -291,20 +307,13 @@ export default function InsightsScreen({ navigation }) {
           />
         ))
       ) : !loading ? (
-        <View style={styles.emptyCard}>
-          <AppIcon
-            name="sparkles"
-            size={28}
-            color={themeColors.text.muted}
-            strokeWidth={1.8}
-          />
-          <Text style={styles.emptyTitle}>No insights yet</Text>
-          <Text style={styles.emptyBody}>
-            Tap Generate to have your AI coach review the last two months
-            of your finances and surface what changed, what to worry
-            about, and what to keep doing.
-          </Text>
-        </View>
+        <VisualEmptyState
+          hero
+          icon="sparkles"
+          title="No insights yet"
+          body="Your AI coach reviews the last two months: what changed, what to watch, what to keep doing."
+          hint="Tap Generate above to create your first review."
+        />
       ) : null}
 
       <Text style={styles.footer}>
@@ -360,7 +369,7 @@ const makeStyles = (c) => ({
     backgroundColor: '#6366f1',
     borderRadius: 12,
   },
-  ctaButtonText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  ctaButtonText: { color: c.text.onHero, fontWeight: '700', fontSize: 14 },
   sampleButton: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -369,10 +378,10 @@ const makeStyles = (c) => ({
     paddingVertical: 12,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#6366f1' + '55',
+    borderColor: c.accent.investment + '55',
     marginTop: 10,
   },
-  sampleButtonText: { color: '#6366f1', fontWeight: '700', fontSize: 14 },
+  sampleButtonText: { color: c.accent.investment, fontWeight: '700', fontSize: 14 },
 
   // ---- Meta / refresh ----
   metaRow: {
@@ -393,19 +402,19 @@ const makeStyles = (c) => ({
     backgroundColor: '#6366f1',
   },
   refreshBtnDisabled: { opacity: 0.7 },
-  refreshText: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  refreshText: { color: c.text.onHero, fontWeight: '700', fontSize: 13 },
   sampleBanner: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
     padding: 12,
     borderRadius: 12,
-    backgroundColor: '#6366f1' + '12',
+    backgroundColor: c.accent.investment + '12',
     borderWidth: 1,
-    borderColor: '#6366f1' + '33',
+    borderColor: c.accent.investment + '33',
     marginBottom: 12,
   },
-  sampleBannerText: { flex: 1, color: '#4338ca', fontSize: 12, lineHeight: 17 },
+  sampleBannerText: { flex: 1, color: c.accent.investmentStrong, fontSize: 12, lineHeight: 17 },
 
   // "Preview data sent to AI" chip — a low-key secondary action that
   // opens the PreviewSummaryModal in read-only mode. Kept as a small
@@ -451,12 +460,12 @@ const makeStyles = (c) => ({
     gap: 8,
     padding: 12,
     borderRadius: 12,
-    backgroundColor: '#dc2626' + '14',
+    backgroundColor: c.accent.expense + '14',
     borderWidth: 1,
-    borderColor: '#dc2626' + '33',
+    borderColor: c.accent.expense + '33',
     marginBottom: 12,
   },
-  errorText: { flex: 1, color: '#dc2626', fontSize: 13, lineHeight: 18 },
+  errorText: { flex: 1, color: c.accent.expense, fontSize: 13, lineHeight: 18 },
 
   emptyCard: {
     alignItems: 'center',

@@ -29,7 +29,7 @@ export default function CollapsibleSection({
   subtitle,
   defaultOpen = false,
   persistKey = null,
-  accent = '#2563eb',
+  accent = themeColors.accent.primary,
   compactBody = false,
   children,
 }) {

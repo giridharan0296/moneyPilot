@@ -27,11 +27,10 @@
 // import everything from it".
 // ----------------------------------------------------------------------------
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Platform,
   ScrollView,
   Text,
   TouchableOpacity,
@@ -43,9 +42,11 @@ import QuickAddPickerItem from '../components/QuickAddPickerItem';
 import CategorySheet from '../components/CategoryPicker';
 import { CATEGORY_SHEET_ENABLED } from '../constants';
 import { InfoCallout, SectionHeader } from '../components/UiPrimitives';
-import { fileFromDrop, pickFile, supportsFileDrop } from '../lib/openFile';
+import { pickFile } from '../lib/openFile';
 import { csvWarnings, parseCSVRaw, reshapeWithHeaderRow } from '../lib/csv';
 import { parseXLSXRaw } from '../lib/xlsx';
+import { pdfTextToRawRows } from '../lib/pdfStatementRows';
+import PassphraseModal from '../components/PassphraseModal';
 import {
   BANK_PRESETS,
   autoMapping,
@@ -78,11 +79,7 @@ function formatMoney(n) {
   return '₹ ' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-// Cross-platform confirm — native Alert.alert doesn't do prompts on web.
 function confirm(title, message) {
-  if (Platform.OS === 'web') {
-    return Promise.resolve(window.confirm(`${title}\n\n${message}`));
-  }
   return new Promise((resolve) => {
     Alert.alert(title, message, [
       { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
@@ -91,7 +88,7 @@ function confirm(title, message) {
   });
 }
 
-const SUPPORTED_EXTS = ['csv', 'xlsx', 'xls', 'txt'];
+const SUPPORTED_EXTS = ['csv', 'xlsx', 'xls', 'pdf', 'txt'];
 
 function formatFileSize(bytes) {
   const n = Number(bytes);
@@ -113,11 +110,10 @@ export default function ImportBankStatementScreen({ navigation }) {
 
   // ---- File state ----
   const [fileName, setFileName] = useState(null);
-  const [format,   setFormat]   = useState(null); // 'csv' | 'xlsx'
+  const [format,   setFormat]   = useState(null); // 'csv' | 'xlsx' | 'pdf'
   const [fileSize, setFileSize] = useState(null);
-  const [dragging, setDragging] = useState(false);
-  const dropRef = useRef(null);
   const [loading,  setLoading]  = useState(false);
+  const [pdfAsk, setPdfAsk] = useState(null); // { picked, wrong } while a PDF password is needed
   const [importing, setImporting] = useState(false);
   // `sheets` is one entry for CSV, N entries for XLSX. Each sheet keeps
   // its ORIGINAL 2D array (`rawRows`) so we can re-run header-detection
@@ -231,13 +227,60 @@ export default function ImportBankStatementScreen({ navigation }) {
     setSheetIdx(0);
   }
 
+  // PDF statements: read the text, then rebuild the table from it. Tables in
+  // PDFs have no real columns, so the direction of each row comes from the
+  // running balance (see lib/pdfStatementRows).
+  async function loadPdf(picked, password) {
+    try {
+      setLoading(true);
+      const { extractPdfText } = require('../lib/pdfExtract');
+      const { text, error, message } = await extractPdfText(picked, { password });
+      if (error === 'encrypted') {
+        setPdfAsk({ picked, wrong: !!password });
+        return;
+      }
+      setPdfAsk(null);
+      if (error === 'empty') {
+        Alert.alert(
+          'No text in this PDF',
+          'It looks like a scanned image. Download the statement as CSV or Excel from your bank, or a PDF made by the bank (not a photo or scan).',
+        );
+        return;
+      }
+      if (error) {
+        Alert.alert('Could not read the PDF', message ?? 'Try a CSV or Excel statement instead.');
+        return;
+      }
+      const { rawRows, stats } = pdfTextToRawRows(text);
+      if (rawRows.length === 0) {
+        Alert.alert(
+          'No transactions found',
+          'This PDF does not look like a bank statement the app can read. Try the CSV or Excel download from your bank.',
+        );
+        return;
+      }
+      setFormat('pdf');
+      setFileName(picked.name);
+      setFileSize(picked.size ?? null);
+      setSheets([{ name: 'PDF', rawRows }]);
+      setSheetIdx(0);
+      if (stats.guessed > 0) {
+        Alert.alert(
+          'Check money in and out',
+          `${stats.guessed} of ${stats.rows} rows had no running balance to confirm whether money came in or went out. Look at the preview before importing.`,
+        );
+      }
+    } catch (e) {
+      Alert.alert('Could not read the PDF', e.message ?? 'Try a CSV or Excel statement instead.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function loadPickedFile(picked) {
     const ext = (picked.name ?? '').toLowerCase().split('.').pop();
     if (ext === 'pdf') {
-      Alert.alert(
-        'PDF not supported yet',
-        'Download the statement as CSV or Excel from your bank\'s netbanking (look for "Download / Export" on the account statement page).',
-      );
+      await loadPdf(picked);
       return;
     }
     if (!SUPPORTED_EXTS.includes(ext)) {
@@ -300,6 +343,7 @@ export default function ImportBankStatementScreen({ navigation }) {
           'text/plain',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'application/vnd.ms-excel',
+          'application/pdf',
           '*/*',
         ],
       });
@@ -309,30 +353,6 @@ export default function ImportBankStatementScreen({ navigation }) {
       Alert.alert('Import failed', e.message ?? 'Could not read the file.');
     }
   }
-
-  // Web only: drop a statement onto the picker card.
-  const loadPickedFileRef = useRef(loadPickedFile);
-  loadPickedFileRef.current = loadPickedFile;
-  useEffect(() => {
-    const node = dropRef.current;
-    if (!supportsFileDrop || !node?.addEventListener) return undefined;
-    const over = (e) => { e.preventDefault(); setDragging(true); };
-    const leave = () => setDragging(false);
-    const drop = (e) => {
-      e.preventDefault();
-      setDragging(false);
-      const picked = fileFromDrop(e);
-      if (picked) loadPickedFileRef.current(picked);
-    };
-    node.addEventListener('dragover', over);
-    node.addEventListener('dragleave', leave);
-    node.addEventListener('drop', drop);
-    return () => {
-      node.removeEventListener('dragover', over);
-      node.removeEventListener('dragleave', leave);
-      node.removeEventListener('drop', drop);
-    };
-  }, []);
 
   function handleSheetChange(idx) {
     setSheetIdx(idx);
@@ -383,14 +403,9 @@ export default function ImportBankStatementScreen({ navigation }) {
         (result.summary.dupSkipped > 0
           ? `\n(Skipped ${result.summary.dupSkipped} duplicate${result.summary.dupSkipped === 1 ? '' : 's'}.)`
           : '');
-      if (Platform.OS === 'web') {
-        window.alert(okMsg);
-        navigation.goBack();
-      } else {
-        Alert.alert('Imported', okMsg, [
-          { text: 'OK', onPress: () => navigation.goBack() },
-        ]);
-      }
+      Alert.alert('Imported', okMsg, [
+        { text: 'OK', onPress: () => navigation.goBack() },
+      ]);
     } catch (e) {
       Alert.alert('Import failed', e.message ?? 'Could not save transactions.');
     } finally {
@@ -415,8 +430,7 @@ export default function ImportBankStatementScreen({ navigation }) {
       {/* STEP 1 — file */}
       <StepHeader index={1} title="Pick your bank statement" done={derived.rows.length > 0} />
       <View
-        ref={dropRef}
-        style={[styles.pickerButton, dragging && styles.pickerButtonActive, fileName && styles.pickerButtonDone]}
+        style={[styles.pickerButton, fileName && styles.pickerButtonDone]}
       >
         {loading ? (
           <>
@@ -471,9 +485,7 @@ export default function ImportBankStatementScreen({ navigation }) {
               <AppIcon name="upload" size={32} color={themeColors.accent.primary} strokeWidth={1.7} />
             </View>
             <Text style={styles.pickerLabel}>
-              {dragging
-                ? 'Drop to upload'
-                : supportsFileDrop ? 'Drop your statement here or tap to browse' : 'Tap to choose your statement'}
+              Tap to choose your statement
             </Text>
             <View style={styles.formatRow}>
               {SUPPORTED_EXTS.filter((e) => e !== 'txt').map((e) => (
@@ -483,7 +495,7 @@ export default function ImportBankStatementScreen({ navigation }) {
               ))}
             </View>
             <Text style={styles.pickerSub}>
-              Download it from HDFC / ICICI / SBI netbanking. PDF isn't supported yet.
+              Download it from your bank's netbanking. PDF statements work too (not scanned photos).
             </Text>
           </TouchableOpacity>
         )}
@@ -538,8 +550,7 @@ export default function ImportBankStatementScreen({ navigation }) {
             })}
           </View>
           <Text style={styles.hint}>
-            Auto-detected from your file's column names. Pick "Custom" if
-            yours doesn't match any preset.
+            Detected from your columns. Choose “Custom” if none fits.
           </Text>
 
           {/* STEP 3 — destination account */}
@@ -549,7 +560,7 @@ export default function ImportBankStatementScreen({ navigation }) {
               <InfoCallout
                 tone="warning"
                 title="No accounts yet"
-                body="Add one below before importing — every transaction needs a destination account."
+                body="Add an account below first. Every transaction needs one."
               />
               <View style={[styles.chipRow, { marginTop: spacing.sm }]}>
                 <QuickAddPickerItem kind="account" onCreated={(item) => setAccountId(item.id)} />
@@ -581,8 +592,7 @@ export default function ImportBankStatementScreen({ navigation }) {
             </View>
           )}
           <Text style={styles.hint}>
-            Every imported transaction lands on this account. Also used to
-            de-duplicate against what's already in your data.
+            All imported rows go to this account. Duplicates are skipped against it.
           </Text>
 
           {/* STEP 4 — column mapping (collapsible, defaults open) */}
@@ -627,8 +637,7 @@ export default function ImportBankStatementScreen({ navigation }) {
                 />
               ))}
               <Text style={styles.hint}>
-                Tip: tap a field to choose its column, tap the same column
-                again to clear it. At least one of Debit or Credit must be mapped.
+                Tap a field to pick its column. Map at least Debit or Credit.
               </Text>
             </View>
           )}
@@ -678,8 +687,7 @@ export default function ImportBankStatementScreen({ navigation }) {
                 />
               )}
               <Text style={styles.hint}>
-                Bank statements don't carry a category, so everything lands in
-                these fallbacks. You can bulk re-categorise later.
+                Statements have no category, so rows use these. Re-categorise later.
               </Text>
             </View>
           )}
@@ -757,6 +765,16 @@ export default function ImportBankStatementScreen({ navigation }) {
           </TouchableOpacity>
         </>
       )}
+      <PassphraseModal
+        visible={!!pdfAsk}
+        mode="enter"
+        title="PDF password"
+        message="This statement is password protected. Banks often use your date of birth or part of your customer ID."
+        error={pdfAsk?.wrong ? 'That password did not open the PDF.' : null}
+        submitLabel="Open"
+        onSubmit={(password) => loadPdf(pdfAsk.picked, password)}
+        onCancel={() => setPdfAsk(null)}
+      />
     </ScrollView>
   );
 }
@@ -979,7 +997,6 @@ const makeStyles = (c) => ({
     borderRadius: radii.lg, paddingVertical: spacing['2xl'],
     alignItems: 'center', justifyContent: 'center',
   },
-  pickerButtonActive: { borderColor: c.accent.primary, backgroundColor: withAlpha(c.accent.primary, 0.08) },
   pickerButtonDone: { borderStyle: 'solid', borderWidth: 1, borderColor: c.border.subtle, paddingVertical: spacing.lg, paddingHorizontal: spacing.lg, alignItems: 'stretch' },
   dropInner: { alignItems: 'center', alignSelf: 'stretch' },
   formatRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },

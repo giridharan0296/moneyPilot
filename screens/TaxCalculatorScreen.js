@@ -188,8 +188,7 @@ export default function TaxCalculatorScreen() {
 
   // Payslip PDF → parsed fields flow. Steps:
   //   1. Open OS file picker (PDF-only)
-  //   2. Call platform-specific extractor (unpdf on web, native module
-  //      on iOS/Android)
+  //   2. Call the native PDF text extractor (iOS/Android)
   //   3. Feed extracted text into shared conservative parser
   //   4. Show review modal so the user can verify + apply
   //
@@ -530,16 +529,8 @@ export default function TaxCalculatorScreen() {
   );
 }
 
-// Cross-platform alert helper — react-native-web's Alert.alert callbacks
-// are unreliable for multi-button dialogs, but a plain 1-button info
-// alert works fine there.
 function alertUser(title, message) {
-  if (Platform.OS === 'web') {
-    // eslint-disable-next-line no-alert
-    window.alert(`${title}\n\n${message}`);
-  } else {
-    Alert.alert(title, message);
-  }
+  Alert.alert(title, message);
 }
 
 // ---------------------------------------------------------------------------
@@ -577,8 +568,8 @@ function PayslipInputs({ inputs, onChange, derivedGross, onUploadPdf, uploading 
         Enter values from ONE monthly payslip's Earnings side (not Deductions):
       </Text>
 
-      {/* Upload PDF shortcut — extracts values via unpdf (web) or
-          expo-pdf-text-extract (native), then shows a review modal. */}
+      {/* Upload PDF shortcut — extracts values via
+          expo-pdf-text-extract, then shows a review modal. */}
       <TouchableOpacity
         style={[styles.uploadPdfBtn, uploading && styles.uploadPdfBtnBusy]}
         onPress={onUploadPdf}

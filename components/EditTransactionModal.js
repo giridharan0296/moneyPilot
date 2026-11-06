@@ -31,7 +31,7 @@ export default function EditTransactionModal({
   categories,
   accounts,
   accountGroups = [],
-  accentColor = '#2563eb',
+  accentColor = themeColors.accent.primary,
   type = null,
   onSave,
   onDelete,
@@ -46,6 +46,7 @@ export default function EditTransactionModal({
     amount: String(item.amount),
     categoryId: item.categoryId,
     subCategoryId: item.subCategoryId ?? null,
+    nature: item.nature ?? null,
     accountId: item.accountId,
     date: new Date(item.createdAt),
     note: item.note,
@@ -87,6 +88,8 @@ export default function EditTransactionModal({
       amount: values.amount,
       categoryId: values.categoryId,
       subCategoryId: values.subCategoryId ?? null,
+      // Overwrites the old pick so choosing "Auto" again clears it.
+      ...(type === 'expense' ? { nature: values.nature ?? null } : {}),
       accountId: values.accountId,
       note: values.note,
       tags: values.tags ?? [],
@@ -237,5 +240,5 @@ const makeStyles = (c) => ({
   },
   // Delete is a destructive-action link — stays red across both themes.
   headerDeleteBtn: { minWidth: 76, alignItems: 'flex-end' },
-  headerDelete: { color: '#dc2626', fontWeight: '600', fontSize: 15 },
+  headerDelete: { color: c.accent.expense, fontWeight: '600', fontSize: 15 },
 });

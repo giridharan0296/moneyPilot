@@ -30,6 +30,7 @@ import CashFlowChart from '../components/CashFlowChart';
 import AppIcon from '../components/AppIcon';
 import HelpSheet from '../components/HelpSheet';
 import { useLoans } from '../contexts/LoansContext';
+import { usePlannedPayments } from '../contexts/PlannedPaymentsContext';
 import { useRecurring } from '../contexts/RecurringContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useTransactions } from '../contexts/TransactionsContext';
@@ -37,6 +38,8 @@ import { useTransfers } from '../contexts/TransfersContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { estimateTypicalLifestyle, projectCashFlow } from '../lib/cashFlow';
 import { computeAccountBalances } from '../lib/accountBalances';
+import { NATURES, natureMeta } from '../lib/nature';
+import { priceForProjection } from '../lib/plannedPayments';
 import { lookupRateOrOne } from '../lib/currency';
 import { radii, spacing } from '../lib/theme';
 import { formatMoney as formatMoneyCurrency } from '../lib/currency';
@@ -57,6 +60,7 @@ export default function CashFlowScreen({ navigation }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const { rules } = useRecurring();
+  const { items: plannedItems } = usePlannedPayments();
   const { loans } = useLoans();
   const { income, expenses, investments } = useTransactions();
   const { transfers } = useTransfers();
@@ -87,6 +91,10 @@ export default function CashFlowScreen({ navigation }) {
       : (Number(rule.amount) || 0) * lookupRateOrOne(fxRates, currency, baseCurrency);
     return { ...rule, amount };
   }), [rules, accounts, fxRates, baseCurrency]);
+  const plannedPriced = useMemo(
+    () => priceForProjection(plannedItems, { accounts, fxRates, baseCurrency }),
+    [plannedItems, accounts, fxRates, baseCurrency],
+  );
   const [startBalanceText, setStartBalanceText] = useState('');
   const [horizonDays, setHorizonDays] = useState(90);
   const [includeTypical, setIncludeTypical] = useState(true);
@@ -121,8 +129,9 @@ export default function CashFlowScreen({ navigation }) {
       horizonDays,
       fxRates,
       baseCurrency,
+      expenseCategories: categories.expense ?? [],
     }),
-    [expenses, investments, income, projectedRules, loans, horizonDays, fxRates, baseCurrency],
+    [expenses, investments, income, projectedRules, loans, horizonDays, fxRates, baseCurrency, categories],
   );
 
   const result = useMemo(
@@ -137,15 +146,18 @@ export default function CashFlowScreen({ navigation }) {
       typicalInvestmentDaily: typical.investmentDaily,
       typicalIncomeDaily: typical.incomeDaily,
       loans,
+      plannedPayments: plannedPriced,
+      expenseCategories: categories.expense ?? [],
+      typicalExpenseNatureShare: typical.expenseNatureShare,
     }),
-    [effectiveStart, projectedRules, horizonDays, categoriesById, includeTypical, typical, loans],
+    [effectiveStart, projectedRules, horizonDays, categoriesById, includeTypical, typical, loans, plannedPriced, categories],
   );
 
   const { events, series, summary } = result;
 
   const useAutoStart = () => setStartBalanceText('');
 
-  const hasRules = rules.some((r) => r.active !== false);
+  const hasRules = rules.some((r) => r.active !== false) || plannedPriced.length > 0;
   const hasIncomeRule = rules.some((r) => r.active !== false && r.type === 'income');
 
   return (
@@ -173,7 +185,7 @@ export default function CashFlowScreen({ navigation }) {
           {startBalanceText.trim() !== '' && (
             <TouchableOpacity onPress={useAutoStart} style={styles.autoBtn}>
               <View style={styles.autoBtnInner}>
-                <AppIcon name="zap" size={13} color="#2563eb" strokeWidth={2.2} filled />
+                <AppIcon name="zap" size={13} color={themeColors.accent.primary} strokeWidth={2.2} filled />
                 <Text style={styles.autoBtnText}>From my accounts</Text>
               </View>
             </TouchableOpacity>
@@ -196,6 +208,25 @@ export default function CashFlowScreen({ navigation }) {
             : `Overriding auto-fill of ${formatMoneyCurrency(autoStart, baseCurrency)}`}
         </Text>
       </View>
+
+      <TouchableOpacity
+        style={styles.plannedCta}
+        onPress={() => navigation.navigate('PlannedPayments')}
+        activeOpacity={0.7}
+        accessibilityRole="button"
+        accessibilityLabel="Open planned payments"
+      >
+        <AppIcon name="calendar" size={18} color={themeColors.accent.primary} strokeWidth={2.2} />
+        <View style={{ flex: 1 }}>
+          <Text style={styles.plannedCtaTitle}>Planned payments</Text>
+          <Text style={styles.plannedCtaSub}>
+            {plannedPriced.length > 0
+              ? `${plannedPriced.length} pending item${plannedPriced.length === 1 ? '' : 's'} in this forecast`
+              : 'Add one-off money you expect in or must pay out'}
+          </Text>
+        </View>
+        <AppIcon name="plus" size={18} color={themeColors.accent.primary} strokeWidth={2.4} />
+      </TouchableOpacity>
 
       <Text style={styles.sectionLabel}>Forecast includes</Text>
       <View style={styles.chipRow}>
@@ -312,13 +343,22 @@ export default function CashFlowScreen({ navigation }) {
         />
       </View>
 
+      <NatureBreakdown
+        nature={summary.nature}
+        startBalance={effectiveStart}
+        horizonDays={horizonDays}
+        baseCurrency={baseCurrency}
+        includesEstimate={summary.includeTypicalSpend}
+      />
+
       {/* -- Empty state or event list -------------------------------------- */}
       {!hasRules && events.length === 0 && !(includeTypical && typical.hasSignal) ? (
         <View style={styles.emptyCard}>
-          <Text style={styles.emptyTitle}>No forecast spine yet</Text>
+          <Text style={styles.emptyTitle}>Nothing to forecast yet</Text>
           <Text style={styles.emptyBody}>
-            Add a rule for salary, rent, SIPs, or log a loan with an EMI —
-            the forecast will then project your cash for the next few months.
+            Add a recurring rule for salary, rent or SIPs, log a loan with an EMI,
+            or plan a one-off payment above. The forecast then projects your cash
+            for the next few months.
           </Text>
           <TouchableOpacity
             style={styles.emptyCta}
@@ -390,7 +430,7 @@ export default function CashFlowScreen({ navigation }) {
 
       <Text style={styles.footer}>
         {includeTypical && typical.hasSignal
-          ? 'Dated list is recurring rules and loan EMIs. Typical income and spend are leftover last-6-month cash after those rules. Large one-offs are ignored.'
+          ? 'Dated list is recurring rules, loan EMIs and planned payments. Typical income and spend are leftover last-6-month cash after those rules. Large one-offs are ignored.'
           : 'Projection uses recurring rules and formal loan EMIs. Turn on typical to add leftover income, expenses, and investments from the last 6 months.'}
       </Text>
     </ScrollView>
@@ -410,6 +450,49 @@ function SummaryTile({ label, value, tint, baseCurrency, signed = false }) {
     <View style={[styles.tile, { borderLeftColor: tint }]}>
       <Text style={styles.tileLabel}>{label}</Text>
       <Text style={[styles.tileValue, { color: tint }]}>{display}</Text>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// NatureBreakdown — how much of the coming spend is must-pay, need or want.
+// ---------------------------------------------------------------------------
+function NatureBreakdown({ nature, startBalance, horizonDays, baseCurrency, includesEstimate }) {
+  const styles = useThemedStyles(makeStyles);
+  const total = nature.must + nature.need + nature.want;
+  if (total <= 0) return null;
+  const covered = nature.mustFixed > 0 ? Math.min(100, Math.round((Math.max(0, startBalance) / nature.mustFixed) * 100)) : null;
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>Where the spending goes</Text>
+      <Text style={styles.chartCaption}>
+        {includesEstimate ? 'Dated items plus typical spending' : 'Dated items only'}, next {horizonDays} days.
+      </Text>
+      <View style={styles.natureBar}>
+        {NATURES.map((n) => (
+          nature[n.id] > 0 ? <View key={n.id} style={{ flex: nature[n.id], backgroundColor: n.color }} /> : null
+        ))}
+      </View>
+      {NATURES.map((n) => (
+        <View key={n.id} style={styles.natureRow}>
+          <View style={[styles.natureDot, { backgroundColor: n.color }]} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.natureLabel}>{n.label}</Text>
+            <Text style={styles.natureHint}>{n.hint}</Text>
+          </View>
+          <View style={{ alignItems: 'flex-end' }}>
+            <Text style={[styles.natureAmount, { color: n.color }]}>{formatMoneyCurrency(nature[n.id], baseCurrency)}</Text>
+            <Text style={styles.natureHint}>{Math.round((nature[n.id] / total) * 100)}%</Text>
+          </View>
+        </View>
+      ))}
+      {nature.mustFixed > 0 && (
+        <Text style={styles.natureNote}>
+          Must-pay items already dated in this period total {formatMoneyCurrency(nature.mustFixed, baseCurrency)}.
+          Cash on hand today covers {covered}% of that, before any income arrives.
+        </Text>
+      )}
     </View>
   );
 }
@@ -439,7 +522,11 @@ function EventRow({ event, prevBalance, baseCurrency }) {
   const noteExtra = event.note && event.categoryLabel && event.note !== event.categoryLabel
     ? event.note
     : '';
-  const meta = [dateLabel, noteExtra].filter(Boolean).join(' · ');
+  const plannedTag = event.source === 'planned'
+    ? (event.overdue ? 'Planned · overdue, counted today' : 'Planned')
+    : '';
+  const natureTag = event.nature ? natureMeta(event.nature).label : '';
+  const meta = [dateLabel, natureTag, plannedTag, noteExtra].filter(Boolean).join(' · ');
 
   return (
     <View style={styles.eventRow}>
@@ -502,6 +589,25 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.surface,
     alignItems: 'center',
   },
+  natureBar: { flexDirection: 'row', height: 10, borderRadius: 5, overflow: 'hidden', marginTop: spacing.sm, marginBottom: spacing.sm, backgroundColor: c.bg.surfaceAlt },
+  natureRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 6 },
+  natureDot: { width: 10, height: 10, borderRadius: 5 },
+  natureLabel: { fontSize: 14, fontWeight: '700', color: c.text.primary },
+  natureHint: { fontSize: 11, color: c.text.secondary, marginTop: 1 },
+  natureAmount: { fontSize: 14, fontWeight: '800' },
+  natureNote: { fontSize: 12, color: c.text.secondary, lineHeight: 17, marginTop: spacing.sm },
+  plannedCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.md,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
+  },
+  plannedCtaTitle: { fontSize: 14, fontWeight: '700', color: c.text.primary },
+  plannedCtaSub: { fontSize: 12, color: c.text.secondary, marginTop: 2 },
   typicalHint: {
     fontSize: 12,
     color: c.text.secondary,
@@ -696,7 +802,7 @@ const makeStyles = (c) => ({
     borderRadius: radii.md,
   },
   emptyCtaText: {
-    color: '#fff',
+    color: c.text.onHero,
     fontWeight: '800',
     fontSize: 13,
   },

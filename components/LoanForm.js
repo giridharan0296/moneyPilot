@@ -644,7 +644,7 @@ export default function LoanForm({
       {usesSbiInterest && method !== 'flat' && (
         <Text style={styles.hint}>
           {interestProfileDescription({ lenderName, interestProfile: 'sbi' })}
-          {' '}Use the date SBI credited prepayments (especially if paid on a weekend/holiday). For penny-perfect EMI interest, enter the interest amount from your YONO/statement when logging the EMI.
+          {' '}Use the date SBI credited prepayments. For exact EMI interest, enter the amount from your statement when logging the EMI.
         </Text>
       )}
 
@@ -688,7 +688,7 @@ export default function LoanForm({
           />
           {isEdit && (
             <Text style={styles.hint}>
-              Rate is ledger-managed. Use "Update rate" on the loan detail to record a change.
+              To change the rate, use “Update rate” on the loan.
             </Text>
           )}
         </View>
@@ -764,7 +764,7 @@ export default function LoanForm({
         </View>
       </View>
       <Text style={styles.hint}>
-        Day of every month your EMI is due (1–28 recommended). Example: 5 = 5th of each month.
+        Day of the month your EMI is due (1–28).
       </Text>
 
       <Text style={styles.label}>Actual first EMI amount (optional)</Text>
@@ -779,7 +779,7 @@ export default function LoanForm({
         />
       </AmountCalculatorButton>
       <Text style={styles.hint}>
-        Use this when the first debit differs due to a short or broken period. Later EMIs use the regular amount above.
+        Use if the first debit differs. Later EMIs use the amount above.
       </Text>
 
       {method !== 'flat' && (
@@ -877,7 +877,7 @@ export default function LoanForm({
       </TouchableOpacity>
       {!isEdit && (
         <Text style={styles.hint}>
-          Past start date + EMI amount → after save you can record EMIs already paid.
+          A past start date and an EMI amount let you record EMIs already paid.
         </Text>
       )}
       {showDatePicker && (
@@ -996,7 +996,7 @@ export default function LoanForm({
             </TouchableOpacity>
           </View>
           <Text style={styles.hint}>
-            Turn this on only if the loan amount actually landed in this account. Leave it off for loans that were already spent, like some older gold loans.
+            On only if the loan amount landed in this account.
           </Text>
           {principalCreditBlocked ? (
             <Text style={styles.creditWarning}>
@@ -1171,18 +1171,18 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.surfaceAlt, borderWidth: 1, borderColor: c.border.subtle,
   },
   chipDashed: {
-    borderStyle: Platform.OS === 'web' ? 'dashed' : 'solid',
+    borderStyle: 'solid',
   },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
   chipInnerRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  chipTextSelected: { color: '#fff' },
+  chipTextSelected: { color: c.text.onHero },
   chipEmpty: { fontSize: 12, color: c.text.muted, fontStyle: 'italic', paddingVertical: 8 },
   customKindRow: { flexDirection: 'row', gap: 8, marginTop: 8, alignItems: 'center' },
   customKindInput: { flex: 1, marginTop: 0 },
   customKindAddBtn: {
     paddingHorizontal: 16, paddingVertical: 12, borderRadius: 10, alignItems: 'center',
   },
-  customKindAddText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  customKindAddText: { color: c.text.onHero, fontWeight: '700', fontSize: 14 },
 
   groupHeader: {
     fontSize: 10, color: c.text.secondary, fontWeight: '700',
@@ -1225,7 +1225,7 @@ const makeStyles = (c) => ({
   submitBtn: {
     flex: 1, paddingVertical: 14, borderRadius: 12, alignItems: 'center',
   },
-  submitBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+  submitBtnText: { color: c.text.onHero, fontWeight: '700', fontSize: 15 },
   cancelBtn: { backgroundColor: c.bg.surfaceAlt },
   cancelBtnText: { color: c.text.secondary, fontWeight: '700', fontSize: 15 },
 });

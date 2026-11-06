@@ -383,6 +383,6 @@ const makeStyles = (c) => ({
   confirmBtnText: {
     fontSize: 14,
     fontWeight: '800',
-    color: '#fff',
+    color: c.text.onHero,
   },
 });

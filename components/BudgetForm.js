@@ -46,7 +46,7 @@ export default function BudgetForm({
   categories,
   initialValues,
   submitLabel = 'Save',
-  accentColor = '#2563eb',
+  accentColor = themeColors.accent.primary,
   onSubmit,
   onCancel,
 }) {

@@ -22,6 +22,7 @@
 //                but aren't counted in the summary hero)
 // ----------------------------------------------------------------------------
 
+import { usePeriodPrefs } from '../lib/periodPrefs';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { useRoute } from '@react-navigation/native';
 import {
@@ -40,6 +41,7 @@ import { HELP_BUDGETS } from '../lib/helpContent';
 import { useBudgets } from '../contexts/BudgetContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
 import { useToast } from '../contexts/ToastContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import {
@@ -63,7 +65,10 @@ export function BudgetPane({
   onCreateSignalHandled,
   onEditingChange,
 }) {
-  const route = routeProp ?? useRoute();
+  // Hooks must run unconditionally: always read the navigator route, then
+  // prefer the one the caller passed.
+  const navRoute = useRoute();
+  const route = routeProp ?? navRoute;
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const {
@@ -141,6 +146,9 @@ export function BudgetPane({
   // expense's `amount` to its base-currency snapshot before feeding it
   // into computeProgress. That keeps budget math correct even when the
   // user has a mix of USD / INR / etc. transactions.
+  // Budget periods follow the user's week / month start; subscribing redraws them.
+  const periodPrefs = usePeriodPrefs();
+
   const expensesInBase = useMemo(
     () => expenses.map((e) => ({
       ...e,
@@ -156,7 +164,7 @@ export function BudgetPane({
       out[b.id] = computeProgress(b, expensesInBase, now);
     }
     return out;
-  }, [budgets, expensesInBase]);
+  }, [budgets, expensesInBase, periodPrefs]);
 
   const suggestedBudgets = useMemo(() => {
     const now = Date.now();
@@ -473,20 +481,14 @@ function SummaryPill({ color, count, label }) {
 }
 
 function EmptyState() {
-  const styles = useThemedStyles(makeStyles);
-  const themeColors = useThemeColors();
   return (
-    <View style={styles.empty}>
-      <View style={styles.emptyIconWrap}>
-        <AppIcon name="jar" size={44} color={themeColors.text.muted} strokeWidth={1.7} />
-      </View>
-      <Text style={styles.emptyTitle}>Start with one budget</Text>
-      <Text style={styles.emptyBody}>
-        Pick a category you overspend on (or set an Overall cap) and give it a
-        monthly limit. You'll see a live progress bar as expenses come in.
-        Tap + in the header to create one.
-      </Text>
-    </View>
+    <VisualEmptyState
+      hero
+      icon="jar"
+      title="No budgets yet"
+      body="Set a monthly limit for a category, or an overall cap. A progress bar fills as you spend."
+      hint="Start with (+) to create your first budget."
+    />
   );
 }
 

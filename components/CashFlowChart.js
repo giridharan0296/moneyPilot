@@ -15,6 +15,7 @@
 //     without needing a legend below.
 // ----------------------------------------------------------------------------
 
+import { MASKED_AMOUNT, areAmountsHidden } from '../lib/privacyState';
 import { Text, View } from 'react-native';
 import Svg, { Line, Path, Polyline, Circle, Text as SvgText } from 'react-native-svg';
 
@@ -28,12 +29,13 @@ export default function CashFlowChart({
   series,
   width = 320,
   height = HEIGHT,
-  // Literal accent hues so prop defaults don't depend on runtime theme.
-  positiveColor = '#059669',
-  negativeColor = '#dc2626',
+  positiveColor: positiveOverride,
+  negativeColor: negativeOverride,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
+  const positiveColor = positiveOverride ?? themeColors.accent.income;
+  const negativeColor = negativeOverride ?? themeColors.accent.expense;
   if (!series || series.length < 2) {
     return (
       <View style={[styles.empty, { width, height }]}>
@@ -246,6 +248,7 @@ function uniqueSorted(arr) {
 }
 
 function compactMoney(n) {
+  if (areAmountsHidden()) return '••';
   const sign = n < 0 ? '-' : '';
   const v = Math.abs(n);
   if (v >= 10000000) return `${sign}${(v / 10000000).toFixed(1).replace(/\.0$/, '')}Cr`;

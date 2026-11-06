@@ -12,7 +12,6 @@
 import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
   ScrollView,
   Text,
   TextInput,
@@ -50,8 +49,7 @@ import { radii, spacing } from '../lib/theme';
 const TITLE_ALERT = 'Couldn\'t continue';
 
 function notify(title, message) {
-  if (Platform.OS === 'web') window.alert(`${title}\n\n${message}`);
-  else Alert.alert(title, message);
+  Alert.alert(title, message);
 }
 
 // Stamp for a receipt expense. With a printed time, use it. Without one, use
@@ -83,7 +81,7 @@ export default function ReceiptImportScreen({ navigation }) {
   const [accountId, setAccountId] = useState(accounts?.[0]?.id ?? null);
   const [categoryId, setCategoryId] = useState(expenseCategories[0]?.id ?? null);
   // Quick read is on-device and free. Accurate read sends the photo to the AI
-  // provider. Web and desktop have no on-device reader, so they use AI only.
+  // provider. Where there is no on-device reader, AI is used.
   const [engine, setEngine] = useState(() => (isQuickReadSupported() ? 'quick' : 'ai'));
   const [phase, setPhase] = useState('idle'); // idle | reading | review
   const [progress, setProgress] = useState({ done: 0, total: 0 });
@@ -282,7 +280,7 @@ export default function ReceiptImportScreen({ navigation }) {
         <InfoCallout
           icon="info"
           title="Accurate read"
-          body="On web and desktop, receipts are read by your AI provider."
+          body="Receipts are read by your AI provider."
           compact
         />
       )}
@@ -462,7 +460,7 @@ function makeStyles(c) {
     includeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
     includeText: { fontSize: 13, fontWeight: '700', color: c.text.primary },
     warnText: { fontSize: 12, color: '#b45309' },
-    errorText: { fontSize: 12, color: '#b91c1c' },
+    errorText: { fontSize: 12, color: c.state.errorText },
     rawToggle: { fontSize: 12, fontWeight: '700', color: c.text.secondary, marginTop: 4 },
     rawText: { fontSize: 11, lineHeight: 15, color: c.text.primary, fontFamily: 'monospace' },
   };

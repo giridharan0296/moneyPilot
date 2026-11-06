@@ -16,6 +16,7 @@ import { useNetWorth } from '../contexts/NetWorthContext';
 import { usePortfolio } from '../contexts/PortfolioContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
 import { useToast } from '../contexts/ToastContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { formatMoney as formatMoneyCurrency } from '../lib/currency';
@@ -423,13 +424,13 @@ export default function MarketAllocationScreen() {
       </View>
 
       {totalValue <= 0 ? (
-        <View style={styles.emptyCard}>
-          <AppIcon name="pie-chart" size={36} color={themeColors.text.muted} strokeWidth={1.6} />
-          <Text style={styles.emptyTitle}>No market holdings yet</Text>
-          <Text style={styles.emptySub}>
-            Import holdings or log stock / MF / ETF purchases to see allocation here.
-          </Text>
-        </View>
+        <VisualEmptyState
+          hero
+          icon="trending-up"
+          title="No market holdings yet"
+          body="Import holdings or log purchases to see your mix."
+          hint="Import from your broker or add an investment to begin."
+        />
       ) : null}
     </ScrollView>
   );
@@ -598,11 +599,11 @@ const makeStyles = (c) => ({
 
   warnBanner: {
     fontSize: 12,
-    color: '#b45309',
+    color: c.accent.warningText,
     fontWeight: '600',
     padding: spacing.sm,
     borderRadius: radii.md,
-    backgroundColor: '#fffbeb',
+    backgroundColor: c.state.warningSurface,
   },
   emptyHint: { fontSize: 13, color: c.text.secondary, lineHeight: 18, paddingVertical: spacing.sm },
   emptyCard: {

@@ -48,9 +48,10 @@ export default function DataHealthScreen({ navigation }) {
       <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
         <IntroCard styles={styles} />
         <EmptyState
+          hero
           icon="sparkles"
           title="Nothing to review yet"
-          body="Add an account, log a few transactions, or import a statement. This screen will flag broken links, duplicates, and portfolio gaps."
+          body="Add accounts and transactions, or import a statement. This screen then flags problems."
           tint={colors.accent.primary}
         />
       </ScrollView>
@@ -58,7 +59,7 @@ export default function DataHealthScreen({ navigation }) {
   }
 
   const allClear = report.open.length === 0;
-  const statusTint = allClear ? colors.accent.income : report.errorCount > 0 ? '#dc2626' : '#f59e0b';
+  const statusTint = allClear ? colors.accent.income : report.errorCount > 0 ? colors.accent.expense : colors.accent.warning;
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
@@ -93,7 +94,7 @@ export default function DataHealthScreen({ navigation }) {
         <EmptyState
           icon="check"
           title="All clear"
-          body="Accounts, categories, amounts, loans, and portfolio values look internally consistent."
+          body="Everything looks consistent."
           tint={colors.accent.income}
         />
       ) : (
@@ -264,7 +265,7 @@ const makeStyles = (c) => ({
     borderWidth: 1,
     borderColor: c.border.subtle,
   },
-  cardIssue: { borderColor: '#f59e0b35' },
+  cardIssue: { borderColor: c.accent.warning + '35' },
   cardCompact: {
     paddingVertical: spacing.sm,
     marginTop: spacing.xs,

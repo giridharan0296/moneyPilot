@@ -189,5 +189,5 @@ const makeStyles = (c) => ({
   endRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   endLabel: { fontSize: 14, fontWeight: '600', color: c.text.secondary },
   doneBtn: { marginTop: 16, minHeight: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  doneText: { color: '#fff', fontSize: 15, fontWeight: '800' },
+  doneText: { color: c.text.onHero, fontSize: 15, fontWeight: '800' },
 });

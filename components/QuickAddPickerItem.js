@@ -105,7 +105,7 @@ export default function QuickAddPickerItem({
 
       <Modal visible={visible} transparent animationType="fade" statusBarTranslucent onRequestClose={close}>
         <View style={styles.modalRoot}>
-          <Pressable style={styles.backdrop} onPress={close} />
+          <Pressable style={styles.backdrop} onPress={close} accessibilityRole="button" accessibilityLabel="Close" />
           <View style={[styles.sheet, { paddingBottom: Math.max(18, insets.bottom + 10) }]}>
             <View style={styles.header}>
               <View style={[styles.headerIcon, { backgroundColor: tint + '18' }]}>

@@ -33,7 +33,7 @@ describe('normalizePolicy', () => {
     assert.deepEqual(p.tags, []);
     assert.deepEqual(
       [p.expenseCategoryId, p.expenseSubCategoryId],
-      ['bills', 'bills_insurance'],
+      ['insurance', 'insurance_other'],
     );
   });
 
@@ -60,7 +60,7 @@ describe('normalizePolicy', () => {
   });
 
   it('keeps an explicit category choice but defaults from the type otherwise', () => {
-    assert.equal(normalizePolicy({ type: 'motor' }).expenseCategoryId, 'transport');
+    assert.equal(normalizePolicy({ type: 'motor' }).expenseCategoryId, 'insurance');
     assert.equal(normalizePolicy({ type: 'motor', expenseCategoryId: 'fun' }).expenseCategoryId, 'fun');
   });
 
@@ -102,7 +102,7 @@ describe('ULIP premiums are investments with investment categories', () => {
   });
 
   it('other types stay expenses', () => {
-    for (const t of ['health', 'term', 'motor', 'home', 'travel', 'other']) {
+    for (const t of ['health', 'term', 'motor', 'home', 'travel', 'accident', 'other']) {
       assert.equal(premiumTransactionType(t), 'expense', t);
     }
     assert.equal(policyTypeMeta('nonsense').id, 'other');
@@ -115,7 +115,7 @@ describe('ULIP premiums are investments with investment categories', () => {
     assert.ok(investment && expense, 'category seed exports changed — update this test');
     const ulip = investment.find((c) => c.id === 'insurance_investments');
     assert.ok(ulip?.subCategories.some((s) => s.id === 'insurance_ulip'));
-    for (const t of ['health', 'term', 'motor', 'home', 'travel', 'other']) {
+    for (const t of ['health', 'term', 'motor', 'home', 'travel', 'accident', 'other']) {
       const { expenseCategoryId, expenseSubCategoryId } = defaultExpenseCategoriesForType(t);
       const cat = expense.find((c) => c.id === expenseCategoryId);
       assert.ok(cat, `${t}: ${expenseCategoryId}`);
@@ -123,6 +123,23 @@ describe('ULIP premiums are investments with investment categories', () => {
         assert.ok(cat.subCategories.some((s) => s.id === expenseSubCategoryId), `${t}: ${expenseSubCategoryId}`);
       }
     }
+  });
+});
+
+describe('every policy type has its own Insurance sub-category', () => {
+  it('maps each type to a distinct sub-category (ULIP is an investment)', async () => {
+    const constants = await import('../constants.js');
+    const insurance = constants.DEFAULT_EXPENSE_CATEGORIES.find((c) => c.id === 'insurance');
+    assert.ok(insurance, 'Insurance expense category is missing');
+    const subs = [];
+    for (const t of ['health', 'term', 'motor', 'home', 'travel', 'accident']) {
+      const d = defaultExpenseCategoriesForType(t);
+      assert.equal(d.expenseCategoryId, 'insurance', t);
+      assert.ok(insurance.subCategories.some((s) => s.id === d.expenseSubCategoryId), t);
+      subs.push(d.expenseSubCategoryId);
+    }
+    assert.equal(new Set(subs).size, subs.length);
+    assert.equal(defaultExpenseCategoriesForType('ulip').expenseCategoryId, 'insurance_investments');
   });
 });
 
@@ -153,8 +170,8 @@ describe('recurring template', () => {
 
   it('carries type, categories, note and start date; ULIP recurs as an investment', () => {
     const t = recurringTemplateFromPolicy(policy());
-    assert.equal(t.categoryId, 'health');
-    assert.equal(t.subCategoryId, 'health_insurance');
+    assert.equal(t.categoryId, 'insurance');
+    assert.equal(t.subCategoryId, 'ins_health');
     assert.equal(t.note, 'Star Health (Star)');
     assert.equal(t.startDate, day(40).toISOString());
     assert.equal(t.active, true);

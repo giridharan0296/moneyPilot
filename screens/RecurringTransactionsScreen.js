@@ -240,9 +240,11 @@ export default function RecurringTransactionsScreen({ navigation }) {
 
       {rules.length === 0 && !creating && (
         <EmptyState
+          hero
           icon="repeat"
           title="No recurring rules yet"
-          body="Set up rules for things that repeat — salary, rent, Netflix, SIPs, gym membership. They'll get added automatically each period."
+          body="Rules for things that repeat, like salary, rent and SIPs. Added automatically."
+          hint="Start with (+) to create your first rule."
           actionLabel="Add recurring rule"
           onAction={() => {
             setEditingId(null);
@@ -356,7 +358,7 @@ function RuleRow({
         <View style={styles.rowMetaRow}>
           <Text style={styles.rowMeta}>{formatFrequency(rule)}</Text>
           <Text style={styles.rowMetaDot}>·</Text>
-          <Text style={[styles.rowMeta, !rule.active && { color: '#9ca3af' }]}>
+          <Text style={[styles.rowMeta, !rule.active && { color: themeColors.text.muted }]}>
             {rule.active
               ? upcoming
                 ? `Next: ${upcomingLabel}`
@@ -382,7 +384,7 @@ function RuleRow({
           accessibilityRole="button"
           accessibilityLabel="Delete rule"
         >
-          <AppIcon name="x" size={12} color="#b91c1c" strokeWidth={2.4} />
+          <AppIcon name="x" size={12} color={themeColors.state.errorText} strokeWidth={2.4} />
         </TouchableOpacity>
       </View>
     </TouchableOpacity>
@@ -458,10 +460,10 @@ const makeStyles = (c) => ({
   },
   deleteBtn: {
     width: 26, height: 26, borderRadius: 13,
-    backgroundColor: '#fee2e2',
+    backgroundColor: c.state.errorSurface,
     alignItems: 'center', justifyContent: 'center',
   },
-  deleteBtnText: { color: '#b91c1c', fontSize: 12, fontWeight: '800' },
+  deleteBtnText: { color: c.state.errorText, fontSize: 12, fontWeight: '800' },
 
   // ---- Add-new / edit card ----
   card: {

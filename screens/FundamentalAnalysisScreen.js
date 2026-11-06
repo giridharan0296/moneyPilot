@@ -34,6 +34,7 @@ import { useNetWorth } from '../contexts/NetWorthContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { computePortfolioSummary } from '../lib/portfolioHoldings';
+import { friendlyMarketError, isNetworkError } from '../lib/marketError';
 import {
   fetchFundamentals,
   fetchPriceHistory,
@@ -558,7 +559,7 @@ export default function FundamentalAnalysisScreen({ route }) {
     } catch (e) {
       if (id !== reqId.current) return;
       setData(null);
-      setError(e?.message || 'Lookup failed. Check the symbol and try again.');
+      setError(isNetworkError(e) ? friendlyMarketError(e) : (e?.message || 'Lookup failed. Check the symbol and try again.'));
     } finally {
       if (id === reqId.current) setLoading(false);
     }
@@ -673,6 +674,8 @@ export default function FundamentalAnalysisScreen({ route }) {
             />
             {query ? (
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Clear search"
                 onPress={() => {
                   setQuery('');
                   setData(null);
@@ -738,14 +741,14 @@ export default function FundamentalAnalysisScreen({ route }) {
 
         {error ? (
           <View style={styles.errorCard}>
-            <AppIcon name="alert-triangle" size={18} color="#b45309" strokeWidth={2} />
+            <AppIcon name="alert-triangle" size={18} color={colors.accent.warningText} strokeWidth={2} />
             <Text style={styles.errorText}>{error}</Text>
           </View>
         ) : null}
 
         {loading && !data ? (
           <View style={styles.loadingBox}>
-            <ActivityIndicator size="large" color="#7c3aed" />
+            <ActivityIndicator size="large" color={colors.accent.violet} />
             <Text style={styles.loadingText}>Fetching fundamentals…</Text>
           </View>
         ) : null}
@@ -768,7 +771,7 @@ export default function FundamentalAnalysisScreen({ route }) {
                   <Text
                     style={[
                       styles.heroChange,
-                      { color: changePositive ? '#059669' : '#dc2626' },
+                      { color: changePositive ? colors.accent.income : colors.accent.expense },
                     ]}
                   >
                     {changePositive ? '▲' : '▼'}{' '}
@@ -964,7 +967,7 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.surface,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: c.border?.subtle || c.border || '#e5e7eb',
+    borderColor: c.border?.subtle || c.border || c.border.subtle,
     paddingHorizontal: 12,
     paddingVertical: Platform.OS === 'ios' ? 12 : 4,
   },
@@ -985,7 +988,7 @@ const makeStyles = (c) => ({
     justifyContent: 'center',
   },
   goBtnDisabled: { opacity: 0.7 },
-  goBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  goBtnText: { color: c.text.onHero, fontWeight: '700', fontSize: 14 },
 
   suggestCard: {
     marginTop: 8,
@@ -1025,7 +1028,7 @@ const makeStyles = (c) => ({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderWidth: 1,
-    borderColor: c.border?.subtle || '#e5e7eb',
+    borderColor: c.border?.subtle || c.border.subtle,
   },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.primary },
 
@@ -1034,13 +1037,13 @@ const makeStyles = (c) => ({
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 10,
-    backgroundColor: '#fffbeb',
+    backgroundColor: c.state.warningSurface,
     borderRadius: 12,
     padding: 14,
     borderWidth: 1,
     borderColor: '#fde68a',
   },
-  errorText: { flex: 1, fontSize: 13, color: '#92400e', lineHeight: 18 },
+  errorText: { flex: 1, fontSize: 13, color: c.state.warningSurfaceText, lineHeight: 18 },
 
   loadingBox: { alignItems: 'center', paddingVertical: 48, gap: 12 },
   loadingText: { fontSize: 14, color: c.text.secondary },
@@ -1060,7 +1063,7 @@ const makeStyles = (c) => ({
   heroName: {
     fontSize: 20,
     fontWeight: '700',
-    color: '#fff',
+    color: c.text.onHero,
     marginTop: 4,
   },
   heroMeta: { fontSize: 12, color: '#a5b4fc', marginTop: 4 },
@@ -1070,7 +1073,7 @@ const makeStyles = (c) => ({
     gap: 10,
     marginTop: 14,
   },
-  heroPrice: { fontSize: 28, fontWeight: '800', color: '#fff' },
+  heroPrice: { fontSize: 28, fontWeight: '800', color: c.text.onHero },
   heroChange: { fontSize: 14, fontWeight: '700' },
   heroCap: { fontSize: 12, color: '#c7d2fe', marginTop: 8 },
 
@@ -1148,7 +1151,7 @@ const makeStyles = (c) => ({
     paddingVertical: 5,
   },
   investBadgeText: {
-    color: '#fff',
+    color: c.text.onHero,
     fontWeight: '800',
     fontSize: 13,
     letterSpacing: 0.3,
@@ -1173,7 +1176,7 @@ const makeStyles = (c) => ({
   rangeTrack: {
     height: 8,
     borderRadius: 4,
-    backgroundColor: c.bg.canvas || '#e5e7eb',
+    backgroundColor: c.bg.canvas || c.border.subtle,
     overflow: 'visible',
     position: 'relative',
   },
@@ -1191,7 +1194,7 @@ const makeStyles = (c) => ({
     borderRadius: 7,
     backgroundColor: '#7c3aed',
     borderWidth: 2,
-    borderColor: '#fff',
+    borderColor: c.text.onHero,
   },
   rangeHint: {
     marginTop: 8,
@@ -1261,7 +1264,7 @@ const makeStyles = (c) => ({
     paddingHorizontal: 14,
   },
   logInvestBtnText: {
-    color: '#fff',
+    color: c.text.onHero,
     fontSize: 14,
     fontWeight: '700',
   },
@@ -1307,7 +1310,7 @@ const makeStyles = (c) => ({
   vsChipLabel: { fontSize: 10, fontWeight: '700', color: c.text.muted },
   vsChipVal: { fontSize: 14, fontWeight: '800', marginTop: 2 },
   peerTable: { marginTop: 14 },
-  peerTableHead: { borderBottomWidth: 1, borderBottomColor: c.border?.subtle || '#e5e7eb' },
+  peerTableHead: { borderBottomWidth: 1, borderBottomColor: c.border?.subtle || c.border.subtle },
   peerTableRow: {
     flexDirection: 'row',
     alignItems: 'center',

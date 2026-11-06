@@ -72,6 +72,13 @@ export default function InsurancePolicyForm({
   );
   const subCategories = selectedCategory?.subCategories ?? [];
 
+  // Where premiums are logged, shown for information only: the policy type
+  // decides it.
+  const subLabel = subCategories.find((sub) => sub.id === expenseSubCategoryId)?.label;
+  const categoryLine = selectedCategory
+    ? `${selectedCategory.emoji ? `${selectedCategory.emoji} ` : ''}${selectedCategory.label}${subLabel ? ` › ${subLabel}` : ''}`
+    : 'the matching category';
+
   const changeType = (nextType) => {
     setType(nextType);
     const defaults = defaultExpenseCategoriesForType(nextType);
@@ -142,15 +149,9 @@ export default function InsurancePolicyForm({
         })}
       </View>
 
-      {typeMeta.premiumAsInvestment ? (
-        <Text style={styles.hint}>
-          ULIP premiums are usually logged as investments. Policy value can sit in Net Worth separately.
-        </Text>
-      ) : (
-        <Text style={styles.hint}>
-          Premiums log as {txType === 'investment' ? 'investments' : 'expenses'} under the category below.
-        </Text>
-      )}
+      <Text style={styles.hint}>
+        Premiums are logged as {txType === 'investment' ? 'investments' : 'expenses'} under {categoryLine}.
+      </Text>
 
       <Text style={styles.label}>Insurer (optional)</Text>
       <TextInput
@@ -242,54 +243,6 @@ export default function InsurancePolicyForm({
         placeholderTextColor={themeColors.text.muted}
       />
 
-      <Text style={styles.label}>Log premium under</Text>
-      <View style={styles.chipRow}>
-        {pickerCategories.map((cat) => {
-          const selected = expenseCategoryId === cat.id;
-          return (
-            <TouchableOpacity
-              key={cat.id}
-              onPress={() => {
-                setExpenseCategoryId(cat.id);
-                setExpenseSubCategoryId(null);
-              }}
-              activeOpacity={0.7}
-              style={[styles.chip, selected && styles.chipSelected]}
-              accessibilityRole="button"
-              accessibilityState={{ selected }}
-              accessibilityLabel={cat.label}
-            >
-              <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                {cat.emoji ? `${cat.emoji} ` : ''}{cat.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-
-      {subCategories.length > 0 && (
-        <>
-          <Text style={styles.label}>Sub-category</Text>
-          <View style={styles.chipRow}>
-            {subCategories.map((sub) => {
-              const selected = expenseSubCategoryId === sub.id;
-              return (
-                <TouchableOpacity
-                  key={sub.id}
-                  onPress={() => setExpenseSubCategoryId(sub.id)}
-                  activeOpacity={0.7}
-                  style={[styles.chip, selected && styles.chipSelected]}
-                >
-                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                    {sub.emoji ? `${sub.emoji} ` : ''}{sub.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </>
-      )}
-
       <Text style={styles.label}>Tags (optional)</Text>
       <TagInput
         tags={tags}
@@ -379,7 +332,7 @@ const makeStyles = (c) => ({
     color: c.text.primary,
   },
   chipTextSelected: {
-    color: '#fff',
+    color: c.text.onHero,
     fontWeight: '600',
   },
   dateBtn: {
@@ -420,7 +373,7 @@ const makeStyles = (c) => ({
     borderRadius: radii.md,
   },
   submitText: {
-    color: '#fff',
+    color: c.text.onHero,
     fontSize: 15,
     fontWeight: '600',
   },

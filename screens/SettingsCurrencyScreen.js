@@ -123,7 +123,7 @@ export default function SettingsCurrencyScreen() {
         <InfoCallout
           tone="info"
           compact
-          body="Every dashboard total, chart, and report is shown in this currency. Foreign-currency rows keep their native amount too."
+          body="Totals, charts and reports use this currency. Foreign rows keep their own amount."
         />
 
         {pickerOpen && (
@@ -157,7 +157,7 @@ export default function SettingsCurrencyScreen() {
         <InfoCallout
           tone="info"
           compact
-          body="Rates prefill new foreign-currency entries. Updating one here never re-values rows you've already saved — each is frozen at add time."
+          body="Rates prefill new foreign entries. Changing one never re-values saved rows."
         />
 
         {sortedRateRows.length === 0 ? (
@@ -179,6 +179,8 @@ export default function SettingsCurrencyScreen() {
                     })}
                   </Text>
                   <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Edit rate"
                     hitSlop={8}
                     onPress={() => { setAddingCode(code); setAddingRate(String(row.rate)); }}
                     style={styles.itemEdit}
@@ -186,6 +188,8 @@ export default function SettingsCurrencyScreen() {
                     <AppIcon name="edit-3" size={13} color={colors.text.secondary} strokeWidth={2} />
                   </TouchableOpacity>
                   <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Delete rate"
                     hitSlop={8}
                     onPress={() =>
                       Alert.alert(
@@ -332,7 +336,7 @@ const makeStyles = (c) => ({
   addChip: {
     flexDirection: 'row', alignItems: 'center', gap: 5,
     paddingHorizontal: 11, paddingVertical: 7,
-    borderRadius: radii.pill, borderWidth: 1, borderStyle: 'dashed', borderColor: '#05966955',
+    borderRadius: radii.pill, borderWidth: 1, borderStyle: 'dashed', borderColor: c.accent.income + '55',
   },
   addChipText: { fontSize: 12, fontWeight: '800', color: c.text.primary },
   addChipSymbol: { fontSize: 11, color: c.text.secondary },

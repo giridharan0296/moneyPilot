@@ -8,7 +8,7 @@
 // ----------------------------------------------------------------------------
 
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Platform, Pressable, Text, View } from 'react-native';
+import { Alert, Pressable, Text, View } from 'react-native';
 
 import { useEntitlements } from '../contexts/EntitlementContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
@@ -19,11 +19,7 @@ const TITLE = 'Free plan limit';
 
 export function showLimitAlert(feature, status) {
   const message = limitMessage(feature, status);
-  if (Platform.OS === 'web') {
-    window.alert(`${TITLE}\n\n${message}`);
-  } else {
-    Alert.alert(TITLE, message);
-  }
+  Alert.alert(TITLE, message);
 }
 
 export function LimitReached({ feature, status, onBack }) {

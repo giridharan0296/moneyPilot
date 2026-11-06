@@ -243,6 +243,8 @@ export default function StockHistoryScreen({ route }) {
             />
             {query ? (
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Clear search"
                 onPress={() => {
                   setQuery('');
                   setResolvedSymbol('');
@@ -328,7 +330,7 @@ export default function StockHistoryScreen({ route }) {
                   {rangeSummary.pct != null && (
                     <Text style={[
                       styles.heroChange,
-                      { color: rangeSummary.pct >= 0 ? '#059669' : '#dc2626' },
+                      { color: rangeSummary.pct >= 0 ? colors.accent.income : colors.accent.expense },
                     ]}
                     >
                       {rangeSummary.pct >= 0 ? '+' : ''}
@@ -403,7 +405,7 @@ export default function StockHistoryScreen({ route }) {
                           <Text style={[
                             styles.tableCell,
                             styles.colChangeWide,
-                            { color: row.changePct == null ? colors.text.muted : up ? '#059669' : '#dc2626' },
+                            { color: row.changePct == null ? colors.text.muted : up ? colors.accent.income : colors.accent.expense },
                           ]}
                           >
                             {row.changePct == null
@@ -494,7 +496,7 @@ const makeStyles = (c) => ({
     alignItems: 'center',
   },
   goBtnDisabled: { opacity: 0.6 },
-  goBtnText: { color: '#fff', fontWeight: '800', fontSize: 14 },
+  goBtnText: { color: c.text.onHero, fontWeight: '800', fontSize: 14 },
   errorText: {
     color: c.accent.expense,
     fontSize: 13,
@@ -660,8 +662,8 @@ const makeStyles = (c) => ({
   tableCell: { fontSize: 12, fontWeight: '600', color: c.text.primary },
   colDateWide: { width: 108 },
   colOhlc: { width: 88, textAlign: 'right' },
-  colHigh: { color: '#059669' },
-  colLow: { color: '#dc2626' },
+  colHigh: { color: c.accent.income },
+  colLow: { color: c.accent.expense },
   colChangeWide: { width: 56, textAlign: 'right' },
   empty: {
     alignItems: 'center',

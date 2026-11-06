@@ -420,7 +420,7 @@ const makeStyles = (c) => ({
     borderColor: c.accent.income,
   },
   rangeChipText: { fontSize: 11, fontWeight: '700', color: c.text.secondary, letterSpacing: 0.3 },
-  rangeChipTextActive: { color: '#fff' },
+  rangeChipTextActive: { color: c.text.onHero },
 
   empty: {
     justifyContent: 'center',

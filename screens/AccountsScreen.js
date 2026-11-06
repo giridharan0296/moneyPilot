@@ -18,6 +18,9 @@
 //   * Currency shows as a pill under the account name.
 // ----------------------------------------------------------------------------
 
+import { missingGroupPresets } from '../lib/accountGroups';
+import { formatAccountNumberInput, maskAccountNumber, normalizeAccountNumber } from '../lib/accountNumber';
+import { isBelowMinimum, normalizeMinBalance } from '../lib/minBalance';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActionSheetIOS,
@@ -27,6 +30,7 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -81,7 +85,12 @@ export default function AccountsScreen({ navigation }) {
   const { transfers } = useTransfers();
   const { checkFeature } = useEntitlements();
 
-  const [addingGroup, setAddingGroup] = useState(false);
+  // A new group is only created together with its first account, so nothing
+  // is saved until the account form is submitted. Cancelling leaves no trace.
+  //   null | { stage: 'group' } | { stage: 'account', group: { id?, label, emoji, color } }
+  const [pending, setPending] = useState(null);
+  const addingGroup = pending != null;
+  const suggestedGroups = useMemo(() => missingGroupPresets(accountGroups), [accountGroups]);
 
   // Header "+" button — shortcut to add a new group without scrolling
   // to the bottom. Hidden while the group-add form is open so the
@@ -91,7 +100,7 @@ export default function AccountsScreen({ navigation }) {
       headerRight: () =>
         !addingGroup ? (
           <TouchableOpacity
-            onPress={() => setAddingGroup(true)}
+            onPress={() => setPending({ stage: 'group' })}
             hitSlop={12}
             style={{ paddingHorizontal: 8 }}
             accessibilityRole="button"
@@ -132,17 +141,39 @@ export default function AccountsScreen({ navigation }) {
     >
         <Text style={styles.subtitle}>
           {totals.groups} group{totals.groups === 1 ? '' : 's'} · {totals.accounts}{' '}
-          account{totals.accounts === 1 ? '' : 's'}. Swipe an account left to
-          delete it. Use ⋮ on a group to edit or remove it.
+          account{totals.accounts === 1 ? '' : 's'}
         </Text>
+
+        {!addingGroup ? (
+          <View style={styles.suggestBlock}>
+            <Text style={styles.suggestTitle}>Add an account type</Text>
+            <View style={styles.suggestRow}>
+              {suggestedGroups.map((preset) => (
+                <TouchableOpacity
+                  key={preset.id}
+                  style={styles.suggestChip}
+                  onPress={() => setPending({ stage: 'account', group: preset })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Add ${preset.label} group`}
+                >
+                  <Text style={styles.suggestChipText}>{preset.emoji} {preset.label}  +</Text>
+                </TouchableOpacity>
+              ))}
+              <TouchableOpacity
+                style={styles.suggestChip}
+                onPress={() => setPending({ stage: 'group' })}
+                accessibilityRole="button"
+                accessibilityLabel="Create a custom account type"
+              >
+                <Text style={styles.suggestChipText}>✏️ Custom type  +</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
 
         {(accountGroups ?? []).length === 0 && !addingGroup && (
           <View style={styles.emptyState}>
-            <Text style={styles.emptyStateTitle}>No account groups yet</Text>
-            <Text style={styles.emptyStateBody}>
-              Tap + in the header to add your first group — e.g. Bank
-              Accounts, Cash, or Wallets.
-            </Text>
+            <Text style={styles.emptyStateTitle}>No groups yet</Text>
           </View>
         )}
 
@@ -153,7 +184,12 @@ export default function AccountsScreen({ navigation }) {
             accounts={accountsByGroup?.[group.id] ?? []}
             canAddAccount={canAddAccount}
             onAddAccount={addAccount}
-            onDeleteAccount={deleteAccount}
+            onDeleteAccount={(accountId) => {
+              const isLast = (accountsByGroup?.[group.id] ?? []).length <= 1;
+              deleteAccount(accountId);
+              // An empty group is not allowed; it comes back as a suggestion.
+              if (isLast) deleteAccountGroup(group.id);
+            }}
             onUpdateAccount={updateAccount}
             onDeleteGroup={deleteAccountGroup}
             onUpdateGroup={updateAccountGroup}
@@ -166,23 +202,43 @@ export default function AccountsScreen({ navigation }) {
           />
         ))}
 
-        {addingGroup ? (
+        {pending?.stage === 'group' ? (
           <EditorForm
-            placeholderName="Group name (e.g. Bank Accounts)"
+            placeholderName="Group name (e.g. Savings Account)"
             defaultEmoji="📦"
-            onCancel={() => setAddingGroup(false)}
-            onSubmit={(data) => {
-              const result = addAccountGroup(data);
-              if (result) setAddingGroup(false);
-            }}
+            submitLabel="Next"
+            onCancel={() => setPending(null)}
+            onSubmit={(data) => setPending({ stage: 'account', group: data })}
           />
         ) : null}
 
-        {totals.accounts > 0 && (
-          <Text style={styles.gestureHint}>
-            Tip: swipe an account left to delete it.
-          </Text>
-        )}
+        {pending?.stage === 'account' ? (
+          <View style={styles.pendingBlock}>
+            <Text style={styles.pendingTitle}>
+              {pending.group.emoji} {pending.group.label}
+            </Text>
+            <Text style={styles.pendingHint}>Add an account to create this group.</Text>
+            <EditorForm
+              placeholderName="Account name (e.g. HDFC Savings)"
+              defaultEmoji={pending.group.emoji}
+              defaultColor={pending.group.color}
+              showCurrency
+              showOpeningBalance
+              showMinBalance
+              showAccountNumber
+              defaultCurrency={baseCurrency}
+              onCancel={() => setPending(null)}
+              onSubmit={(data) => {
+                if (!canAddAccount()) return;
+                const group = addAccountGroup(pending.group);
+                if (!group) return;
+                const account = addAccount({ ...data, groupId: group.id });
+                if (account) setPending(null);
+              }}
+            />
+          </View>
+        ) : null}
+
     </FormScreen>
   );
 }
@@ -232,7 +288,7 @@ function GroupCard({
   const confirmDeleteAccount = (item) => {
     Alert.alert(
       'Delete this account?',
-      `${item.emoji} ${item.label}\n\nPast transactions will still exist but will show no account.`,
+      `${item.emoji} ${item.label}\n\nPast transactions stay, without an account.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -250,14 +306,14 @@ function GroupCard({
     // actually do.
     if (accounts.length > 0) {
       Alert.alert(
-        'Group is not empty',
-        `Remove all ${accounts.length} account${accounts.length === 1 ? '' : 's'} inside this group first, then delete the group.`,
+        'Group has accounts',
+        `Delete its ${accounts.length} account${accounts.length === 1 ? '' : 's'} first.`,
       );
       return;
     }
     Alert.alert(
       'Delete this group?',
-      `${group.emoji} ${group.label}\n\nThe empty group will be removed.`,
+      `${group.emoji} ${group.label}`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -365,7 +421,7 @@ function GroupCard({
       <View style={styles.groupCard}>
         {accounts.length === 0 && !addingAccount && !editingGroup && (
           <Text style={styles.emptyGroupHint}>
-            No accounts yet — tap + to add one.
+            No accounts yet.
           </Text>
         )}
 
@@ -389,6 +445,10 @@ function GroupCard({
                   showCurrency
                   showOpeningBalance
                   showReconciliation
+                  showMinBalance
+                  initialMinBalance={acc.minBalance}
+                  showAccountNumber
+                  initialAccountNumber={acc.accountNumber}
                   initialCurrency={accCurrency}
                   initialOpeningBalance={acc.openingBalance}
                   initialOpeningBalanceDate={acc.openingBalanceDate}
@@ -426,6 +486,8 @@ function GroupCard({
             defaultColor={group.color}
             showCurrency
             showOpeningBalance
+            showMinBalance
+            showAccountNumber
             defaultCurrency={baseCurrency}
             onCancel={() => setAddingAccount(false)}
             onSubmit={(data) => {
@@ -447,6 +509,7 @@ function GroupCard({
 // screens independently maintainable.
 // ----------------------------------------------------------------------------
 function SwipeableAccountRow({ account, baseCurrency, currentBalance, onEdit, onDelete }) {
+  const belowMin = isBelowMinimum(currentBalance, account.minBalance);
   const styles = useThemedStyles(makeStyles);
 
   const accCurrency = account.currency ?? baseCurrency;
@@ -552,6 +615,9 @@ function SwipeableAccountRow({ account, baseCurrency, currentBalance, onEdit, on
           <View style={styles.rowMain}>
             <Text style={styles.rowLabel} numberOfLines={1}>
               {account.label}
+              {maskAccountNumber(account.accountNumber) ? (
+                <Text style={styles.rowAccountNo}>{`  ${maskAccountNumber(account.accountNumber)}`}</Text>
+              ) : null}
             </Text>
             <View style={styles.rowMeta}>
               <Text style={styles.rowEmoji}>{account.emoji}</Text>
@@ -571,13 +637,19 @@ function SwipeableAccountRow({ account, baseCurrency, currentBalance, onEdit, on
                 </Text>
               </View>
               <Text style={styles.currentBalanceText}>
-                Current balance {formatMoneyDisplay(currentBalance, accCurrency, { exact: true })}
+                {formatMoneyDisplay(currentBalance, accCurrency, { exact: true })}
               </Text>
             </View>
             {hasOpeningBalance ? (
               <Text style={styles.openingBalanceText}>
-                Opening balance {formatMoneyDisplay(account.openingBalance, accCurrency, { exact: true })}
+                Opening {formatMoneyDisplay(account.openingBalance, accCurrency, { exact: true })}
                 {` · ${formatShortDate(account.openingBalanceDate)}`}
+              </Text>
+            ) : null}
+            {normalizeMinBalance(account.minBalance) != null ? (
+              <Text style={[styles.minBalanceText, belowMin && styles.minBalanceWarn]}>
+                {belowMin ? 'Below minimum ' : 'Minimum '}
+                {formatMoneyDisplay(account.minBalance, accCurrency, { exact: true })}
               </Text>
             ) : null}
             {hasReconciliation ? (
@@ -614,6 +686,10 @@ function EditorForm({
   showCurrency = false,
   showOpeningBalance = false,
   showReconciliation = false,
+  showMinBalance = false,
+  initialMinBalance = null,
+  showAccountNumber = false,
+  initialAccountNumber = null,
   initialCurrency = null,
   defaultCurrency = null,
   initialOpeningBalance = '',
@@ -638,6 +714,9 @@ function EditorForm({
   });
   const [showBalanceDatePicker, setShowBalanceDatePicker] = useState(false);
   const [reconciliationBalance, setReconciliationBalance] = useState(String(initialReconciliationBalance ?? ''));
+  const [accountNumber, setAccountNumber] = useState(formatAccountNumberInput(initialAccountNumber));
+  const [minOn, setMinOn] = useState(normalizeMinBalance(initialMinBalance) != null);
+  const [minValue, setMinValue] = useState(String(normalizeMinBalance(initialMinBalance) ?? ''));
   const [formError, setFormError] = useState(null);
 
   const handleSubmit = () => {
@@ -654,6 +733,10 @@ function EditorForm({
       setFormError('Enter a valid number to reconcile this account.');
       return;
     }
+    if (showMinBalance && minOn && normalizeMinBalance(minValue) == null) {
+      setFormError('Enter a minimum balance above 0, or turn it off.');
+      return;
+    }
     setFormError(null);
     const payload = {
       label: trimmed,
@@ -664,6 +747,8 @@ function EditorForm({
     if (showOpeningBalance && openingBalance.trim()) payload.openingBalance = openingBalance.trim();
     if (showOpeningBalance) payload.openingBalanceDate = openingBalanceDate.toISOString();
     if (showReconciliation && reconciliationBalance.trim()) payload.reconciliationBalance = reconciliationBalance.trim();
+    if (showMinBalance) payload.minBalance = minOn ? normalizeMinBalance(minValue) : null;
+    if (showAccountNumber) payload.accountNumber = normalizeAccountNumber(accountNumber);
     onSubmit(payload);
     setLabel('');
     setEmoji('');
@@ -699,6 +784,23 @@ function EditorForm({
         />
       </View>
 
+      {showAccountNumber && (
+        <>
+          <Text style={styles.editorPickerLabel}>Account number (optional)</Text>
+          <TextInput
+            style={styles.openingBalanceInput}
+            value={accountNumber}
+            onChangeText={(text) => setAccountNumber(formatAccountNumberInput(text))}
+            placeholder="e.g. 1234 5678 9012"
+            placeholderTextColor={themeColors.text.muted}
+            autoCapitalize="characters"
+            autoCorrect={false}
+            maxLength={42}
+            accessibilityLabel="Account number, optional"
+          />
+        </>
+      )}
+
       <Text style={styles.editorPickerLabel}>Color</Text>
       <View style={styles.editorColorRow} accessibilityRole="radiogroup">
         {COLOR_PALETTE.map((c) => {
@@ -724,11 +826,7 @@ function EditorForm({
       {showCurrency && (
         <>
           <Text style={styles.editorPickerLabel}>Currency</Text>
-          <Text style={styles.editorHelp}>
-            Rows in this account are stored in their native currency.
-            The app-wide base ({defaultCurrency ?? 'INR'}) is used for
-            totals and cross-account aggregates.
-          </Text>
+          <Text style={styles.editorHelp}>Totals use {defaultCurrency ?? 'INR'}.</Text>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -759,10 +857,8 @@ function EditorForm({
 
       {showOpeningBalance && (
         <>
-          <Text style={styles.editorPickerLabel}>Current opening balance (optional)</Text>
-          <Text style={styles.editorHelp}>
-            Enter the amount currently in this account. It is not treated as income.
-          </Text>
+          <Text style={styles.editorPickerLabel}>Opening balance</Text>
+          <Text style={styles.editorHelp}>Not counted as income.</Text>
           <AmountCalculatorButton value={openingBalance} onChangeText={setOpeningBalance}>
             <TextInput
               style={styles.openingBalanceInput}
@@ -773,10 +869,7 @@ function EditorForm({
               keyboardType="decimal-pad"
             />
           </AmountCalculatorButton>
-          <Text style={styles.editorPickerLabel}>Balance as of</Text>
-          <Text style={styles.editorHelp}>
-            When this balance was accurate — useful for backdating a new account.
-          </Text>
+          <Text style={styles.editorPickerLabel}>As of</Text>
           <TouchableOpacity
             onPress={() => setShowBalanceDatePicker(true)}
             activeOpacity={0.7}
@@ -786,7 +879,6 @@ function EditorForm({
             <Text style={styles.balanceDateChipText}>
               {formatShortDate(openingBalanceDate.toISOString())}
             </Text>
-            <Text style={styles.balanceDateChipHint}>Tap to change</Text>
           </TouchableOpacity>
           {showBalanceDatePicker && (
             <DateTimePicker
@@ -804,12 +896,36 @@ function EditorForm({
         </>
       )}
 
+      {showMinBalance && (
+        <>
+          <View style={styles.minRow}>
+            <Text style={styles.editorPickerLabel}>Keep a minimum balance</Text>
+            <Switch
+              value={minOn}
+              onValueChange={setMinOn}
+              trackColor={{ false: themeColors.bg.surfaceAlt, true: themeColors.accent.primary + '88' }}
+              thumbColor={minOn ? themeColors.accent.primary : themeColors.bg.surface}
+            />
+          </View>
+          {minOn ? (
+            <AmountCalculatorButton value={minValue} onChangeText={setMinValue}>
+              <TextInput
+                style={styles.openingBalanceInput}
+                value={minValue}
+                onChangeText={setMinValue}
+                placeholder="e.g. 5000"
+                placeholderTextColor={themeColors.text.muted}
+                keyboardType="decimal-pad"
+              />
+            </AmountCalculatorButton>
+          ) : null}
+        </>
+      )}
+
       {showReconciliation && (
         <>
-          <Text style={styles.editorPickerLabel}>Bank balance to reconcile (optional)</Text>
-          <Text style={styles.editorHelp}>
-            Enter today’s balance shown by your bank. A difference helps you find missing or duplicate entries.
-          </Text>
+          <Text style={styles.editorPickerLabel}>Bank balance</Text>
+          <Text style={styles.editorHelp}>Compare with your bank to find missing entries.</Text>
           <AmountCalculatorButton value={reconciliationBalance} onChangeText={setReconciliationBalance}>
             <TextInput
               style={styles.openingBalanceInput}
@@ -852,6 +968,21 @@ const makeStyles = (c) => ({
   scroll:        { flex: 1 },
   scrollContent: { padding: 16, paddingBottom: 60 },
 
+  rowAccountNo: { fontSize: 12, fontWeight: '500', color: c.text.muted },
+  minRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  minBalanceText: { fontSize: 11, color: c.text.muted, marginTop: 2 },
+  minBalanceWarn: { color: c.accent.expense ?? c.accent.expense, fontWeight: '700' },
+  pendingBlock: { marginBottom: 14, gap: 4 },
+  pendingTitle: { fontSize: 14, fontWeight: '800', color: c.text.primary },
+  pendingHint: { fontSize: 12, color: c.text.secondary, marginBottom: 6 },
+  suggestBlock: { marginBottom: 14 },
+  suggestTitle: { fontSize: 12, fontWeight: '800', color: c.text.muted, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 8 },
+  suggestRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  suggestChip: {
+    paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999,
+    borderWidth: 1, borderStyle: 'dashed', borderColor: c.border.strong, backgroundColor: c.bg.surface,
+  },
+  suggestChipText: { fontSize: 13, fontWeight: '700', color: c.text.primary },
   subtitle: {
     fontSize: 13,
     color: c.text.secondary,
@@ -991,7 +1122,7 @@ const makeStyles = (c) => ({
     gap: 3,
   },
   deleteBehindText: {
-    color: '#fff',
+    color: c.text.onHero,
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.4,
@@ -1189,7 +1320,7 @@ const makeStyles = (c) => ({
   editorBtnCancel:     { backgroundColor: c.bg.surfaceAlt },
   editorBtnCancelText: { color: c.text.secondary, fontWeight: '600', fontSize: 13 },
   editorBtnSave:       { backgroundColor: c.accent.primary },
-  editorBtnSaveText:   { color: '#fff', fontWeight: '700', fontSize: 13 },
+  editorBtnSaveText:   { color: c.text.onHero, fontWeight: '700', fontSize: 13 },
 });
 
 function formatShortDate(iso) {

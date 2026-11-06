@@ -11,6 +11,7 @@
 // currentPrice, currentValue, and pnl from Yahoo quotes.
 // ----------------------------------------------------------------------------
 
+import { MASKED_AMOUNT, areAmountsHidden } from '../lib/privacyState';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useIsFocused } from '@react-navigation/native';
 import {
@@ -44,11 +45,12 @@ import {
 } from '../lib/portfolioHoldings';
 import AppIcon from '../components/AppIcon';
 import ScreenHelpIntro from '../components/ScreenHelpIntro';
-import { StatusBadge } from '../components/UiPrimitives';
+import { EmptyState as VisualEmptyState, StatusBadge } from '../components/UiPrimitives';
 import { HELP_PORTFOLIO } from '../lib/helpContent';
 
 function formatMoney(n) {
   if (!isFinite(n)) return '—';
+  if (areAmountsHidden()) return `₹ ${MASKED_AMOUNT}`;
   return '₹ ' + Number(n).toLocaleString('en-IN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -57,6 +59,7 @@ function formatMoney(n) {
 
 function formatPrice(n) {
   if (!isFinite(Number(n))) return '—';
+  if (areAmountsHidden()) return `₹ ${MASKED_AMOUNT}`;
   return '₹ ' + Number(n).toLocaleString('en-IN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -119,7 +122,7 @@ export default function PortfolioScreen({ navigation }) {
     [brokerById],
   );
   const brokerColor = useCallback(
-    (id) => brokerById.get(id)?.color ?? '#6b7280',
+    (id) => brokerById.get(id)?.color ?? themeColors.text.secondary,
     [brokerById],
   );
 
@@ -455,18 +458,16 @@ export default function PortfolioScreen({ navigation }) {
           subtitle="Holdings sync to Net Worth automatically."
           help={HELP_PORTFOLIO}
         />
-        <View style={styles.emptyBodyWrap}>
-          <View style={styles.emptyEmoji}>
-            <AppIcon name="download" size={56} color="#9ca3af" strokeWidth={1.7} />
-          </View>
-          <Text style={styles.emptyTitle}>No holdings yet</Text>
-          <Text style={styles.emptyBody}>
-            {hiddenTrackedInvestments.length > 0
-              ? `${hiddenTrackedInvestments.length} investment${hiddenTrackedInvestments.length === 1 ? ' is' : 's are'} hidden because ${hiddenTrackedInvestments.length === 1 ? 'it was' : 'they were'} removed from Net Worth earlier. Restore below to show ${hiddenTrackedInvestments.length === 1 ? 'it' : 'them'} again.`
-              : investmentsMissingHoldingData > 0
-              ? `${investmentsMissingHoldingData} investment entr${investmentsMissingHoldingData === 1 ? 'y is' : 'ies are'} missing a symbol or units. Add those details to build holdings manually, or import a broker file if you prefer.`
-              : 'Add investments manually or import a broker file. Both tracking methods are optional and can be used independently.'}
-          </Text>
+        <VisualEmptyState
+          hero
+          icon="pie-chart"
+          title="No holdings yet"
+          body={hiddenTrackedInvestments.length > 0
+            ? `${hiddenTrackedInvestments.length} investment${hiddenTrackedInvestments.length === 1 ? ' is' : 's are'} hidden because ${hiddenTrackedInvestments.length === 1 ? 'it was' : 'they were'} removed from Net Worth earlier. Restore below to show ${hiddenTrackedInvestments.length === 1 ? 'it' : 'them'} again.`
+            : investmentsMissingHoldingData > 0
+            ? `${investmentsMissingHoldingData} investment entr${investmentsMissingHoldingData === 1 ? 'y is' : 'ies are'} missing a symbol or units. Add those details to build holdings manually, or import a broker file if you prefer.`
+            : 'Add investments manually or import a broker file. Both tracking methods are optional and can be used independently.'}
+        >
           {hiddenTrackedInvestments.length > 0 ? (
             <TouchableOpacity
               style={styles.primaryButton}
@@ -490,7 +491,7 @@ export default function PortfolioScreen({ navigation }) {
           >
             <Text style={styles.secondaryButtonText}>Import broker holdings</Text>
           </TouchableOpacity>
-        </View>
+        </VisualEmptyState>
       </ScrollView>
     );
   }
@@ -532,13 +533,13 @@ export default function PortfolioScreen({ navigation }) {
           <View
             style={[
               styles.heroPnlPill,
-              { backgroundColor: pnlIsPositive ? '#dcfce7' : '#fee2e2' },
+              { backgroundColor: pnlIsPositive ? '#dcfce7' : themeColors.state.errorSurface },
             ]}
           >
             <Text
               style={[
                 styles.heroPnl,
-                { color: pnlIsPositive ? '#065f46' : '#991b1b' },
+                { color: pnlIsPositive ? themeColors.state.successSurfaceText : themeColors.state.errorText },
               ]}
             >
               {pnlIsPositive ? '▲' : '▼'} {formatMoney(Math.abs(displaySummary.totalPnL))}
@@ -546,7 +547,7 @@ export default function PortfolioScreen({ navigation }) {
             <Text
               style={[
                 styles.heroPnlPct,
-                { color: pnlIsPositive ? '#065f46' : '#991b1b' },
+                { color: pnlIsPositive ? themeColors.state.successSurfaceText : themeColors.state.errorText },
               ]}
             >
               {pnlIsPositive ? '+' : '−'}{Math.abs(displaySummary.pnlPct).toFixed(2)}%
@@ -565,11 +566,11 @@ export default function PortfolioScreen({ navigation }) {
 
       <View style={styles.quickActionsRow}>
         <TouchableOpacity style={styles.quickAction} onPress={() => openInvestmentEntry()}>
-          <AppIcon name="plus" size={16} color="#7c3aed" strokeWidth={2.4} />
+          <AppIcon name="plus" size={16} color={themeColors.accent.violet} strokeWidth={2.4} />
           <Text style={styles.quickActionText}>Add investment</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.quickAction} onPress={() => navigation.navigate('ImportHoldings')}>
-          <AppIcon name="download" size={16} color="#7c3aed" strokeWidth={2.4} />
+          <AppIcon name="download" size={16} color={themeColors.accent.violet} strokeWidth={2.4} />
           <Text style={styles.quickActionText}>Import holdings</Text>
         </TouchableOpacity>
       </View>
@@ -585,7 +586,7 @@ export default function PortfolioScreen({ navigation }) {
             Set target % mix and see what to add or trim
           </Text>
         </View>
-        <AppIcon name="target" size={20} color="#6366f1" strokeWidth={2.2} />
+        <AppIcon name="target" size={20} color={themeColors.accent.investment} strokeWidth={2.2} />
       </TouchableOpacity>
 
       <TouchableOpacity
@@ -599,7 +600,7 @@ export default function PortfolioScreen({ navigation }) {
             Stocks · MF · ETFs — holding % within each class
           </Text>
         </View>
-        <AppIcon name="bar-chart-2" size={20} color="#0891b2" strokeWidth={2.2} />
+        <AppIcon name="bar-chart-2" size={20} color={themeColors.accent.cyan} strokeWidth={2.2} />
       </TouchableOpacity>
 
       {/* Actual SWP payouts. Log payouts as Income → Investments → SWP Payout;
@@ -611,7 +612,7 @@ export default function PortfolioScreen({ navigation }) {
             <Text style={styles.incomeTitle}>SWP payouts</Text>
             <Text style={styles.incomeSub}>Actual withdrawals received in your cash account</Text>
           </View>
-          <AppIcon name="wallet" size={18} color="#059669" strokeWidth={2.1} />
+          <AppIcon name="wallet" size={18} color={themeColors.accent.income} strokeWidth={2.1} />
         </View>
         <View style={styles.incomeMetrics}>
           <View style={styles.incomeMetric}>
@@ -685,7 +686,7 @@ export default function PortfolioScreen({ navigation }) {
             <Text
               style={[
                 styles.brokerPnl,
-                { color: b.pnl >= 0 ? '#059669' : '#dc2626' },
+                { color: b.pnl >= 0 ? themeColors.accent.income : themeColors.accent.expense },
               ]}
             >
               {b.pnl >= 0 ? '+' : '−'}{formatMoney(Math.abs(b.pnl))}
@@ -716,9 +717,9 @@ export default function PortfolioScreen({ navigation }) {
                        : pct < 0.05 ? 'warn'
                        : 'alert';
             const pendingSync = tier === 'ok' && r.pendingCount > 0;
-            const tint = tier === 'ok'    ? '#059669'
-                       : tier === 'warn'  ? '#f59e0b'
-                       : '#dc2626';
+            const tint = tier === 'ok'    ? themeColors.accent.income
+                       : tier === 'warn'  ? themeColors.accent.warning
+                       : themeColors.accent.expense;
             return (
               <View
                 key={r.broker}
@@ -845,7 +846,7 @@ export default function PortfolioScreen({ navigation }) {
                   <Text style={styles.holdingNameHint} numberOfLines={1}>{holdingSymbolHint}</Text>
                 ) : null}
                 {h.dayChangePct != null && (
-                  <Text style={[styles.holdingPnl, { color: h.dayChangePct >= 0 ? '#059669' : '#dc2626' }]}>
+                  <Text style={[styles.holdingPnl, { color: h.dayChangePct >= 0 ? themeColors.accent.income : themeColors.accent.expense }]}>
                     Today {h.dayChangePct >= 0 ? '+' : ''}{Number(h.dayChangePct).toFixed(2)}%
                   </Text>
                 )}
@@ -861,7 +862,7 @@ export default function PortfolioScreen({ navigation }) {
                 <Text
                   style={[
                     styles.holdingPnl,
-                    { color: pnlPositive ? '#059669' : '#dc2626' },
+                    { color: pnlPositive ? themeColors.accent.income : themeColors.accent.expense },
                   ]}
                 >
                   {pnlPositive ? '+' : '−'}{formatMoney(Math.abs(h.pnl || 0))}
@@ -938,7 +939,7 @@ const makeStyles = (c) => ({
   },
   marketBanner: {
     marginBottom: 16,
-    borderColor: '#0891b240',
+    borderColor: c.accent.cyan + '40',
   },
   balanceBannerBody: { flex: 1 },
   balanceBannerTitle: {
@@ -1066,7 +1067,7 @@ const makeStyles = (c) => ({
     paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999,
   },
   reconChipText: {
-    fontSize: 11, color: '#fff', fontWeight: '700', letterSpacing: 0.3,
+    fontSize: 11, color: c.text.onHero, fontWeight: '700', letterSpacing: 0.3,
   },
   reconRow: {
     flexDirection: 'row', justifyContent: 'space-between',
@@ -1123,7 +1124,7 @@ const makeStyles = (c) => ({
     alignItems: 'center',
     marginTop: 8,
   },
-  primaryButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  primaryButtonText: { color: c.text.onHero, fontSize: 15, fontWeight: '700' },
   secondaryButton: {
     backgroundColor: c.bg.surface,
     borderWidth: 1,
@@ -1139,13 +1140,13 @@ const makeStyles = (c) => ({
   dangerButton: {
     backgroundColor: 'transparent',
     borderWidth: 1,
-    borderColor: '#fecaca',
+    borderColor: c.accent.expense + '55',
     borderRadius: 12,
     paddingVertical: 12,
     alignItems: 'center',
     marginTop: 8,
   },
-  dangerButtonText: { color: '#b91c1c', fontSize: 13, fontWeight: '600' },
+  dangerButtonText: { color: c.state.errorText, fontSize: 13, fontWeight: '600' },
 
   footer: {
     fontSize: 11, color: c.text.muted, textAlign: 'center',

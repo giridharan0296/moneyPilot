@@ -14,8 +14,8 @@ export default function IncomeScreen({ route }) {
         submitLabel: 'Add income',
         notePlaceholder: 'e.g. October paycheck',
         emptyIcon: 'wallet',
-        emptyTitle: 'No income yet.',
-        emptySub: 'Tap + to add your first entry.',
+        emptyTitle: 'No income yet',
+        emptySub: 'Record salary, interest and other money coming in. Start with (+) to add your first income.',
       }}
     />
   );

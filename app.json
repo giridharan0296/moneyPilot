@@ -21,7 +21,7 @@
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon-foreground.png",
         "monochromeImage": "./assets/adaptive-icon-monochrome.png",
-        "backgroundColor": "#0B1220"
+        "backgroundColor": "#0F243E"
       },
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
@@ -29,11 +29,14 @@
         "android.permission.MODIFY_AUDIO_SETTINGS"
       ]
     },
-    "web": {
-      "favicon": "./assets/favicon.png"
-    },
     "plugins": [
       "@react-native-community/datetimepicker",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow $(PRODUCT_NAME) to use Face ID to unlock the app."
+        }
+      ],
       "@react-native-google-signin/google-signin",
       [
         "expo-audio",
@@ -58,22 +61,22 @@
       "expo-asset",
       "expo-secure-store",
       "expo-font",
-      "expo-web-browser",
       [
         "expo-splash-screen",
         {
           "image": "./assets/worth-splash-icon.png",
           "imageWidth": 220,
           "resizeMode": "contain",
-          "backgroundColor": "#0B1220",
+          "backgroundColor": "#0B1E37",
           "dark": {
             "image": "./assets/worth-splash-icon.png",
-            "backgroundColor": "#0B1220"
+            "backgroundColor": "#0B1E37"
           }
         }
       ],
       "expo-sharing",
-      "expo-status-bar"
+      "expo-status-bar",
+      "expo-notifications"
     ],
     "extra": {
       "eas": {

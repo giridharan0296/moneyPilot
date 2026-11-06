@@ -30,7 +30,7 @@ export default function DashboardCustomizer({ visible, layout, onClose, onSave }
   return (
     <Modal visible={visible} transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
       <View style={styles.root}>
-        <Pressable style={styles.backdrop} onPress={onClose} />
+        <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
         <View style={[styles.sheet, { paddingBottom: Math.max(18, insets.bottom + 10) }]}>
           <View style={styles.header}>
             <View style={styles.headerIcon}>
@@ -54,6 +54,7 @@ export default function DashboardCustomizer({ visible, layout, onClose, onSave }
                     onPress={() => toggle(item.key)}
                     style={[styles.visibility, item.visible && styles.visibilityOn]}
                     accessibilityRole="checkbox"
+                    accessibilityLabel={`Show ${meta?.label ?? item.key} on Home`}
                     accessibilityState={{ checked: item.visible }}
                   >
                     <AppIcon name={item.visible ? 'check' : 'x'} size={14} color={item.visible ? '#fff' : colors.text.muted} strokeWidth={2.5} />

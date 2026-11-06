@@ -97,7 +97,7 @@ export default function VoicePlayer({
       )}
 
       {onDelete && (
-        <TouchableOpacity onPress={onDelete} style={styles.smallBtn} hitSlop={6}>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Delete voice note" onPress={onDelete} style={styles.smallBtn} hitSlop={6}>
           <AppIcon name="trash-2" size={14} color={themeColors.text.secondary} strokeWidth={2} />
         </TouchableOpacity>
       )}
@@ -172,10 +172,10 @@ const makeStyles = (c) => ({
     borderRadius: 10,
     backgroundColor: '#eef2ff',
   },
-  pillIcon: { fontSize: 10, color: '#4338ca' },
+  pillIcon: { fontSize: 10, color: c.accent.investmentStrong },
   pillText: {
     fontSize: 10,
-    color: '#4338ca',
+    color: c.accent.investmentStrong,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
