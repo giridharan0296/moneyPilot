@@ -69,6 +69,11 @@ export default function SwipeableDeleteRow({
           snapClosed();
         }
       },
+      // Once a row is being swiped it keeps the gesture. Without this the
+      // Money tab's page swipe (an ancestor) asks to take over a few pixels
+      // later and RN's default hands it over, so a swipe meant to reveal
+      // Delete turned the page instead. Swipes outside rows still turn it.
+      onPanResponderTerminationRequest: () => false,
       onPanResponderTerminate: snapClosed,
     }),
   ).current;

@@ -4,17 +4,7 @@
 
 import { Text, View } from 'react-native';
 import { radii } from '../lib/theme';
-import { useThemedStyles } from '../contexts/ThemeContext';
-
-const STATUS_COLORS = {
-  complete:    '#059669',
-  on_track:    '#0ea5e9',
-  in_progress: '#0ea5e9',
-  behind:      '#f59e0b',
-  safe:        '#059669',
-  warn:        '#f59e0b',
-  over:        '#dc2626',
-};
+import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 
 export default function GoalProgressBar({
   percent,
@@ -25,7 +15,16 @@ export default function GoalProgressBar({
   const styles = useThemedStyles(makeStyles);
   const clamped = Math.max(0, Math.min(percent ?? 0, 1));
   const overShoot = Math.max(0, (percent ?? 0) - 1);
-  const color = STATUS_COLORS[status] ?? '#0ea5e9';
+  const colors = useThemeColors();
+  const color = {
+    complete: colors.accent.income,
+    on_track: colors.accent.income,
+    in_progress: colors.accent.transfer,
+    behind: colors.accent.warning,
+    safe: colors.accent.income,
+    warn: colors.accent.warning,
+    over: colors.accent.expense,
+  }[status] ?? colors.accent.transfer;
   return (
     <View>
       <View style={[styles.track, { height }]}>
@@ -39,7 +38,7 @@ export default function GoalProgressBar({
           <View
             style={[
               styles.overShootStripe,
-              { backgroundColor: '#dc2626', height },
+              { backgroundColor: colors.accent.expense, height },
             ]}
           />
         )}

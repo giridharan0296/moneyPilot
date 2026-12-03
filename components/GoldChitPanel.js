@@ -15,24 +15,32 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { useTransactions } from '../contexts/TransactionsContext';
-import { withAlpha } from '../lib/colorAlpha';
 import { formatMoney as formatMoneyCurrency } from '../lib/currency';
 import {
   buildClosedChitAssetPayload,
   formatChitGrams,
+  openChitInstallmentIds,
   purityLabel,
   summarizeOpenChitSchemes,
 } from '../lib/goldChit';
 import { setManualGoldRate, useManualGoldRate } from '../lib/manualGoldRate';
 import { fetchIndicativeMetalRates } from '../lib/metalRates';
-
-const ACCENT = '#d97706';
+import { radii } from '../lib/theme';
+import { goToTab } from '../lib/navigationTabReset';
+import { useSheetPadding } from '../hooks/useSheetPadding';
+import KeyboardSafeView from './KeyboardSafeView';
 
 export default function GoldChitPanel({ navigation }) {
   const styles = useThemedStyles(makeStyles);
+  const sheetPad = useSheetPadding(24);
   const themeColors = useThemeColors();
   const { baseCurrency } = useSettings();
-  const { investments, closeGoldChitScheme } = useTransactions();
+  const {
+    investments,
+    closeGoldChitScheme,
+    renameGoldChitScheme,
+    deleteTransactionsByIds,
+  } = useTransactions();
   const { assets, addAsset, updateAsset } = useNetWorth();
   const { confirm } = useConfirmSheet();
   const { showToast } = useToast();
@@ -45,6 +53,10 @@ export default function GoldChitPanel({ navigation }) {
   const [closingScheme, setClosingScheme] = useState(null);
   const [assetName, setAssetName] = useState('');
   const [closing, setClosing] = useState(false);
+  // The chit being renamed, and the name being typed.
+  const [renaming, setRenaming] = useState(null);
+  const [renameText, setRenameText] = useState('');
+  const [renameError, setRenameError] = useState('');
   const manualRate = useManualGoldRate();
   const [rateDraft, setRateDraft] = useState(null);
 
@@ -66,6 +78,47 @@ export default function GoldChitPanel({ navigation }) {
   const openCloseModal = (scheme) => {
     setClosingScheme(scheme);
     setAssetName(`${scheme.schemeName} · physical gold`);
+  };
+
+  const openRename = (scheme) => {
+    setRenaming(scheme);
+    setRenameText(scheme.schemeName);
+    setRenameError('');
+  };
+
+  const saveRename = () => {
+    if (!renaming) return;
+    const name = renameText.trim().replace(/\s+/g, ' ');
+    if (!name) {
+      setRenameError('Enter a name.');
+      return;
+    }
+    const taken = openSchemes.some((s) => s.schemeId !== renaming.schemeId
+      && s.schemeName.trim().toLocaleLowerCase() === name.toLocaleLowerCase());
+    if (taken) {
+      setRenameError(`You already have an open chit called "${name}".`);
+      return;
+    }
+    renameGoldChitScheme(renaming.schemeId, name);
+    setRenaming(null);
+    showToast('Chit renamed', { variant: 'success', duration: 1500 });
+  };
+
+  // Deleting a chit removes its pay-ins (and their account debits). The
+  // Net Worth sync then drops the chit's gold asset by itself.
+  const handleDeleteChit = async (scheme) => {
+    const ok = await confirm({
+      title: 'Delete this gold chit?',
+      message:
+        `${scheme.schemeName} · ${scheme.installmentCount} pay-in${scheme.installmentCount === 1 ? '' : 's'}, `
+        + `${formatMoneyCurrency(scheme.totalPaid, baseCurrency)} paid.\n\n`
+        + 'All its pay-ins are deleted and it leaves Net Worth. Use Close chit instead if you got the gold. This cannot be undone.',
+      confirmLabel: 'Delete chit',
+      destructive: true,
+    });
+    if (!ok) return;
+    deleteTransactionsByIds('investment', openChitInstallmentIds(investments, scheme.schemeId));
+    showToast(`Deleted ${scheme.schemeName}`, { variant: 'success', duration: 1800 });
   };
 
   const handleCloseChit = async () => {
@@ -95,7 +148,6 @@ export default function GoldChitPanel({ navigation }) {
         metalRates = null;
       }
 
-      const weightGrams = closingScheme.totalGrams;
       const closedPayload = buildClosedChitAssetPayload(closingScheme, {
         name,
         metalRates,
@@ -123,7 +175,7 @@ export default function GoldChitPanel({ navigation }) {
         variant: 'success',
         duration: 2800,
         actionLabel: 'View',
-        onAction: () => navigation.navigate('NetWorth'),
+        onAction: () => goToTab(navigation, 'Invest'),
       });
     } finally {
       setClosing(false);
@@ -165,8 +217,8 @@ export default function GoldChitPanel({ navigation }) {
         {openSchemes.map((scheme) => (
           <View key={scheme.schemeId} style={styles.card}>
             <View style={styles.cardLead}>
-              <View style={[styles.iconBadge, { backgroundColor: withAlpha(ACCENT, 0.14) }]}>
-                <AppIcon name="gem" size={18} color={ACCENT} strokeWidth={2.1} />
+              <View style={styles.iconBadge}>
+                <AppIcon name="gem" size={20} color={themeColors.accent.gold} />
               </View>
               <View style={styles.cardText}>
                 <Text style={styles.schemeName} numberOfLines={1}>
@@ -183,14 +235,34 @@ export default function GoldChitPanel({ navigation }) {
                 </Text>
               </View>
             </View>
-            <TouchableOpacity
-              style={styles.closeBtn}
-              onPress={() => openCloseModal(scheme)}
-              accessibilityRole="button"
-              accessibilityLabel={`Close chit ${scheme.schemeName}`}
-            >
-              <Text style={styles.closeBtnText}>Close chit</Text>
-            </TouchableOpacity>
+            <View style={styles.actionRow}>
+              <TouchableOpacity
+                style={styles.closeBtn}
+                onPress={() => openCloseModal(scheme)}
+                accessibilityRole="button"
+                accessibilityLabel={`Close chit ${scheme.schemeName}`}
+              >
+                <Text style={styles.closeBtnText}>Close chit</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.ghostBtn}
+                onPress={() => openRename(scheme)}
+                accessibilityRole="button"
+                accessibilityLabel={`Rename chit ${scheme.schemeName}`}
+              >
+                <AppIcon name="edit-3" size={14} color={themeColors.text.secondary} />
+                <Text style={styles.ghostBtnText}>Rename</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.ghostBtn}
+                onPress={() => handleDeleteChit(scheme)}
+                accessibilityRole="button"
+                accessibilityLabel={`Delete chit ${scheme.schemeName}`}
+              >
+                <AppIcon name="trash-2" size={14} color={themeColors.accent.expense} />
+                <Text style={[styles.ghostBtnText, { color: themeColors.accent.expense }]}>Delete</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         ))}
       </View>
@@ -201,8 +273,10 @@ export default function GoldChitPanel({ navigation }) {
         animationType="slide"
         onRequestClose={() => setClosingScheme(null)}
       >
+        <KeyboardSafeView withHeader={false}>
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
+          <View style={[styles.modalSheet, sheetPad]}>
+            <View style={styles.modalHandle} />
             <Text style={styles.modalTitle}>Close gold chit</Text>
             {closingScheme && (
               <>
@@ -241,6 +315,48 @@ export default function GoldChitPanel({ navigation }) {
             )}
           </View>
         </View>
+        </KeyboardSafeView>
+      </Modal>
+
+      <Modal
+        visible={renaming != null}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={() => setRenaming(null)}
+      >
+        <KeyboardSafeView withHeader={false}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalSheet, sheetPad]}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Rename gold chit</Text>
+            <Text style={styles.label}>Chit name</Text>
+            <TextInput
+              style={styles.input}
+              value={renameText}
+              onChangeText={(value) => { setRenameText(value); setRenameError(''); }}
+              placeholder="e.g. Tanishq 20g gold chit"
+              placeholderTextColor={themeColors.text.muted}
+              autoCapitalize="words"
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={saveRename}
+            />
+            {renameError ? <Text style={styles.errorText} accessibilityRole="alert">{renameError}</Text> : null}
+            <Text style={styles.modalFoot}>
+              All pay-ins in this chit and its Net Worth entry use the new name.
+            </Text>
+            <View style={styles.modalActions}>
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setRenaming(null)}>
+                <Text style={styles.cancelBtnText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.confirmBtn} onPress={saveRename}>
+                <Text style={styles.confirmBtnText}>Save</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+        </KeyboardSafeView>
       </Modal>
     </>
   );
@@ -249,115 +365,144 @@ export default function GoldChitPanel({ navigation }) {
 const makeStyles = (c) => ({
   wrap: {
     marginBottom: 14,
+    gap: 8,
   },
   title: {
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.6,
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 1,
     textTransform: 'uppercase',
     color: c.text.muted,
-    marginBottom: 8,
   },
   card: {
     backgroundColor: c.bg.surface,
-    borderRadius: 14,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    borderLeftWidth: 3,
-    borderLeftColor: ACCENT,
-    padding: 12,
-    marginBottom: 8,
+    padding: 14,
     gap: 10,
   },
   cardLead: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
+    alignItems: 'center',
+    gap: 12,
   },
   iconBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    backgroundColor: c.accent.goldSoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
   cardText: { flex: 1, minWidth: 0 },
   schemeName: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '600',
     color: c.text.primary,
   },
   schemeMeta: {
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 12.5,
+    lineHeight: 17,
     color: c.text.secondary,
-    marginTop: 2,
   },
   schemePaid: {
-    fontSize: 11,
-    color: c.text.muted,
-    marginTop: 2,
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: c.text.secondary,
   },
   rateRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   rateInput: { flex: 1, marginBottom: 0 },
   closeBtn: {
     alignSelf: 'flex-start',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    backgroundColor: withAlpha(ACCENT, 0.12),
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radii.pill,
+    backgroundColor: c.accent.goldSoft,
     borderWidth: 1,
-    borderColor: withAlpha(ACCENT, 0.35),
+    borderColor: c.accent.gold,
   },
   closeBtnText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: ACCENT,
+    fontSize: 13,
+    fontWeight: '700',
+    color: c.accent.gold,
+  },
+  actionRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  ghostBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+  },
+  ghostBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: c.text.secondary,
+  },
+  errorText: {
+    fontSize: 12.5,
+    color: c.accent.expense,
+    marginTop: -4,
+    marginBottom: 8,
   },
   modalBackdrop: {
     flex: 1,
     justifyContent: 'flex-end',
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: c.bg.scrim,
   },
   modalSheet: {
     backgroundColor: c.bg.surface,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     padding: 20,
+    paddingTop: 10,
     paddingBottom: Platform.OS === 'ios' ? 34 : 24,
   },
+  modalHandle: {
+    alignSelf: 'center',
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: c.border.subtle,
+    marginBottom: 14,
+  },
   modalTitle: {
-    fontSize: 18,
+    fontSize: 22,
     fontWeight: '800',
     color: c.text.primary,
     marginBottom: 6,
   },
   modalHint: {
-    fontSize: 13,
+    fontSize: 12.5,
+    lineHeight: 17,
     color: c.text.secondary,
     marginBottom: 14,
   },
   label: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: c.text.secondary,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: c.text.muted,
     marginBottom: 6,
   },
   input: {
+    minHeight: 50,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: Platform.OS === 'ios' ? 12 : 10,
-    fontSize: 15,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    fontSize: 16,
     color: c.text.primary,
-    backgroundColor: c.bg.surfaceAlt,
+    backgroundColor: c.bg.surface,
     marginBottom: 10,
   },
   modalFoot: {
-    fontSize: 11,
-    lineHeight: 16,
-    color: c.text.muted,
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: c.text.secondary,
     marginBottom: 16,
   },
   modalActions: {
@@ -366,23 +511,25 @@ const makeStyles = (c) => ({
     gap: 10,
   },
   cancelBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingHorizontal: 18,
+    minHeight: 54,
+    justifyContent: 'center',
   },
   cancelBtnText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
     color: c.text.secondary,
   },
   confirmBtn: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 10,
-    backgroundColor: ACCENT,
+    paddingHorizontal: 20,
+    minHeight: 54,
+    justifyContent: 'center',
+    borderRadius: 16,
+    backgroundColor: c.accent.primary,
   },
   confirmBtnText: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: c.text.onHero,
+    fontSize: 15,
+    fontWeight: '700',
+    color: c.text.inverse,
   },
 });

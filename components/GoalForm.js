@@ -2,39 +2,52 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Platform,
   ScrollView,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import DateTimePicker from './DatePicker';
+import AppButton from './AppButton';
 import AppIcon from './AppIcon';
 import AmountCalculatorButton from './AmountCalculatorButton';
 import QuickAddPickerItem from './QuickAddPickerItem';
 
 import {
-  KIND_META,
+  GOAL_ICONS,
   KINDS,
-  assetIdForLinkedAccount,
   assetPickerTag,
+  goalAddedTotal,
+  goalCountMode,
   goalDateError,
+  goalEntryError,
+  migrateGoalAccountLinks,
+  goalIconName,
 } from '../lib/goals';
-import { currencyMeta } from '../lib/currency';
+import { currencyMeta, formatMoneyDisplay } from '../lib/currency';
+import { parseDepositAmount } from '../lib/goalDeposits';
 import { useSettings } from '../contexts/SettingsContext';
-import { radii, spacing } from '../lib/theme';
+import { radii, spacing, formInput } from '../lib/theme';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 
 // ----------------------------------------------------------------------------
 // GoalForm — inline form for creating or editing a Goal.
 //
 // Field visibility depends on `kind`:
-//   save       → linkedAssetIds picker, optional deadline
+//   save       → how it counts money, then optional deadline
+//                  added:  optional "Add money now" (new goals)
+//                  linked: account / asset pickers + "also add money" switch
 //   spend_cap  → linkedCategoryIds picker, startDate, deadline
+//
+// onSubmit gets the goal values plus `startEntry` ({ amount, accountId } or
+// null): money to add right after a new goal is saved.
 // ----------------------------------------------------------------------------
 
-const EMOJI_SUGGESTIONS = [
-  '🎯', '💰', '🏠', '🚗', '✈️', '🎓', '💍', '🚨', '🍰', '💻', '🧾', '📱',
-];
+const KIND_TILES = {
+  save: { title: 'Save up', detail: 'Put money toward it' },
+  spend_cap: { title: 'Spend less', detail: 'Cap some categories' },
+};
 
 export default function GoalForm({
   initialValues = null,
@@ -44,6 +57,10 @@ export default function GoalForm({
   totalAssetCount = null,
   totalAccountCount = null,
   expenseCategories = [],
+  // [{ account, free }] — accounts money can be set aside from (Add money now)
+  sources = [],
+  // account ids holding money set aside for any goal; they can't be linked whole
+  setAsideAccountIds = null,
   submitLabel = 'Save goal',
   onSubmit,
   onCancel,
@@ -52,19 +69,29 @@ export default function GoalForm({
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const { baseCurrency } = useSettings();
-  const isEdit = !!initialValues;
 
   const [kind, setKind]       = useState(initialValues?.kind ?? 'save');
   const [name, setName]       = useState(initialValues?.name ?? '');
   const [emoji, setEmoji]     = useState(initialValues?.emoji ?? '🎯');
+  const [icon, setIcon]       = useState(goalIconName(initialValues ?? { emoji: '🎯' }));
   const [amount, setAmount]   = useState(
     initialValues ? String(initialValues.targetAmount ?? '') : '',
   );
 
-  const [linkedAssetIds, setLinkedAssetIds] = useState(
-    initialValues?.linkedAssetIds ?? [],
-  );
-  const [pendingAccountIds, setPendingAccountIds] = useState([]);
+  // `assets` is the picker list (non-account assets). `allAssets` holds every
+  // Net Worth row so an old account-mirror link can be read as its account.
+  const assetsForLookup = allAssets ?? assets;
+
+  // Goals link accounts by account id (see lib/goals.js linkedAccountIds).
+  // An older goal may still hold the account's mirror asset id; read it as
+  // the account so the chip shows selected and saving converts it.
+  const [initialLinks] = useState(() => migrateGoalAccountLinks({
+    kind: 'save',
+    linkedAssetIds: initialValues?.linkedAssetIds ?? [],
+    linkedAccountIds: initialValues?.linkedAccountIds ?? [],
+  }, assetsForLookup));
+  const [linkedAssetIds, setLinkedAssetIds] = useState(initialLinks.linkedAssetIds ?? []);
+  const [linkedAccountIds, setLinkedAccountIds] = useState(initialLinks.linkedAccountIds ?? []);
   const [linkedCategoryIds, setLinkedCategoryIds] = useState(
     initialValues?.linkedCategoryIds ?? [],
   );
@@ -81,6 +108,21 @@ export default function GoalForm({
 
   const [error, setError] = useState(null);
 
+  const isNew = !initialValues?.id;
+  const [countMode, setCountMode] = useState(
+    initialValues?.kind === 'save' || !initialValues ? (initialValues?.countMode ?? (isNew ? 'added' : goalCountMode(initialValues))) : 'added',
+  );
+  // Money already added to this goal keeps counting, so the switch can't be
+  // turned off while there is some.
+  const addedSoFar = goalAddedTotal(initialValues ?? {});
+  const [allowExtra, setAllowExtra] = useState(
+    initialValues?.allowExtra === true || addedSoFar > 0 || isNew,
+  );
+  const [startText, setStartText] = useState('');
+  const [startAccountId, setStartAccountId] = useState(null);
+  const startSource = sources.find((x) => x.account.id === startAccountId) ?? sources[0] ?? null;
+  const money = (n) => formatMoneyDisplay(n, baseCurrency, { exact: true });
+
   // When user switches kind, drop the OTHER kind's linked selection so
   // saving doesn't accidentally carry a stale value through normalization.
   //
@@ -96,74 +138,45 @@ export default function GoalForm({
       return;
     }
     if (kind === 'save')      setLinkedCategoryIds([]);
-    if (kind === 'spend_cap') setLinkedAssetIds([]);
+    if (kind === 'spend_cap') {
+      setLinkedAssetIds([]);
+      setLinkedAccountIds([]);
+      setStartDate((current) => current ?? new Date());
+    }
   }, [kind]);
-
-  const meta = KIND_META[kind];
-
-  // `assets` is the picker list (non-account assets). `allAssets` holds every
-  // Net Worth row so account chips can resolve linkedAccountId → asset id.
-  const assetsForLookup = allAssets ?? assets;
 
   const otherAssets = useMemo(
     () => assets.filter((asset) => !asset.linkedAccountId),
     [assets],
   );
 
-  // AccountNetWorthSync creates a mirrored asset shortly after a new account
-  // is saved — resolve pending picks once that asset lands.
-  useEffect(() => {
-    if (pendingAccountIds.length === 0) return;
-    const resolvedAssetIds = [];
-    const stillPending = [];
-    for (const accountId of pendingAccountIds) {
-      const assetId = assetIdForLinkedAccount(assetsForLookup, accountId);
-      if (assetId) resolvedAssetIds.push(assetId);
-      else stillPending.push(accountId);
-    }
-    if (resolvedAssetIds.length > 0) {
-      setLinkedAssetIds((ids) => [...new Set([...ids, ...resolvedAssetIds])]);
-    }
-    if (stillPending.length !== pendingAccountIds.length) {
-      setPendingAccountIds(stillPending);
-    }
-  }, [assetsForLookup, pendingAccountIds]);
-
   const toggle = (list, setList, id) =>
     setList(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
-  const toggleAccount = (accountId) => {
-    const assetId = assetIdForLinkedAccount(assetsForLookup, accountId);
-    if (assetId) {
-      toggle(linkedAssetIds, setLinkedAssetIds, assetId);
-      return;
-    }
-    setPendingAccountIds((ids) => (
-      ids.includes(accountId) ? ids.filter((id) => id !== accountId) : [...ids, accountId]
-    ));
-  };
+  const linkableAccounts = setAsideAccountIds
+    ? accounts.filter((a) => !setAsideAccountIds.has(a.id) || linkedAccountIds.includes(a.id))
+    : accounts;
+  const blockedCount = accounts.length - linkableAccounts.length;
 
-  const isAccountSelected = (accountId) => {
-    const assetId = assetIdForLinkedAccount(assetsForLookup, accountId);
-    return pendingAccountIds.includes(accountId)
-      || (assetId != null && linkedAssetIds.includes(assetId));
-  };
+  const toggleAccount = (accountId) => toggle(linkedAccountIds, setLinkedAccountIds, accountId);
+  const isAccountSelected = (accountId) => linkedAccountIds.includes(accountId);
 
   const handleSubmit = () => {
-    const target = Number(amount);
+    const target = Number(String(amount).replace(/,/g, ''));
     if (!name.trim()) return setError('Give your goal a name.');
     if (!isFinite(target) || target <= 0) return setError('Enter a positive target.');
 
-    const resolvedAssetIds = pendingAccountIds
-      .map((accountId) => assetIdForLinkedAccount(assetsForLookup, accountId))
-      .filter(Boolean);
-    const allLinkedAssetIds = [...new Set([...linkedAssetIds, ...resolvedAssetIds])];
-
-    if (kind === 'save' && allLinkedAssetIds.length === 0) {
-      if (pendingAccountIds.length > 0) {
-        return setError('This account is still syncing to Net Worth. Wait a moment and try again.');
-      }
-      return setError('Pick at least one account or Net Worth asset to track progress.');
+    if (kind === 'save' && countMode === 'linked' && linkedAssetIds.length === 0 && linkedAccountIds.length === 0) {
+      return setError('Pick at least one account or asset to link, or choose "Money I add".');
+    }
+    let startEntry = null;
+    if (kind === 'save' && countMode === 'added' && isNew && startText.trim()) {
+      const amt = parseDepositAmount(startText);
+      const problem = goalEntryError({
+        type: 'add', amount: amt, accountId: startSource?.account.id, goal: {}, free: startSource?.free ?? 0,
+      });
+      if (problem) return setError(problem);
+      startEntry = { amount: amt, accountId: startSource.account.id };
     }
     if (kind === 'spend_cap' && linkedCategoryIds.length === 0) {
       return setError('Pick at least one expense category to cap.');
@@ -178,69 +191,44 @@ export default function GoalForm({
     onSubmit({
       kind,
       name: name.trim(),
-      emoji,
+      emoji: GOAL_ICONS.find((item) => item.name === icon)?.emoji ?? emoji,
+      icon,
       targetAmount: target,
       deadline: deadline ? deadline.toISOString() : null,
       startDate: startDate ? startDate.toISOString() : null,
-      linkedAssetIds: allLinkedAssetIds,
+      linkedAssetIds: kind === 'save' && countMode === 'linked' ? linkedAssetIds : [],
+      linkedAccountIds: kind === 'save' && countMode === 'linked' ? linkedAccountIds : [],
       linkedCategoryIds,
+      countMode: kind === 'save' ? countMode : undefined,
+      allowExtra: kind === 'save' && countMode === 'linked' ? (allowExtra || addedSoFar > 0) : false,
       active: initialValues?.active !== false,
+      startEntry,
     });
   };
 
   return (
-    <View style={styles.card}>
-      {/* Kind selector — locked in edit mode */}
-      {lockKind ? (
-        <>
-          <Text style={styles.label}>Kind (locked)</Text>
-          <View style={styles.kindLocked}>
-            <AppIcon
-              name={meta.icon}
-              size={20}
-              color={meta.color}
-              strokeWidth={2}
-              style={styles.kindEmoji}
-            />
-            <Text style={styles.kindLabel}>{meta.label}</Text>
-          </View>
-        </>
-      ) : (
-        <>
-          <Text style={styles.label}>What kind of goal?</Text>
-          <View style={styles.kindGrid}>
-            {KINDS.map((k) => {
-              const m = KIND_META[k];
-              const active = k === kind;
-              return (
-                <TouchableOpacity
-                  key={k}
-                  onPress={() => setKind(k)}
-                  style={[styles.kindTile, active && styles.kindTileActive]}
-                  activeOpacity={0.7}
-                >
-                  <AppIcon
-                    name={m.icon}
-                    size={22}
-                    color={active ? themeColors.accent.primary : m.color}
-                    strokeWidth={2}
-                    style={styles.kindEmoji}
-                  />
-                  <Text
-                    style={[
-                      styles.kindLabel,
-                      active && { color: themeColors.accent.primary },
-                    ]}
-                  >
-                    {m.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-          <Text style={styles.helper}>{meta.helper}</Text>
-        </>
-      )}
+    <View>
+      {/* Kind selector — only the current kind when it cannot change */}
+      <Text style={styles.label}>What kind of goal?</Text>
+      <View style={styles.kindGrid}>
+        {(lockKind ? [kind] : KINDS).map((k) => {
+          const active = k === kind;
+          return (
+            <TouchableOpacity
+              key={k}
+              onPress={() => setKind(k)}
+              disabled={lockKind}
+              style={[styles.kindTile, active && styles.kindTileActive]}
+              activeOpacity={0.7}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: active }}
+            >
+              <Text style={[styles.kindLabel, active && styles.kindLabelActive]}>{KIND_TILES[k].title}</Text>
+              <Text style={styles.kindDetail}>{KIND_TILES[k].detail}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
 
       {kind === 'spend_cap' && (
         <Text style={styles.budgetHint}>
@@ -263,45 +251,134 @@ export default function GoalForm({
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.emojiRow}
+        contentContainerStyle={styles.iconRow}
       >
-        {EMOJI_SUGGESTIONS.map((e) => {
-          const active = e === emoji;
+        {GOAL_ICONS.map((item) => {
+          const active = item.name === icon;
           return (
             <TouchableOpacity
-              key={e}
-              onPress={() => setEmoji(e)}
-              style={[styles.emojiChip, active && styles.emojiChipActive]}
+              key={item.name}
+              onPress={() => {
+                setIcon(item.name);
+                setEmoji(item.emoji);
+              }}
+              style={[styles.iconTile, active && styles.iconTileActive]}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: active }}
+              accessibilityLabel={item.label}
             >
-              <Text style={styles.emojiChipText}>{e}</Text>
+              <AppIcon
+                name={item.name}
+                size={20}
+                color={active ? themeColors.accent.primary : themeColors.text.secondary}
+              />
             </TouchableOpacity>
           );
         })}
       </ScrollView>
 
-      <Text style={styles.label}>Target amount ({currencyMeta(baseCurrency).symbol})</Text>
+      <Text style={styles.label}>Target amount</Text>
       <AmountCalculatorButton value={amount} onChangeText={setAmount}>
-        <TextInput
-          style={styles.input}
-          value={amount}
-          onChangeText={setAmount}
-          keyboardType="decimal-pad"
-          placeholder="e.g. 500000"
-          placeholderTextColor={themeColors.text.muted}
-        />
+        <View style={styles.amountField}>
+          <Text style={styles.amountSymbol}>{currencyMeta(baseCurrency).symbol}</Text>
+          <TextInput
+            style={styles.amountInput}
+            value={amount}
+            onChangeText={setAmount}
+            keyboardType="decimal-pad"
+            placeholder="500000"
+            placeholderTextColor={themeColors.text.muted}
+            accessibilityLabel="Target amount"
+          />
+        </View>
       </AmountCalculatorButton>
       {kind === 'save' && (
         <>
+          <Text style={styles.label}>How should this goal count money?</Text>
+          {[
+            ['added', 'Money I add', 'Add money whenever you can, from any account. It stays there, set aside for this goal.'],
+            ['linked', 'Whole accounts I link', 'The full balance of the accounts you pick counts, like EPF or NPS for retirement.'],
+          ].map(([mode, title, detail]) => {
+            const on = countMode === mode;
+            return (
+              <TouchableOpacity
+                key={mode}
+                onPress={() => { setCountMode(mode); setError(null); }}
+                style={[styles.modeCard, on && styles.modeCardOn]}
+                activeOpacity={0.7}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: on }}
+              >
+                <View style={[styles.radio, on && styles.radioOn]} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[styles.kindLabel, on && styles.kindLabelActive]}>{title}</Text>
+                  <Text style={styles.kindDetail}>{detail}</Text>
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+          {!isNew && countMode === 'added' && goalCountMode(initialValues) === 'linked' ? (
+            <Text style={styles.budgetHint}>The linked accounts stop counting. Only money you add counts from now on.</Text>
+          ) : null}
+        </>
+      )}
+
+      {kind === 'save' && countMode === 'added' && isNew && (
+        <View style={styles.startBox}>
+          <Text style={styles.startTitle}>Add money now <Text style={styles.kindDetail}>(optional)</Text></Text>
+          <View style={styles.amountField}>
+            <Text style={styles.amountSymbol}>{currencyMeta(baseCurrency).symbol}</Text>
+            <TextInput
+              style={styles.amountInput}
+              value={startText}
+              onChangeText={(v) => { setStartText(v); setError(null); }}
+              keyboardType="decimal-pad"
+              placeholder="0"
+              placeholderTextColor={themeColors.text.muted}
+              accessibilityLabel="Add money now"
+            />
+          </View>
+          {sources.length > 0 ? (
+            <>
+              <Text style={styles.startFrom}>From</Text>
+              <View style={styles.chipWrap}>
+                {sources.map(({ account, free }) => {
+                  const active = startSource?.account.id === account.id;
+                  return (
+                    <TouchableOpacity
+                      key={account.id}
+                      onPress={() => setStartAccountId(account.id)}
+                      style={[styles.chip, active && styles.chipActive]}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: active }}
+                    >
+                      <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                        {account.label} · {money(Math.max(0, free))} free
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </>
+          ) : (
+            <Text style={styles.kindDetail}>Add an account first to set money aside from it.</Text>
+          )}
+          <Text style={styles.kindDetail}>The money stays in that account, set aside for this goal, so it still matches your bank.</Text>
+        </View>
+      )}
+
+      {kind === 'save' && countMode === 'linked' && (
+        <>
           <Text style={styles.label}>Bank accounts</Text>
-          {accounts.length === 0 ? (
+          {linkableAccounts.length === 0 ? (
             <Text style={styles.emptyHint}>
               {(totalAccountCount ?? 0) > 0
-                ? 'Every account is already linked to another goal. Edit or archive that goal to free one.'
+                ? 'Every account is linked to another goal or holds money set aside for one.'
                 : 'Create an account below — it syncs to Net Worth and tracks this goal automatically.'}
             </Text>
           ) : (
             <View style={styles.chipWrap}>
-              {accounts.map((account) => {
+              {linkableAccounts.map((account) => {
                 const active = isAccountSelected(account.id);
                 return (
                   <TouchableOpacity
@@ -310,22 +387,28 @@ export default function GoalForm({
                     style={[styles.chip, active && styles.chipActive]}
                   >
                     <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                      {account.emoji ? `${account.emoji} ` : ''}{account.label}
+                      {account.label}
                     </Text>
                   </TouchableOpacity>
                 );
               })}
               <QuickAddPickerItem
                 kind="account"
-                onCreated={(account) => setPendingAccountIds((ids) => [...new Set([...ids, account.id])])}
+                onCreated={(account) => setLinkedAccountIds((ids) => [...new Set([...ids, account.id])])}
               />
             </View>
           )}
-          {accounts.length === 0 ? (
+          {blockedCount > 0 && linkableAccounts.length > 0 ? (
+            <Text style={[styles.kindDetail, { marginTop: 6 }]}>
+              {blockedCount === 1 ? 'One account holds' : `${blockedCount} accounts hold`} money set aside for goals, so
+              {blockedCount === 1 ? ' it' : ' they'} can't be linked whole. Take that money out first.
+            </Text>
+          ) : null}
+          {linkableAccounts.length === 0 ? (
             <View style={[styles.chipWrap, { marginTop: spacing.sm }]}>
               <QuickAddPickerItem
                 kind="account"
-                onCreated={(account) => setPendingAccountIds((ids) => [...new Set([...ids, account.id])])}
+                onCreated={(account) => setLinkedAccountIds((ids) => [...new Set([...ids, account.id])])}
               />
             </View>
           ) : null}
@@ -362,11 +445,30 @@ export default function GoalForm({
             </>
           ) : null}
 
-          {accounts.length === 0 && otherAssets.length === 0 && (totalAssetCount ?? 0) > 0 ? (
+          {linkableAccounts.length === 0 && otherAssets.length === 0 && (totalAssetCount ?? 0) > 0 ? (
             <Text style={[styles.emptyHint, { marginTop: spacing.sm }]}>
               Every Net Worth asset is already linked to another goal. Edit or archive that goal to free one.
             </Text>
           ) : null}
+
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.kindLabel}>Also let me add money from other accounts</Text>
+              <Text style={styles.kindDetail}>
+                {addedSoFar > 0
+                  ? `${money(addedSoFar)} is already added, so this stays on. Take it out to turn this off.`
+                  : 'For extra savings on top, like a bonus from your salary account.'}
+              </Text>
+            </View>
+            <Switch
+              value={allowExtra || addedSoFar > 0}
+              onValueChange={setAllowExtra}
+              disabled={addedSoFar > 0}
+              trackColor={{ false: themeColors.bg.surfaceAlt, true: themeColors.accent.primary }}
+              thumbColor={themeColors.text.onHero}
+              accessibilityLabel="Also let me add money from other accounts"
+            />
+          </View>
         </>
       )}
 
@@ -383,7 +485,7 @@ export default function GoalForm({
                   style={[styles.chip, active && styles.chipActive]}
                 >
                   <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                    {c.emoji}  {c.label}
+                    {c.label}
                   </Text>
                 </TouchableOpacity>
               );
@@ -400,9 +502,10 @@ export default function GoalForm({
             onPress={() => setShowStartPicker(true)}
             style={styles.dateChip}
           >
-            <Text style={styles.dateChipText}>
+            <Text style={[styles.dateChipText, !startDate && styles.datePlaceholder]}>
               {startDate ? formatDate(startDate) : 'Pick a start date'}
             </Text>
+            <AppIcon name="calendar" size={18} color={themeColors.text.muted} />
           </TouchableOpacity>
           {showStartPicker && (
             <DateTimePicker
@@ -419,16 +522,17 @@ export default function GoalForm({
       )}
 
       <Text style={styles.label}>
-        Deadline {kind === 'save' ? '(optional)' : '(when the window ends)'}
+        {kind === 'save' ? 'Target date (optional)' : 'End date'}
       </Text>
       <View style={styles.dateChipRow}>
         <TouchableOpacity
           onPress={() => setShowDeadlinePicker(true)}
           style={[styles.dateChip, { flex: 1 }]}
         >
-          <Text style={styles.dateChipText}>
-            {deadline ? formatDate(deadline) : 'Pick a deadline'}
+          <Text style={[styles.dateChipText, !deadline && styles.datePlaceholder]}>
+            {deadline ? formatDate(deadline) : 'Pick a date'}
           </Text>
+          <AppIcon name="calendar" size={18} color={themeColors.text.muted} />
         </TouchableOpacity>
         {deadline && (
           <TouchableOpacity
@@ -455,22 +559,10 @@ export default function GoalForm({
       {error && <Text style={styles.error}>{error}</Text>}
 
       <View style={styles.actions}>
-        {onCancel && (
-          <TouchableOpacity
-            onPress={onCancel}
-            style={[styles.btn, styles.btnGhost]}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.btnGhostText}>Cancel</Text>
-          </TouchableOpacity>
-        )}
-        <TouchableOpacity
-          onPress={handleSubmit}
-          style={[styles.btn, { backgroundColor: themeColors.accent.primary }]}
-          activeOpacity={0.8}
-        >
-          <Text style={styles.btnPrimaryText}>{submitLabel}</Text>
-        </TouchableOpacity>
+        {onCancel ? <AppButton variant="secondary" fullWidth={false} label="Cancel" onPress={onCancel} /> : null}
+        <View style={styles.submit}>
+          <AppButton label={submitLabel} onPress={handleSubmit} />
+        </View>
       </View>
     </View>
   );
@@ -485,125 +577,99 @@ function formatDate(d) {
 }
 
 const makeStyles = (c) => ({
-  card: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
   label: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: c.text.secondary,
-    marginTop: spacing.md,
-    marginBottom: spacing.xs,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  helper: {
-    fontSize: 12,
-    color: c.text.secondary,
-    lineHeight: 17,
-    marginTop: spacing.xs,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: c.text.muted,
+    marginTop: 14,
+    marginBottom: 6,
   },
   emptyHint: {
-    fontSize: 12,
-    color: c.text.muted,
-    fontStyle: 'italic',
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: c.text.secondary,
     padding: spacing.sm,
     backgroundColor: c.bg.surfaceAlt,
     borderRadius: radii.md,
   },
 
-  input: {
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: radii.md,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 15,
-    color: c.text.primary,
+  input: { ...formInput(c), minHeight: 50, paddingVertical: 0, fontWeight: '600' },
+  amountField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 50,
+    paddingLeft: 14,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
   },
+  amountSymbol: { fontSize: 16, fontWeight: '700', color: c.text.muted },
+  amountInput: { flex: 1, minWidth: 0, fontSize: 16, fontWeight: '600', color: c.text.primary, paddingVertical: 0 },
 
-  kindGrid: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
+  kindGrid: { flexDirection: 'row', gap: 10 },
   kindTile: {
     flex: 1,
-    borderWidth: 1.5,
+    padding: 12,
+    borderWidth: 1,
     borderColor: c.border.subtle,
-    borderRadius: radii.md,
-    padding: spacing.md,
-    alignItems: 'center',
-    backgroundColor: c.bg.surfaceAlt,
+    borderRadius: 18,
+    backgroundColor: c.bg.surface,
   },
   kindTileActive: {
+    borderWidth: 2,
+    padding: 11,
     borderColor: c.accent.primary,
-    backgroundColor: c.accent.primary + '15',
+    backgroundColor: c.accent.primarySoft,
   },
-  kindEmoji: { marginBottom: 2 },
-  kindLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.primary,
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  kindLocked: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    padding: spacing.md,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    borderRadius: radii.md,
-    backgroundColor: c.bg.surfaceAlt,
-  },
+  kindLabel: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  kindLabelActive: { color: c.accent.primary },
+  kindDetail: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
 
-  emojiRow: {
-    gap: 6,
-  },
-  emojiChip: {
+  iconRow: { gap: 10 },
+  iconTile: {
     width: 40,
     height: 40,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
     backgroundColor: c.bg.surfaceAlt,
   },
-  emojiChipActive: {
+  iconTileActive: {
+    borderWidth: 2,
     borderColor: c.accent.primary,
-    backgroundColor: c.accent.primary + '18',
+    backgroundColor: c.accent.primarySoft,
   },
-  emojiChipText: { fontSize: 20 },
 
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
+  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  modeCard: {
+    flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 12, marginBottom: 8,
+    borderWidth: 1, borderColor: c.border.subtle, borderRadius: 16, backgroundColor: c.bg.surface,
+  },
+  modeCardOn: { borderWidth: 2, padding: 11, borderColor: c.accent.primary, backgroundColor: c.accent.primarySoft },
+  radio: { width: 18, height: 18, borderRadius: 9, borderWidth: 2, borderColor: c.border.subtle, marginTop: 2 },
+  radioOn: { borderWidth: 5, borderColor: c.accent.primary },
+  startBox: {
+    marginTop: 8, padding: 12, gap: 8, borderRadius: 16,
+    borderWidth: 1, borderStyle: 'dashed', borderColor: c.border.subtle,
+  },
+  startTitle: { fontSize: 15, fontWeight: '700', color: c.text.primary },
+  startFrom: { fontSize: 12.5, fontWeight: '600', color: c.text.muted },
+  switchRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 14, padding: 12,
+    borderRadius: 16, borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface,
   },
   chip: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: radii.pill,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
+    backgroundColor: c.bg.surface,
   },
-  chipActive: {
-    backgroundColor: c.accent.primary,
-    borderColor: c.accent.primary,
-  },
-  chipInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
+  chipActive: { backgroundColor: c.accent.primarySoft, borderColor: c.accent.primary },
+  chipInner: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   assetTag: {
     paddingHorizontal: 6,
     paddingVertical: 2,
@@ -612,94 +678,32 @@ const makeStyles = (c) => ({
     borderWidth: 1,
     borderColor: c.border.subtle,
   },
-  assetTagActive: {
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    borderColor: 'rgba(255,255,255,0.35)',
-  },
-  assetTagText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: c.text.secondary,
-    letterSpacing: 0.2,
-  },
-  assetTagTextActive: {
-    color: c.text.onHero,
-  },
-  budgetHint: {
-    fontSize: 12,
-    lineHeight: 17,
-    color: c.text.secondary,
-    marginTop: 8,
-    marginBottom: 2,
-    fontStyle: 'italic',
-  },
-  chipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: c.text.secondary,
-  },
-  chipTextActive: {
-    color: c.text.inverse,
-  },
+  assetTagActive: { backgroundColor: c.bg.surface, borderColor: c.accent.primary },
+  assetTagText: { fontSize: 10, fontWeight: '800', color: c.text.secondary, letterSpacing: 0.2 },
+  assetTagTextActive: { color: c.accent.primary },
+  budgetHint: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary, marginTop: 8 },
+  chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
+  chipTextActive: { fontWeight: '700', color: c.accent.primary },
 
-  dateChipRow: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    alignItems: 'center',
-  },
+  dateChipRow: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
   dateChip: {
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: radii.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 50,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
   },
-  dateChipText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: c.text.primary,
-  },
-  clearBtn: {
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    backgroundColor: c.palette.n100,
-    borderRadius: radii.md,
-  },
-  clearBtnText: {
-    color: c.palette.n700,
-    fontSize: 12,
-    fontWeight: '700',
-  },
+  dateChipText: { fontSize: 16, fontWeight: '600', color: c.text.primary },
+  datePlaceholder: { fontWeight: '500', color: c.text.muted },
+  clearBtn: { paddingVertical: 8, paddingHorizontal: 12 },
+  clearBtnText: { color: c.accent.primary, fontSize: 13, fontWeight: '700' },
 
-  error: {
-    color: c.accent.expense,
-    fontSize: 12,
-    marginTop: spacing.sm,
-  },
+  error: { color: c.state.errorText, fontSize: 12.5, fontWeight: '600', marginTop: spacing.sm },
 
-  actions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: spacing.sm,
-    marginTop: spacing.lg,
-  },
-  btn: {
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    borderRadius: radii.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  btnGhost: { backgroundColor: c.palette.n100 },
-  btnGhostText: {
-    color: c.palette.n700,
-    fontWeight: '700',
-    fontSize: 14,
-  },
-  btnPrimaryText: {
-    color: c.text.inverse,
-    fontWeight: '700',
-    fontSize: 14,
-  },
+  actions: { flexDirection: 'row', gap: 10, marginTop: 20 },
+  submit: { flex: 1 },
 });

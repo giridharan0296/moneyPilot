@@ -5,6 +5,7 @@
   "scripts": {
     "start": "expo start",
     "start:go": "expo start --go",
+    "metro": "node scripts/metro.mjs",
     "android": "expo run:android",
     "ios": "expo run:ios",
     "test": "node --no-warnings --experimental-sqlite --import ./tests/register.mjs --test \"tests/**/*.test.js\""

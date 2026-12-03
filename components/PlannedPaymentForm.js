@@ -11,31 +11,31 @@
 
 import { useState } from 'react';
 import {
-  Platform,
-  ScrollView,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 
-import AmountCalculatorButton from './AmountCalculatorButton';
+import AppButton from './AppButton';
 import AppIcon from './AppIcon';
-import DateTimePicker from './DatePicker';
 import CategoryPicker from './CategoryPicker';
+import SegmentedControl from './SegmentedControl';
+import { AccountSelectField, CurrencyField, DateSelectField } from './FormFields';
 import { CATEGORY_SHEET_ENABLED } from '../constants';
 import { useSettings } from '../contexts/SettingsContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import NatureChips from './NatureChips';
 import { isNature, natureOfCategory } from '../lib/nature';
-import { PLANNED_TYPES, parseDayKey } from '../lib/plannedPayments';
+import { parseDayKey } from '../lib/plannedPayments';
+import { formInput, radii } from '../lib/theme';
 
-const TYPE_STYLE = {
-  income:     { icon: 'wallet',      color: '#059669' },
-  expense:    { icon: 'credit-card', color: '#dc2626' },
-  investment: { icon: 'bar-chart-2', color: '#6366f1' },
-};
+const TYPE_OPTIONS = [
+  { key: 'expense', label: 'Expense' },
+  { key: 'income', label: 'Income' },
+  { key: 'investment', label: 'Investment' },
+];
 
 export default function PlannedPaymentForm({
   initialValues,
@@ -45,7 +45,7 @@ export default function PlannedPaymentForm({
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const { categories, accounts } = useSettings();
+  const { categories, accounts, accountGroups } = useSettings();
   const { expenses, income, investments } = useTransactions();
 
   const [formError, setFormError] = useState(null);
@@ -63,9 +63,7 @@ export default function PlannedPaymentForm({
   const [dueDate, setDueDate] = useState(
     (initialValues?.dueDate && parseDayKey(initialValues.dueDate)) || new Date(),
   );
-  const [showPicker, setShowPicker] = useState(false);
 
-  const accent = TYPE_STYLE[type]?.color ?? themeColors.accent.primary;
   const typeCategories = categories[type] ?? [];
   const selectedCategory = typeCategories.find((c) => c.id === categoryId) ?? null;
   const subCategories = selectedCategory?.subCategories ?? [];
@@ -74,12 +72,6 @@ export default function PlannedPaymentForm({
     setType(next);
     setCategoryId(categories[next]?.[0]?.id ?? null);
     setSubCategoryId(null);
-  };
-
-  const handleDateChange = (event, selected) => {
-    setShowPicker(Platform.OS === 'ios');
-    if (event.type === 'dismissed') return;
-    if (selected) setDueDate(selected);
   };
 
   const handleSubmit = () => {
@@ -102,10 +94,9 @@ export default function PlannedPaymentForm({
 
   const chip = (selected) => [
     styles.chip,
-    selected && { backgroundColor: accent, borderColor: accent },
+    selected && { backgroundColor: themeColors.accent.primarySoft, borderColor: themeColors.accent.primary },
   ];
   const chipText = (selected) => [styles.chipText, selected && styles.chipTextSelected];
-
   return (
     <View style={styles.root}>
       {formError ? (
@@ -116,59 +107,19 @@ export default function PlannedPaymentForm({
       ) : null}
 
       <Text style={styles.label}>Type</Text>
-      <View style={styles.chipRow}>
-        {PLANNED_TYPES.map((t) => {
-          const selected = t.id === type;
-          const meta = TYPE_STYLE[t.id];
-          return (
-            <TouchableOpacity
-              key={t.id}
-              onPress={() => changeType(t.id)}
-              activeOpacity={0.7}
-              style={[
-                styles.chip,
-                styles.chipWithIcon,
-                selected && { backgroundColor: meta.color, borderColor: meta.color },
-              ]}
-            >
-              <AppIcon name={meta.icon} size={13} color={selected ? '#fff' : meta.color} strokeWidth={2.2} />
-              <Text style={chipText(selected)}>{t.label}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      <SegmentedControl options={TYPE_OPTIONS} value={type} onChange={changeType} />
 
       <Text style={styles.label}>Amount</Text>
-      <AmountCalculatorButton value={amount} onChangeText={setAmount}>
-        <TextInput
-          style={styles.input}
-          value={amount}
-          onChangeText={(v) => {
-            setAmount(v);
-            if (formError) setFormError(null);
-          }}
-          keyboardType="decimal-pad"
-          placeholder="0.00"
-          placeholderTextColor={themeColors.text.muted}
-        />
-      </AmountCalculatorButton>
+      <CurrencyField
+        value={amount}
+        onChangeText={(v) => {
+          setAmount(v);
+          if (formError) setFormError(null);
+        }}
+      />
 
       <Text style={styles.label}>Due date</Text>
-      <TouchableOpacity onPress={() => setShowPicker(true)} activeOpacity={0.7} style={styles.dateChip}>
-        <AppIcon name="calendar" size={16} color={themeColors.text.primary} strokeWidth={2} />
-        <Text style={styles.dateChipText}>
-          {dueDate.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })}
-        </Text>
-        <Text style={styles.dateChipHint}>Tap to change</Text>
-      </TouchableOpacity>
-      {showPicker && (
-        <DateTimePicker
-          value={dueDate}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={handleDateChange}
-        />
-      )}
+      <DateSelectField value={dueDate} onChange={setDueDate} accessibilityLabel="Due date" />
 
       {CATEGORY_SHEET_ENABLED ? (
         <CategoryPicker
@@ -177,7 +128,8 @@ export default function PlannedPaymentForm({
           categoryId={categoryId}
           subCategoryId={subCategoryId}
           usage={type === 'expense' ? expenses : type === 'income' ? income : investments}
-          accentColor={accent}
+          accentColor={themeColors.accent.primary}
+          showQuick={false}
           onSelectCategory={(id) => { setCategoryId(id); setSubCategoryId(null); }}
           onSelectSub={(id) => setSubCategoryId(id)}
           onSelectPair={(catId, subId) => { setCategoryId(catId); setSubCategoryId(subId); }}
@@ -196,7 +148,7 @@ export default function PlannedPaymentForm({
               activeOpacity={0.7}
               style={chip(c.id === categoryId)}
             >
-              <Text style={chipText(c.id === categoryId)}>{c.emoji} {c.label}</Text>
+              <Text style={chipText(c.id === categoryId)}>{c.label}</Text>
             </TouchableOpacity>
           ))}
         </View>
@@ -213,7 +165,7 @@ export default function PlannedPaymentForm({
                 activeOpacity={0.7}
                 style={chip(s.id === subCategoryId)}
               >
-                <Text style={chipText(s.id === subCategoryId)}>{s.emoji} {s.label}</Text>
+                <Text style={chipText(s.id === subCategoryId)}>{s.label}</Text>
               </TouchableOpacity>
             ))}
           </View>
@@ -232,45 +184,29 @@ export default function PlannedPaymentForm({
       )}
 
       <Text style={styles.label}>Account</Text>
-      {accounts.length === 0 ? (
-        <Text style={styles.empty}>No accounts — add one in Settings.</Text>
-      ) : (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRowScroll}>
-          {accounts.map((a) => (
-            <TouchableOpacity
-              key={a.id}
-              onPress={() => setAccountId(a.id)}
-              activeOpacity={0.7}
-              style={chip(a.id === accountId)}
-            >
-              <Text style={chipText(a.id === accountId)}>{a.emoji} {a.label}</Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-      )}
+      <AccountSelectField
+        accounts={accounts}
+        accountGroups={accountGroups}
+        selectedId={accountId}
+        onSelect={setAccountId}
+      />
 
       <Text style={styles.label}>Note (optional)</Text>
       <TextInput
         style={styles.input}
         value={note}
         onChangeText={setNote}
-        placeholder="e.g. Car insurance premium"
+        placeholder="e.g. Term insurance renewal"
         placeholderTextColor={themeColors.text.muted}
       />
 
+      <Text style={styles.footnote}>This shows in your Cash flow forecast until it is settled.</Text>
+
       <View style={styles.buttonRow}>
-        {onCancel && (
-          <TouchableOpacity onPress={onCancel} style={[styles.submitBtn, styles.cancelBtn]} activeOpacity={0.7}>
-            <Text style={styles.cancelBtnText}>Cancel</Text>
-          </TouchableOpacity>
-        )}
-        <TouchableOpacity
-          onPress={handleSubmit}
-          style={[styles.submitBtn, { backgroundColor: accent }]}
-          activeOpacity={0.8}
-        >
-          <Text style={styles.submitBtnText}>{submitLabel}</Text>
-        </TouchableOpacity>
+        {onCancel ? <AppButton variant="secondary" fullWidth={false} label="Cancel" onPress={onCancel} /> : null}
+        <View style={styles.buttonMain}>
+          <AppButton label={submitLabel} onPress={handleSubmit} />
+        </View>
       </View>
     </View>
   );
@@ -282,62 +218,34 @@ const makeStyles = (c) => ({
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
-    backgroundColor: c.state.errorBg,
-    borderRadius: 10,
+    backgroundColor: c.state.errorSurface,
+    borderRadius: radii.md,
     paddingHorizontal: 12,
     paddingVertical: 10,
     marginTop: 4,
   },
-  errorText: { flex: 1, fontSize: 13, lineHeight: 18, fontWeight: '600', color: c.state.errorFg },
+  errorText: { flex: 1, fontSize: 13, lineHeight: 18, fontWeight: '600', color: c.state.errorSurfaceText },
   label: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
-    color: c.text.secondary,
+    color: c.text.muted,
     marginTop: 14,
     marginBottom: 6,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
   },
-  input: {
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 16,
-    color: c.text.primary,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
+  input: { ...formInput(c), minHeight: 50, paddingVertical: 0, fontWeight: '600' },
+  footnote: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary, marginTop: 14, paddingHorizontal: 4 },
   chipRow: { paddingVertical: 4, gap: 8, flexDirection: 'row', flexWrap: 'wrap' },
-  chipRowScroll: { paddingVertical: 4, gap: 8, flexDirection: 'row' },
   chip: {
     paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 20,
-    backgroundColor: c.bg.surfaceAlt,
+    borderRadius: radii.pill,
+    backgroundColor: c.bg.surface,
     borderWidth: 1,
     borderColor: c.border.subtle,
   },
-  chipWithIcon: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
-  chipTextSelected: { color: c.text.onHero },
-  empty: { fontSize: 12, color: c.text.muted, fontStyle: 'italic', paddingVertical: 8 },
-  dateChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  dateChipText: { flex: 1, fontSize: 15, fontWeight: '600', color: c.text.primary },
-  dateChipHint: { fontSize: 11, color: c.text.muted },
-  buttonRow: { flexDirection: 'row', gap: 10, marginTop: 18 },
-  submitBtn: { flex: 1, borderRadius: 10, paddingVertical: 13, alignItems: 'center' },
-  submitBtnText: { color: c.text.onHero, fontSize: 15, fontWeight: '700' },
-  cancelBtn: { backgroundColor: c.bg.surfaceAlt },
-  cancelBtnText: { color: c.text.secondary, fontSize: 15, fontWeight: '700' },
+  chipTextSelected: { fontWeight: '700', color: c.accent.primary },
+  empty: { fontSize: 12.5, color: c.text.muted, paddingVertical: 8 },
+  buttonRow: { flexDirection: 'row', gap: 10, marginTop: 20 },
+  buttonMain: { flex: 1 },
 });

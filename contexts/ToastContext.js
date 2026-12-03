@@ -356,9 +356,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  closeText: {
-    fontSize: 14,
-    fontWeight: '700',
-    opacity: 0.7,
-  },
 });

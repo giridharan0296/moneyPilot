@@ -7,7 +7,7 @@ import { withAlpha } from '../lib/colorAlpha';
 import { radii, spacing } from '../lib/theme';
 
 /**
- * Shared navigation row — More menu, Settings hub, Plans chooser.
+ * Shared navigation row — Menu, Settings hub, Plan tab.
  *
  * Standalone (default): its own bordered card.
  * `grouped`: no card chrome — put several inside one bordered container
@@ -51,8 +51,8 @@ export default function MenuRow({
       accessibilityLabel={badgeLabel ? `${title}, ${badgeLabel} need attention` : title}
       accessibilityHint={accessibilityHint ?? description}
     >
-      <View style={[styles.iconBadge, { backgroundColor: withAlpha(accent, 0.1) }]}>
-        <AppIcon name={icon} size={19} color={accent} strokeWidth={2.1} />
+      <View style={[styles.iconBadge, { backgroundColor: withAlpha(accent, 0.12) }]}>
+        <AppIcon name={icon} size={20} color={accent} strokeWidth={2} />
       </View>
       <View style={styles.body}>
         <Text style={styles.title}>{title}</Text>
@@ -82,11 +82,11 @@ const makeStyles = (c) => ({
     alignItems: 'center',
     gap: spacing.md,
     paddingVertical: spacing.md,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: 14,
   },
   card: {
     backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
     marginBottom: spacing.sm,
@@ -94,24 +94,24 @@ const makeStyles = (c) => ({
   divider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
   group: {
     backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
     overflow: 'hidden',
   },
   iconBadge: {
-    width: 38,
-    height: 38,
-    borderRadius: radii.md,
+    width: 40,
+    height: 40,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
   },
   body: { flex: 1, minWidth: 0 },
   title: { fontSize: 15, fontWeight: '600', color: c.text.primary },
-  description: { fontSize: 12, lineHeight: 17, color: c.text.secondary, marginTop: 2 },
+  description: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary, marginTop: 2 },
   countBadge: {
     minWidth: 20,
-    height: 20,
+    minHeight: 20,
     borderRadius: radii.pill,
     paddingHorizontal: 6,
     alignItems: 'center',

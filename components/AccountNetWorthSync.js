@@ -67,7 +67,7 @@ export default function AccountNetWorthSync() {
       const rawBalance = Number(balances.get(account.id)) || 0;
       const balance = Math.max(0, rawBalance);
       const overdraft = Math.max(0, -rawBalance);
-      const name = `${account.emoji ? `${account.emoji} ` : ''}${account.label}`.trim();
+      const name = String(account.label ?? '').trim();
       const currency = account.currency ?? null;
       const rate = lookupRateOrOne(fxRates, currency ?? baseCurrency, baseCurrency);
       const isForeign = currency && currency !== baseCurrency;

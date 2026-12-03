@@ -4,6 +4,7 @@ import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { toAbsoluteUri } from '../lib/voiceNotes';
 import AppIcon from './AppIcon';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { radii } from '../lib/theme';
 
 // ----------------------------------------------------------------------------
 // VoicePlayer — tap to play, tap again to pause. Auto-rewinds when the
@@ -117,7 +118,7 @@ const makeStyles = (c) => ({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 10,
+    borderRadius: radii.md,
     borderWidth: 1,
     borderColor: c.border.subtle,
     padding: 8,
@@ -142,7 +143,7 @@ const makeStyles = (c) => ({
     overflow: 'hidden',
   },
   // Blue progress fill — brand accent that reads on both themes.
-  progressFill: { height: 4, backgroundColor: '#2563eb' },
+  progressFill: { height: 4, backgroundColor: c.accent.primary },
   timerText: {
     fontSize: 11,
     color: c.text.secondary,
@@ -151,7 +152,7 @@ const makeStyles = (c) => ({
   smallBtn: {
     width: 32,
     height: 32,
-    borderRadius: 16,
+    borderRadius: radii.xl,
     backgroundColor: c.bg.surface,
     borderWidth: 1,
     borderColor: c.border.subtle,
@@ -169,8 +170,8 @@ const makeStyles = (c) => ({
     gap: 4,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 10,
-    backgroundColor: '#eef2ff',
+    borderRadius: radii.md,
+    backgroundColor: c.accent.investmentSoft,
   },
   pillIcon: { fontSize: 10, color: c.accent.investmentStrong },
   pillText: {

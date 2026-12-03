@@ -4,20 +4,23 @@ import {
   Animated,
   DeviceEventEmitter,
   PanResponder,
+  Pressable,
   ScrollView,
   SectionList,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
-import CategoryPieChart, { PieLegendList } from './CategoryPieChart';
 import { EmptyState } from './UiPrimitives';
-import DateFilterBar from './DateFilterBar';
+import MoneyFilterSheet from './MoneyFilterSheet';
+import MoneySummaryCard from './MoneySummaryCard';
+import { compareWithPreviousMonth, dailyHighlights, monthlySeries } from '../lib/transactionInsights';
 import TransactionDayHeader from './TransactionDayHeader';
 import EditTransactionModal from './EditTransactionModal';
 import AddTransactionModal from './AddTransactionModal';
 import VoicePlayer from './VoicePlayer';
 import AppIcon from './AppIcon';
+import CategoryIcon from './CategoryIcon';
 import PressableScale from './PressableScale';
 import { useDateFilter } from '../contexts/DateFilterContext';
 import { useSettings } from '../contexts/SettingsContext';
@@ -27,9 +30,8 @@ import { usePortfolio } from '../contexts/PortfolioContext';
 import { useNetWorth } from '../contexts/NetWorthContext';
 import { useToast } from '../contexts/ToastContext';
 import { useRecurring } from '../contexts/RecurringContext';
-import { useConfirmSheet } from '../contexts/ConfirmSheetContext';
 import { deleteVoiceNote } from '../lib/voiceNotes';
-import { radii, spacing, elevation, moneyText } from '../lib/theme';
+import { radii, spacing } from '../lib/theme';
 import { withAlpha } from '../lib/colorAlpha';
 import { isNature } from '../lib/nature';
 import {
@@ -42,6 +44,7 @@ import { formatSubCategoryLabel } from '../lib/categoryDisplay';
 import { findItemInDaySections, groupItemsByDay } from '../lib/transactionDayGroups';
 import { sortByCreatedAtDesc } from '../lib/transactionSort';
 import { buildRecurringRuleInput } from '../lib/recurring';
+import { clearPendingOpenAdd, takePendingOpenAdd } from '../lib/pendingOpenAdd';
 import { formatChitGrams, GOLD_CHIT_SUB_ID, isClosedGoldChitTx } from '../lib/goldChit';
 import {
   aggregateOpeningLots,
@@ -59,7 +62,7 @@ import {
 // ----------------------------------------------------------------------------
 // TransactionsList — the reusable "list of transactions of one type" screen.
 // Wraps: DateFilterBar, total card, chart, add form, and the actual list.
-// Row tap opens the edit modal; swipe left reveals Delete (with confirm).
+// Row tap opens the edit modal; swipe left reveals Delete (tap deletes, with Undo).
 //
 // Transaction data comes from TransactionsContext (single source of truth
 // across Dashboard / Expenses / Income / Investments / Import). This screen
@@ -89,7 +92,11 @@ const SWIPE_ACTION_WIDTH = 80;
 const SWIPE_THRESHOLD = 8;
 const SWIPE_ANGLE_BIAS = 1.5;
 
+const BAR_MAX_HEIGHT = 58;
+const MAX_CATEGORY_CHIPS = 6;
+
 export default function TransactionsList({
+  accountFilterId = null,
   type,
   amountPrefix = '-',
   amountColor,
@@ -97,6 +104,8 @@ export default function TransactionsList({
   copy = {},
   focusId = null,
   listHeaderPrefix = null,
+  // Investments: a link shown beside the filter on the "Invested so far" header.
+  sectionAction = null,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
@@ -152,7 +161,9 @@ export default function TransactionsList({
   // choice, not persisted across app launches; that mirrors how
   // DateFilter behaves for month/week jumps.
   const [brokerFilter, setBrokerFilter] = useState(null);
-  const [chartSelection, setChartSelection] = useState(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState(null);
+  const usesDailyBars = type === 'expense' || type === 'income';
 
   // Reset the broker filter whenever the list TYPE changes. In
   // practice this component is mounted per type (Expenses, Income,
@@ -174,7 +185,6 @@ export default function TransactionsList({
   } = useTransactions();
   const { showToast, showUndoableToast } = useToast();
   const { addRule } = useRecurring();
-  const { confirm } = useConfirmSheet();
 
   const items = listFor(type);
 
@@ -227,12 +237,20 @@ export default function TransactionsList({
   // screens are rendered as siblings, only one is focused at a time). The
   // event bus is one line to subscribe, one line to emit, no plumbing.
   useEffect(() => {
+    const open = (payload) => {
+      setAddPrefill(payload?.prefill ?? null);
+      setShowAdd(true);
+    };
+    // A request made before this list mounted (lib/pendingOpenAdd.js).
+    const waiting = takePendingOpenAdd(type);
+    if (waiting) open(waiting);
     const sub = DeviceEventEmitter.addListener(
       'transactions:openAdd',
       (payload) => {
         if (payload?.type !== type) return;
-        setAddPrefill(payload?.prefill ?? null);
-        setShowAdd(true);
+        if (waiting && payload === waiting) return;
+        clearPendingOpenAdd(type);
+        open(payload);
       },
     );
     return () => sub.remove();
@@ -242,9 +260,11 @@ export default function TransactionsList({
   const {
     filterByRange,
     label: rangeLabel,
-    isAllTime,
+    kind: dateKind,
+    range: dateRange,
     isInCurrentRange,
     showMonthOf,
+    setKind: setDateKind,
   } = useDateFilter();
   // Filter chain: date-window first, then broker (investment only).
   // Applied in this order so the "no results in this range" copy
@@ -259,7 +279,11 @@ export default function TransactionsList({
   // Always sort by createdAt DESC so "Recent" is newest-timestamp-first
   // even when a row's time was edited, or demo/import data wasn't
   // prepended in chronological order.
-  const dateFilteredItems = filterByRange(items);
+  const scopedItems = useMemo(
+    () => (accountFilterId ? items.filter((item) => item.accountId === accountFilterId) : items),
+    [items, accountFilterId],
+  );
+  const dateFilteredItems = filterByRange(scopedItems);
   const filteredItems = useMemo(() => {
     let list = (type === 'investment' && brokerFilter)
       ? dateFilteredItems.filter((tx) =>
@@ -271,8 +295,24 @@ export default function TransactionsList({
     if (type === 'investment') {
       list = list.filter((tx) => !isClosedGoldChitTx(tx));
     }
+    if (categoryFilter) {
+      list = list.filter((tx) => tx.categoryId === categoryFilter);
+    }
     return sortByCreatedAtDesc(list);
-  }, [dateFilteredItems, type, brokerFilter]);
+  }, [dateFilteredItems, type, brokerFilter, categoryFilter]);
+
+  // Biggest categories in the current period, for the filter chips.
+  const categoryChips = useMemo(() => {
+    const totals = new Map();
+    for (const item of dateFilteredItems) {
+      if (!item.categoryId) continue;
+      totals.set(item.categoryId, (totals.get(item.categoryId) ?? 0) + (baseAmountOf(item, fxRates, baseCurrency, 'amount') || 0));
+    }
+    return [...totals.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAX_CATEGORY_CHIPS)
+      .map(([id]) => ({ id, label: categories.find((c) => c.id === id)?.label ?? 'Unknown' }));
+  }, [dateFilteredItems, categories, fxRates, baseCurrency]);
 
   // KNOWN_BUGS #3: a `historicalOnly` row (units owned before tracking
   // started — see TransactionForm's "Historical only" entry type) never
@@ -283,6 +323,75 @@ export default function TransactionsList({
   const flowAmount = (item) => (
     item.historicalOnly ? 0 : baseAmountOf(item, fxRates, baseCurrency, 'amount')
   );
+
+  const highlights = useMemo(
+    () => dailyHighlights(filteredItems, flowAmount, { range: dateRange }),
+    [filteredItems, dateRange, fxRates, baseCurrency],
+  );
+  // Investments: brokers that appear in the period, for the filter sheet.
+  const investBrokerOptions = useMemo(() => {
+    if (type !== 'investment') return [];
+    const seen = new Set();
+    let hasUnassigned = false;
+    for (const it of dateFilteredItems) {
+      if (it.brokerId) seen.add(it.brokerId);
+      else hasUnassigned = true;
+    }
+    const present = filterBrokers.filter((b) => seen.has(b.id)).map((b) => ({ id: b.id, label: b.label }));
+    if (present.length === 0 && !hasUnassigned) return [];
+    return hasUnassigned ? [...present, { id: '__none__', label: 'No broker' }] : present;
+  }, [type, dateFilteredItems, filterBrokers]);
+  const investBrokerLabel = brokerFilter
+    ? (brokerFilter === '__none__' ? 'No broker' : filterBrokers.find((b) => b.id === brokerFilter)?.label ?? null)
+    : null;
+  const nowTime = Date.now();
+  const onCurrentMonth = dateKind === 'month' && dateRange != null
+    && nowTime >= dateRange.start.getTime() && nowTime < dateRange.end.getTime();
+  const investFiltersActive = type === 'investment' && (!onCurrentMonth || !!brokerFilter);
+
+  // The bar tapped for its date and amount. Cleared when the period changes.
+  // Keyed on the period's dates, not on `highlights`: that object is rebuilt
+  // on every render (the date-filtered list is a fresh array each time), so
+  // depending on it wiped the selection right after each tap — the bar only
+  // lit up while pressed and its amount never showed.
+  const [selectedBar, setSelectedBar] = useState(null);
+  const periodKey = `${dateRange?.start?.getTime?.() ?? ''}:${dateRange?.end?.getTime?.() ?? ''}`;
+  // Same for the income month bars (keyed on the month's start time).
+  const [selectedIncomeMonth, setSelectedIncomeMonth] = useState(null);
+  useEffect(() => { setSelectedBar(null); setSelectedIncomeMonth(null); }, [periodKey]);
+
+  const comparison = useMemo(() => {
+    if (!usesDailyBars || dateKind !== 'month') return null;
+    const result = compareWithPreviousMonth(scopedItems, flowAmount, dateRange);
+    return result ? { ...result, goodWhenUp: type === 'income' } : null;
+  }, [usesDailyBars, dateKind, dateRange, scopedItems, fxRates, baseCurrency, type]);
+
+  // The category that carried the biggest spending day (or month).
+  const biggestCategory = useMemo(() => {
+    if (type !== 'expense' || !highlights) return null;
+    const dayStart = highlights.biggest.time;
+    const startDate = new Date(dayStart);
+    const dayEnd = highlights.unit === 'month'
+      ? new Date(startDate.getFullYear(), startDate.getMonth() + 1, 1).getTime()
+      : new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + 1).getTime();
+    const totals = new Map();
+    for (const item of filteredItems) {
+      const when = new Date(item.createdAt).getTime();
+      if (when < dayStart || when >= dayEnd) continue;
+      totals.set(item.categoryId, (totals.get(item.categoryId) ?? 0) + flowAmount(item));
+    }
+    const top = [...totals.entries()].sort((a, b) => b[1] - a[1])[0];
+    return top ? (categories.find((c) => c.id === top[0])?.label ?? null) : null;
+  }, [type, highlights, filteredItems, categories, fxRates, baseCurrency]);
+
+  const incomeMonths = useMemo(() => {
+    if (type !== 'income') return null;
+    const series = monthlySeries(scopedItems, flowAmount);
+    const max = Math.max(...series.map((month) => month.amount));
+    if (max <= 0) return null;
+    const earning = series.filter((month) => month.amount > 0);
+    return { series, max, average: earning.reduce((sum, month) => sum + month.amount, 0) / earning.length };
+  }, [type, scopedItems, fxRates, baseCurrency]);
 
   const daySections = useMemo(
     () => groupItemsByDay(filteredItems, {
@@ -347,10 +456,6 @@ export default function TransactionsList({
     return slices.sort((a, b) => b.value - a.value);
   }, [filteredItems, categories, fxRates, baseCurrency, total, unknownCategory]);
 
-  useEffect(() => {
-    setChartSelection(null);
-  }, [rangeLabel, brokerFilter, filteredItems.length]);
-
   // ---- Handlers ----
   const handleAdd = (values) => {
     if (type === 'expense' && Array.isArray(values.splits) && values.splits.length > 0) {
@@ -388,9 +493,12 @@ export default function TransactionsList({
       currency: values.currency,
       fxRate: values.fxRate,
       amountInBase: values.amountInBase,
+      // A premium logged from an insurance policy stays tied to it.
+      ...(addPrefill?.policyId ? { policyId: addPrefill.policyId } : {}),
       // Only an explicit must / need / want pick is stored; otherwise the
       // category default applies when read (lib/nature.js).
       ...(type === 'expense' && isNature(values.nature) ? { nature: values.nature } : {}),
+      ...(type === 'expense' && values.isRefund ? { isRefund: true } : {}),
       // Include brokerId ONLY for investment rows. Passing it through
       // on expense/income would clutter backups with meaningless
       // undefined fields; keeping this branch explicit also makes the
@@ -674,7 +782,7 @@ export default function TransactionsList({
         if (!undone && audioFile) deleteVoiceNote(audioFile);
       }, UNDO_MS + 500);
 
-      const label = buildDeleteLabel(item, categories, unknownCategory);
+      const label = buildDeleteLabel(item, categories, unknownCategory, baseCurrency);
       showUndoableToast({
         message: `Deleted ${label}`,
         duration: UNDO_MS,
@@ -714,6 +822,7 @@ export default function TransactionsList({
     [
       addTransaction,
       addOpeningPosition,
+      baseCurrency,
       categories,
       cleanupOpeningForDeletedInvestment,
       deleteTransaction,
@@ -723,23 +832,17 @@ export default function TransactionsList({
     ],
   );
 
+  // Swipe, then tap Delete: the tap is the confirmation. The toast offers
+  // Undo for a few seconds.
   const handleQuickDelete = useCallback(
-    async (item) => {
-      if (!item) return;
-      const label = buildDeleteLabel(item, categories, unknownCategory);
-      const ok = await confirm({
-        title: 'Delete this entry?',
-        message: `${label}\n\nThis can be undone for a few seconds after deleting.`,
-        confirmLabel: 'Delete',
-        destructive: true,
-      });
-      if (ok) softDeleteWithUndo(item);
+    (item) => {
+      if (item) softDeleteWithUndo(item);
     },
-    [categories, confirm, softDeleteWithUndo, unknownCategory],
+    [softDeleteWithUndo],
   );
 
   // ---- Render helpers ----
-  const renderRow = ({ item }) => {
+  const renderRow = ({ item, index, section }) => {
     // Fall back to a SYNTHETIC "Unknown" category rather than an unrelated
     // real category (was: last-in-list). Sub-category is only ever resolved
     // against a REAL parent, so a stale sub reference automatically collapses
@@ -756,30 +859,36 @@ export default function TransactionsList({
     const rowCurrency = item.currency ?? baseCurrency;
     const rowIsForeign = isForeign(rowCurrency, baseCurrency);
     const rowBaseAmount = baseAmountOf(item, fxRates, baseCurrency, 'amount');
+    const named = item.note?.trim() || (type === 'investment' ? item.instrumentName : null) || null;
+    const rowTitle = named ?? cat.label;
+    const broker = type === 'investment' && item.brokerId ? brokers.find((b) => b.id === item.brokerId) : null;
+    const rowSubtitle = [
+      named ? cat.label : null,
+      acc?.label,
+      sub ? formatSubCategoryLabel(sub.label) : null,
+      item.recurringRuleId ? 'Repeating' : null,
+      item.isRefund ? 'Refund' : null,
+      broker ? `→ ${broker.label}` : null,
+    ].filter(Boolean).join(' · ');
     return (
       <SwipeableTransactionRow
+        // Remount when the row's place in its day group changes. Adding an
+        // entry turns the old top row into a middle row (corner radius and
+        // borders change on a clipping view that holds native-driven
+        // animated layers); on Android that left the card drawn empty until
+        // the app restarted. A fresh row has no stale clip to keep.
+        key={`${item.id}:${index === 0 ? 'f' : ''}${index === section.data.length - 1 ? 'l' : ''}`}
         onPress={() => setEditing(item)}
         onDelete={() => handleQuickDelete(item)}
-        deleteLabel={`Delete ${cat.label} ${formatMoneyCurrency(item.amount, rowCurrency)}`}
+        deleteLabel={`Delete ${cat.label} ${formatMoneyCurrency(Math.abs(item.amount), rowCurrency)}`}
         highlighted={highlighted}
+        first={index === 0}
+        last={index === section.data.length - 1}
       >
-          <Text style={styles.rowEmoji}>{cat.emoji}</Text>
+          <View style={styles.rowGlyph}><CategoryIcon category={cat} size={40} /></View>
           <View style={styles.rowMiddle}>
-            <Text style={styles.rowCategory}>{cat.label}</Text>
-            {sub && (
-              <Text style={styles.rowSubCategory}>
-                {sub.emoji} {formatSubCategoryLabel(sub.label)}
-              </Text>
-            )}
-            {item.note ? (
-              <Text style={styles.rowNote} numberOfLines={1}>
-                {item.note}
-              </Text>
-            ) : type === 'investment' && item.instrumentName ? (
-              <Text style={styles.rowNote} numberOfLines={1}>
-                {item.instrumentName}
-              </Text>
-            ) : null}
+            <Text style={styles.rowCategory} numberOfLines={1}>{rowTitle}</Text>
+            <Text style={styles.rowSubCategory} numberOfLines={1}>{rowSubtitle}</Text>
             {item.tags && item.tags.length > 0 && (
               <View style={styles.rowTagsRow}>
                 {item.tags.slice(0, 4).map((t) => (
@@ -792,41 +901,20 @@ export default function TransactionsList({
                 )}
               </View>
             )}
-            <View style={styles.rowMetaRow}>
-              {acc && (
-                <Text style={[styles.rowAccount, { color: acc.color }]}>
-                  {acc.emoji} {acc.label}
-                </Text>
-              )}
-              {/* Investment-only: show a small "→ Broker" badge when
-                  a broker was picked. Keeps the row's mental model
-                  consistent: "from ACCOUNT → to BROKER". Silently
-                  omitted for legacy rows without a brokerId. */}
-              {type === 'investment' && item.brokerId && (() => {
-                const broker = brokers.find((b) => b.id === item.brokerId);
-                if (!broker) return null;
-                return (
-                  <Text style={[styles.rowAccount, { color: broker.color }]}>
-                    {' → '}{broker.emoji} {broker.label}
-                  </Text>
-                );
-              })()}
-              {item.voiceNote?.file && (
-                <View style={styles.rowVoiceWrap}>
-                  {acc ? <Text style={styles.rowMetaDot}>·</Text> : null}
-                  <VoicePlayer voiceNote={item.voiceNote} compact />
-                </View>
-              )}
-            </View>
+            {item.voiceNote?.file ? (
+              <View style={styles.rowVoiceWrap}>
+                <VoicePlayer voiceNote={item.voiceNote} compact />
+              </View>
+            ) : null}
           </View>
           <View style={{ alignItems: 'flex-end' }}>
-            <Text style={[styles.rowAmount, { color: resolvedAmountColor }]}>
-              {amountPrefix}
-              {formatMoneyDisplay(item.amount, rowCurrency, { exact: true })}
+            <Text style={[styles.rowAmount, { color: item.isRefund ? themeColors.accent.income : resolvedAmountColor }]}>
+              {item.isRefund ? '+' : amountPrefix}
+              {formatMoneyDisplay(Math.abs(item.amount), rowCurrency, { exact: true })}
             </Text>
             {rowIsForeign && (
               <Text style={styles.rowAmountSub}>
-                ≈ {amountPrefix}{formatMoneyCurrency(rowBaseAmount, baseCurrency)}
+                ≈ {item.isRefund ? '+' : amountPrefix}{formatMoneyCurrency(Math.abs(rowBaseAmount), baseCurrency)}
               </Text>
             )}
             {item.subCategoryId === GOLD_CHIT_SUB_ID && item.chitWeightGrams > 0 && (
@@ -844,6 +932,24 @@ export default function TransactionsList({
   // on Android and web. Each modal owns its own KAV instead.
   return (
     <View style={styles.root}>
+      {type === 'investment' ? (
+        <MoneyFilterSheet
+          visible={filterOpen}
+          accountFields={[{
+            key: 'broker',
+            label: 'Broker',
+            allLabel: 'All brokers',
+            options: investBrokerOptions,
+            value: brokerFilter,
+            onChange: setBrokerFilter,
+          }]}
+          onClear={() => {
+            setDateKind('month');
+            setBrokerFilter(null);
+          }}
+          onClose={() => setFilterOpen(false)}
+        />
+      ) : null}
       <SectionList
         ref={listRef}
         sections={daySections}
@@ -855,7 +961,7 @@ export default function TransactionsList({
             subtitle={section.subtitle}
             total={section.total}
             baseCurrency={baseCurrency}
-            totalColor={resolvedAmountColor}
+            prefix={amountPrefix}
           />
         )}
         stickySectionHeadersEnabled
@@ -905,49 +1011,138 @@ export default function TransactionsList({
           <>
             {listHeaderPrefix}
 
-            <DateFilterBar />
-
-            {type === 'investment' && (
-              <BrokerFilterChipRow
-                brokers={filterBrokers}
-                items={dateFilteredItems}
-                selectedId={brokerFilter}
-                onSelect={setBrokerFilter}
-                accentColor={resolvedAccentColor}
-              />
-            )}
-
-            <View style={styles.totalCard}>
-              <Text style={styles.totalLabel}>{t.totalLabel}</Text>
-              <Text style={styles.totalAmount}>
-                {formatMoneyDisplay(total, baseCurrency)}
-              </Text>
-              <Text style={styles.totalSub}>
-                {filteredItems.length}{' '}
-                {filteredItems.length === 1 ? 'entry' : 'entries'}
-                {!isAllTime && ` · ${rangeLabel}`}
-              </Text>
-            </View>
-
-            {byCategory.length > 0 && (
-              <View style={styles.chartCard}>
-                <Text style={styles.chartTitle}>{t.chartTitle}</Text>
-                <CategoryPieChart
-                  data={byCategory}
-                  size={200}
-                  selectedIndex={chartSelection}
-                  onSelectedIndexChange={setChartSelection}
-                />
-                <PieLegendList
-                  rows={byCategory}
-                  total={total}
-                  baseCurrency={baseCurrency}
-                  selectedIndex={chartSelection}
-                  onSelect={setChartSelection}
-                  style={{ marginTop: spacing.lg, width: '100%' }}
-                />
+            {type === 'investment' ? (
+              <View style={styles.investHead}>
+                <View style={styles.investHeadRow}>
+                  <Text style={styles.investHeadTitle} accessibilityRole="header">INVESTED SO FAR</Text>
+                  {sectionAction}
+                  <TouchableOpacity
+                    onPress={() => setFilterOpen(true)}
+                    style={styles.investFilterButton}
+                    accessibilityRole="button"
+                    accessibilityLabel={investFiltersActive ? 'Filter, some filters are on' : 'Filter'}
+                  >
+                    <AppIcon name="filter-lines" size={18} color={themeColors.accent.primary} />
+                    {investFiltersActive ? <View style={styles.investFilterDot} /> : null}
+                  </TouchableOpacity>
+                </View>
+                <Text style={styles.investHeadSub}>
+                  {formatMoneyDisplay(total, baseCurrency)} · {rangeLabel}
+                  {investBrokerLabel ? ` · ${investBrokerLabel}` : ''}
+                  {` · ${filteredItems.length} ${filteredItems.length === 1 ? 'entry' : 'entries'}`}
+                </Text>
               </View>
-            )}
+            ) : null}
+
+            {usesDailyBars ? (
+              <MoneySummaryCard
+                verb={type === 'expense' ? 'Spent' : 'Earned'}
+                amount={formatMoneyDisplay(total, baseCurrency)}
+                comparison={comparison}
+              >
+                {type === 'expense' && highlights ? (
+                  <ExpenseBars
+                    highlights={highlights}
+                    selectedTime={selectedBar}
+                    onSelect={setSelectedBar}
+                    biggestCategory={biggestCategory}
+                    baseCurrency={baseCurrency}
+                  />
+                ) : null}
+                {type === 'income' && incomeMonths ? (() => {
+                  const series = incomeMonths.series;
+                  const selectedMonth = selectedIncomeMonth != null
+                    ? series.find((month) => month.key === selectedIncomeMonth) ?? null
+                    : null;
+                  // Without a tap the current (last) month stays lit, as before.
+                  const focusKey = selectedMonth ? selectedMonth.key : series[series.length - 1]?.key;
+                  const monthName = (month) => new Date(month.key)
+                    .toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+                  return (
+                    <>
+                      <View style={styles.monthBars}>
+                        {series.map((month) => {
+                          const focused = month.key === focusKey;
+                          return (
+                            <Pressable
+                              key={month.key}
+                              onPress={() => setSelectedIncomeMonth(month.key === selectedIncomeMonth ? null : month.key)}
+                              style={styles.monthColumn}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: month.key === selectedIncomeMonth }}
+                              accessibilityLabel={`${monthName(month)}, ${month.amount > 0 ? formatMoneyDisplay(month.amount, baseCurrency) : 'nothing earned'}`}
+                            >
+                              <View
+                                style={[
+                                  styles.monthBar,
+                                  {
+                                    height: Math.max(4, (month.amount / incomeMonths.max) * BAR_MAX_HEIGHT),
+                                    backgroundColor: focused ? themeColors.accent.income : withAlpha(themeColors.accent.income, 0.4),
+                                  },
+                                ]}
+                              />
+                              <Text style={[styles.monthLabel, focused && { color: themeColors.accent.income, fontWeight: '700' }]}>{month.label}</Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                      {selectedMonth ? (
+                        <Text style={styles.highlight}>
+                          <Text style={styles.highlightStrong}>
+                            {monthName(selectedMonth)}: {selectedMonth.amount > 0 ? formatMoneyDisplay(selectedMonth.amount, baseCurrency) : 'nothing earned'}
+                          </Text>. Tap again to clear.
+                        </Text>
+                      ) : (
+                        <Text style={styles.highlight}>Your average is {formatMoneyDisplay(incomeMonths.average, baseCurrency)} a month.</Text>
+                      )}
+                    </>
+                  );
+                })() : null}
+              </MoneySummaryCard>
+            ) : null}
+
+            {type === 'income' && byCategory.length > 0 ? (
+              <View style={styles.sourceCard}>
+                <Text style={styles.totalLabel}>BY SOURCE</Text>
+                <View style={styles.sourceBar}>
+                  {byCategory.map((row, index) => (
+                    <View key={row.id} style={{ flex: row.value, backgroundColor: withAlpha(themeColors.accent.income, Math.max(0.3, 1 - index * 0.3)) }} />
+                  ))}
+                </View>
+                {byCategory.map((row, index) => (
+                  <View key={row.id} style={styles.sourceRow}>
+                    <View style={[styles.sourceDot, { backgroundColor: withAlpha(themeColors.accent.income, Math.max(0.3, 1 - index * 0.3)) }]} />
+                    <Text style={styles.sourceName} numberOfLines={1}>{row.label}</Text>
+                    <Text style={styles.sourcePercent}>{Math.round(row.percent)}%</Text>
+                    <Text style={styles.sourceAmount}>{formatMoneyDisplay(row.value, baseCurrency)}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+
+            {type === 'expense' && categoryChips.length > 1 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.categoryChips}
+              >
+                {[{ id: null, label: 'All' }, ...categoryChips].map((chip) => {
+                  const selected = categoryFilter === chip.id;
+                  return (
+                    <TouchableOpacity
+                      key={chip.id ?? 'all'}
+                      onPress={() => setCategoryFilter(chip.id)}
+                      activeOpacity={0.7}
+                      style={[styles.categoryChip, selected && styles.categoryChipSelected]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                    >
+                      <Text style={[styles.categoryChipText, selected && styles.categoryChipTextSelected]}>{chip.label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
 
             {/* Inline add form was removed as part of the FAB migration:
                 a single Floating Action Button in the parent
@@ -957,12 +1152,6 @@ export default function TransactionsList({
                 vertical space for the chart + recent list — the two
                 things users actually spend time reading. */}
 
-            <View style={styles.listHeader}>
-              <Text style={styles.listHeaderTitle}>Recent</Text>
-            </View>
-            {items.length > 0 && (
-              <Text style={styles.tapHint}>Tap a row to edit · swipe left to delete</Text>
-            )}
           </>
         }
         ListEmptyComponent={
@@ -974,6 +1163,7 @@ export default function TransactionsList({
           ) : (
             <EmptyState
               hero={items.length === 0}
+              illustration={items.length === 0 ? type : null}
               icon={t.emptyIcon}
               tint={resolvedAccentColor}
               title={
@@ -1044,8 +1234,8 @@ export default function TransactionsList({
 
 // SwipeableTransactionRow — same PanResponder pattern as accounts /
 // categories so we don't need react-native-gesture-handler. Swipe left
-// reveals a delete pill; tap Delete (or confirm after) removes the row.
-function SwipeableTransactionRow({ children, onPress, onDelete, deleteLabel, highlighted }) {
+// reveals a delete pill; tap Delete removes the row (Undo in the toast).
+function SwipeableTransactionRow({ children, onPress, onDelete, deleteLabel, highlighted, first, last }) {
   const styles = useThemedStyles(makeStyles);
   const translateX = useRef(new Animated.Value(0)).current;
   const openRef = useRef(false);
@@ -1097,12 +1287,17 @@ function SwipeableTransactionRow({ children, onPress, onDelete, deleteLabel, hig
           snapClosed();
         }
       },
+      // Once a row is being swiped it keeps the gesture. Without this the
+      // Money tab's page swipe (an ancestor) asks to take over a few pixels
+      // later and RN's default hands it over, so a swipe meant to reveal
+      // Delete turned the page instead. Swipes outside rows still turn it.
+      onPanResponderTerminationRequest: () => false,
       onPanResponderTerminate: snapClosed,
     }),
   ).current;
 
   return (
-    <View style={styles.rowWrap}>
+    <View style={[styles.rowWrap, first && styles.rowWrapFirst, last && styles.rowWrapLast]}>
       <View style={styles.deleteBehind}>
         <TouchableOpacity
           style={styles.deleteBehindTap}
@@ -1132,7 +1327,7 @@ function SwipeableTransactionRow({ children, onPress, onDelete, deleteLabel, hig
           }}
           haptic
           scaleTo={0.985}
-          contentStyle={[styles.row, highlighted && styles.rowHighlighted]}
+          contentStyle={[styles.row, !first && styles.rowDivider, highlighted && styles.rowHighlighted]}
         >
           {children}
         </PressableScale>
@@ -1147,118 +1342,95 @@ function SwipeableTransactionRow({ children, onPress, onDelete, deleteLabel, hig
 // two. "All" resets the filter. Includes a synthetic "None" chip for
 // investment rows without a broker set (legacy or user-skipped),
 // otherwise those rows would be un-filterable.
-function BrokerFilterChipRow({ brokers, items, selectedId, onSelect, accentColor }) {
+function barDate(time, unit, withWeekday = false) {
+  const date = new Date(time);
+  if (unit === 'month') return date.toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  return date.toLocaleDateString(undefined, withWeekday
+    ? { weekday: 'short', day: 'numeric', month: 'short' }
+    : { day: 'numeric', month: 'short' });
+}
+
+// One bar per day (or month) of the period. Tap a bar for its date and amount.
+function ExpenseBars({ highlights, selectedTime, onSelect, biggestCategory, baseCurrency }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  // Present brokers = union of {brokerId | brokerId in items} ∪ {null if any
-  // item lacks a broker}. Preserve broker-list ordering (so chips stay in a
-  // predictable layout across renders) instead of ordering by first
-  // occurrence in the list.
-  const seen = new Set();
-  let hasUnassigned = false;
-  for (const it of items) {
-    if (it.brokerId) seen.add(it.brokerId);
-    else hasUnassigned = true;
+  const { unit, bars, biggest, average } = highlights;
+  const now = Date.now();
+  const selected = selectedTime != null ? bars.find((bar) => bar.time === selectedTime) ?? null : null;
+  const focusTime = selected ? selected.time : biggest.time;
+  const fewBars = bars.length <= 12;
+
+  let readout;
+  if (selected) {
+    const amountText = selected.amount > 0
+      ? formatMoneyDisplay(selected.amount, baseCurrency)
+      : (selected.time > now ? 'nothing yet' : 'nothing spent');
+    readout = (
+      <Text style={styles.highlight}>
+        <Text style={styles.highlightStrong}>{barDate(selected.time, unit, true)}: {amountText}</Text>. Tap again to clear.
+      </Text>
+    );
+  } else {
+    const label = unit === 'month' ? 'Biggest month' : 'Biggest day';
+    const averageLabel = unit === 'month' ? 'Monthly average' : 'Daily average';
+    readout = (
+      <Text style={styles.highlight}>
+        {label}: {barDate(biggest.time, unit)}, {formatMoneyDisplay(biggest.amount, baseCurrency)}{biggestCategory ? ` (${biggestCategory})` : ''}. {averageLabel} {formatMoneyDisplay(average, baseCurrency)}.
+      </Text>
+    );
   }
-  const orderedBrokers = brokers.filter((b) => seen.has(b.id));
 
-  // Nothing to filter on. Suppress the row entirely rather than
-  // rendering a lone "All" chip — that would just be noise.
-  if (orderedBrokers.length === 0 && !hasUnassigned) return null;
-
-  const isAll = !selectedId;
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.brokerFilterRow}
-    >
-      <TouchableOpacity
-        key="__all__"
-        onPress={() => onSelect(null)}
-        style={[
-          styles.brokerChip,
-          isAll && { backgroundColor: accentColor, borderColor: accentColor },
-        ]}
-        activeOpacity={0.7}
-      >
-        <Text
-          style={[styles.brokerChipText, isAll && styles.brokerChipTextSelected]}
-        >
-          All
-        </Text>
-      </TouchableOpacity>
-      {orderedBrokers.map((b) => {
-        const selected = b.id === selectedId;
-        return (
-          <TouchableOpacity
-            key={b.id}
-            onPress={() => onSelect(selected ? null : b.id)}
-            style={[
-              styles.brokerChip,
-              selected && { backgroundColor: accentColor, borderColor: accentColor },
-            ]}
-            activeOpacity={0.7}
-          >
-            <Text
-              style={[
-                styles.brokerChipText,
-                selected && styles.brokerChipTextSelected,
-              ]}
+    <>
+      <View style={styles.dayBars}>
+        {bars.map((bar) => {
+          const focused = bar.time === focusTime;
+          const empty = bar.amount <= 0;
+          return (
+            <Pressable
+              key={bar.time}
+              onPress={() => onSelect(bar.time === selectedTime ? null : bar.time)}
+              style={styles.dayColumn}
+              accessibilityRole="button"
+              accessibilityState={{ selected: bar.time === selectedTime }}
+              accessibilityLabel={`${barDate(bar.time, unit, true)}, ${empty ? 'nothing spent' : formatMoneyDisplay(bar.amount, baseCurrency)}`}
             >
-              {b.emoji} {b.label}
+              <View
+                style={[
+                  styles.dayBar,
+                  {
+                    height: empty ? 3 : Math.max(6, (bar.amount / biggest.amount) * BAR_MAX_HEIGHT),
+                    backgroundColor: empty
+                      ? themeColors.border.subtle
+                      : focused ? themeColors.accent.expense : withAlpha(themeColors.accent.expense, 0.42),
+                  },
+                ]}
+              />
+            </Pressable>
+          );
+        })}
+      </View>
+      {fewBars ? (
+        <View style={styles.dayAxis}>
+          {bars.map((bar) => (
+            <Text key={bar.time} style={[styles.dayAxisText, styles.dayAxisEach, bar.time === focusTime && styles.dayAxisFocus]}>
+              {unit === 'month'
+                ? new Date(bar.time).toLocaleDateString(undefined, { month: 'short' }).charAt(0)
+                : new Date(bar.time).toLocaleDateString(undefined, { weekday: 'short' }).charAt(0)}
             </Text>
-          </TouchableOpacity>
-        );
-      })}
-      {hasUnassigned && (
-        <TouchableOpacity
-          key="__none__"
-          onPress={() =>
-            onSelect(selectedId === '__none__' ? null : '__none__')
-          }
-          style={[
-            styles.brokerChip,
-            selectedId === '__none__' && {
-              backgroundColor: accentColor,
-              borderColor: accentColor,
-            },
-          ]}
-          activeOpacity={0.7}
-        >
-          <View style={styles.brokerChipInner}>
-            <AppIcon
-              name="pin"
-              size={12}
-              color={
-                selectedId === '__none__'
-                  ? themeColors.text.inverse
-                  : themeColors.text.secondary
-              }
-              strokeWidth={2}
-            />
-            <Text
-              style={[
-                styles.brokerChipText,
-                selectedId === '__none__' && styles.brokerChipTextSelected,
-              ]}
-            >
-              No broker
-            </Text>
-          </View>
-        </TouchableOpacity>
+          ))}
+        </View>
+      ) : (
+        <View style={[styles.dayAxis, styles.dayAxisSpread]}>
+          <Text style={styles.dayAxisText}>{barDate(bars[0].time, unit)}</Text>
+          <Text style={styles.dayAxisText}>{barDate(bars[bars.length - 1].time, unit)}</Text>
+        </View>
       )}
-    </ScrollView>
+      {readout}
+    </>
   );
 }
 
-function formatMoney(n) {
-  if (!isFinite(n)) return '0.00';
-  return n.toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-}
 
 function formatDate(iso) {
   const d = new Date(iso);
@@ -1295,81 +1467,83 @@ function formatToastTimestamp(d) {
 // Human-readable label for the undo toast — "Coffee ₹120" beats "1 item".
 // Falls back to the synthetic Unknown category (not an unrelated real one)
 // when the category has been deleted, so the toast is truthful.
-function buildDeleteLabel(item, categories, fallbackCategory) {
+function buildDeleteLabel(item, categories, fallbackCategory, baseCurrency) {
   const cat = categories.find((c) => c.id === item.categoryId) ?? fallbackCategory;
-  return `${cat.emoji} ${cat.label} ₹${formatMoney(item.amount)}`;
+  return `${cat.label} ${formatMoneyCurrency(Math.abs(Number(item.amount) || 0), item.currency ?? baseCurrency)}`;
 }
 
 const makeStyles = (c) => ({
   root: { flex: 1, backgroundColor: c.bg.canvas },
   listContent: { padding: spacing.xl, paddingBottom: 110 },
 
-  totalCard: {
+  investHead: { gap: 2, marginTop: 4 },
+  investHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  investHeadTitle: { flex: 1, fontSize: 11.5, fontWeight: '700', letterSpacing: 1, color: c.text.muted },
+  investHeadSub: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  investFilterButton: {
+    width: 36,
+    minHeight: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    padding: spacing.lg + 2,
-    marginBottom: spacing.lg,
   },
-
-  brokerFilterRow: {
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.xs,
-    gap: spacing.sm,
-    marginBottom: spacing.md,
+  investFilterDot: {
+    position: 'absolute',
+    top: 6,
+    right: 7,
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: c.accent.expense,
   },
-  brokerChip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 6,
-    borderRadius: 999,
+  dayBars: { flexDirection: 'row', alignItems: 'flex-end', height: 64 },
+  dayColumn: { flex: 1, height: '100%', justifyContent: 'flex-end', alignItems: 'center', paddingHorizontal: 1 },
+  dayBar: { width: '100%', maxWidth: 16, borderTopLeftRadius: 3, borderTopRightRadius: 3 },
+  dayAxis: { flexDirection: 'row', marginTop: -6 },
+  dayAxisSpread: { justifyContent: 'space-between' },
+  dayAxisEach: { flex: 1, textAlign: 'center' },
+  dayAxisText: { fontSize: 11, color: c.text.muted },
+  dayAxisFocus: { color: c.text.primary, fontWeight: '700' },
+  highlight: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  highlightStrong: { fontWeight: '700', color: c.text.primary },
+  monthBars: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, height: 84 },
+  monthColumn: { flex: 1, alignItems: 'center', justifyContent: 'flex-end', gap: 5 },
+  monthBar: { width: '70%', borderTopLeftRadius: 4, borderTopRightRadius: 4 },
+  monthLabel: { fontSize: 11.5, color: c.text.muted },
+  sourceCard: { padding: 16, gap: 10, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface, marginBottom: 12 },
+  sourceBar: { flexDirection: 'row', height: 12, borderRadius: 6, overflow: 'hidden', gap: 2 },
+  sourceRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sourceDot: { width: 10, height: 10, borderRadius: 3 },
+  sourceName: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: '600', color: c.text.primary },
+  sourcePercent: { fontSize: 12.5, color: c.text.secondary },
+  sourceAmount: { width: 92, textAlign: 'right', fontSize: 14, fontWeight: '700', color: c.text.primary },
+  categoryChips: { gap: 8, paddingBottom: spacing.md },
+  categoryChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radii.pill,
     borderWidth: 1,
-    borderColor: c.border.strong,
+    borderColor: c.border.subtle,
     backgroundColor: c.bg.surface,
   },
-  brokerChipInner: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  brokerChipText: { fontSize: 12, color: c.text.secondary, fontWeight: '600' },
-  brokerChipTextSelected: { color: c.text.inverse },
+  categoryChipSelected: { backgroundColor: c.accent.primarySoft, borderColor: c.accent.primary },
+  categoryChipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
+  categoryChipTextSelected: { fontWeight: '700', color: c.accent.primary },
+
   totalLabel: { color: c.text.secondary, fontSize: 11, letterSpacing: 0.8, fontWeight: '600' },
-  totalAmount: { ...moneyText.hero, color: c.text.primary, marginTop: spacing.xs },
-  totalSub: { color: c.text.secondary, fontSize: 12, marginTop: spacing.xs },
-
-  chartCard: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii['2xl'],
-    padding: spacing.xl,
-    marginBottom: spacing.xl,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    alignItems: 'center',
-    ...elevation.card,
-  },
-  chartTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: c.text.primary,
-    alignSelf: 'flex-start',
-    marginBottom: spacing.md,
-  },
-
-  // formCard / formTitle removed alongside the inline add form (see the
-  // FAB migration in TransactionsScreen.js). AddTransactionModal renders
-  // its own header, so no in-list card styles are needed anymore.
-
-  listHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing.xs,
-  },
-  listHeaderTitle: { fontSize: 14, fontWeight: '700', color: c.text.primary },
-  tapHint: { fontSize: 11, color: c.text.muted, marginBottom: spacing.sm },
 
   rowWrap: {
-    marginBottom: spacing.sm,
-    borderRadius: radii.xl,
     overflow: 'hidden',
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: c.border.subtle,
   },
+  rowWrapFirst: { borderTopWidth: 1, borderTopLeftRadius: 18, borderTopRightRadius: 18 },
+  rowWrapLast: { borderBottomWidth: 1, borderBottomLeftRadius: 18, borderBottomRightRadius: 18, marginBottom: 12 },
+  rowDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
   deleteBehind: {
     position: 'absolute',
     top: 0,
@@ -1400,11 +1574,8 @@ const makeStyles = (c) => ({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.md,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    ...elevation.card,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
   },
   // Applied when the row is the target of a Search-navigation focus.
   // Kept subtle — an accent-tinted border + fill is enough for the eye
@@ -1413,11 +1584,10 @@ const makeStyles = (c) => ({
     backgroundColor: withAlpha(c.accent.primary, 0.14),
     borderColor: c.accent.primary,
   },
-  rowEmoji: { fontSize: 24, marginRight: spacing.md },
+  rowGlyph: { marginRight: spacing.md },
   rowMiddle: { flex: 1, minWidth: 0 },
-  rowCategory: { fontSize: 14, fontWeight: '600', color: c.text.primary },
-  rowSubCategory: { fontSize: 12, color: c.text.secondary, marginTop: 2, lineHeight: 16 },
-  rowNote: { fontSize: 12, color: c.text.secondary, marginTop: 2 },
+  rowCategory: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  rowSubCategory: { fontSize: 12.5, color: c.text.secondary, lineHeight: 17 },
   rowTagsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1441,10 +1611,6 @@ const makeStyles = (c) => ({
     color: c.text.muted,
     fontWeight: '600',
   },
-  rowMetaRow: { flexDirection: 'row', marginTop: 2, alignItems: 'center' },
-  rowDate: { fontSize: 11, color: c.text.muted },
-  rowAccount: { fontSize: 11, fontWeight: '600', marginLeft: spacing.xs },
-  rowMetaDot: { fontSize: 11, color: c.text.muted, marginHorizontal: spacing.xs },
   rowVoiceWrap: { flexDirection: 'row', alignItems: 'center' },
   rowAmount:    { fontSize: 15, fontWeight: '700' },
   rowAmountSub: {

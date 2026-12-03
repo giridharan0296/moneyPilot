@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import { computeProgress } from '../lib/budget.js';
 import { computeGoalProgress } from '../lib/goals.js';
-import { daysUntil, spendPace, upcomingBills } from '../lib/homeSummary.js';
+import { daysUntil, spendPace, upcomingBills, upcomingOtherDues } from '../lib/homeSummary.js';
 import { buildNextActions } from '../lib/nextActions.js';
 
 const money = (n) => `₹${Math.round(n)}`;
@@ -83,6 +83,41 @@ describe('upcomingBills', () => {
   it('a bill due today counts as 0 days away', () => {
     const [b] = upcomingBills([rule({ startDate: at(2026, 0, 22).toISOString() })], now);
     assert.equal(daysUntil(b.date, now), 0);
+  });
+});
+
+describe('upcomingOtherDues', () => {
+  const now = at(2026, 8, 22, 9);
+
+  it('lists planned payments, EMIs and renewals due within the horizon, soonest first', () => {
+    const list = upcomingOtherDues({
+      planned: [{ id: 'p', type: 'expense', amount: 500, status: 'pending', dueDate: '2026-09-30', note: 'Car service' }],
+      loans: [{ id: 'l', name: 'Home', status: 'active', direction: 'owed_by_me', emiAmount: 32000, emiDayOfMonth: 25 }],
+      policies: [{ id: 'i', name: 'Term', premiumAmount: 18200, renewalDate: '2026-10-01' }],
+    }, now);
+    assert.deepEqual(list.map((b) => b.source), ['loan', 'planned', 'insurance']);
+    assert.equal(list[0].rule.note, 'Home EMI');
+    assert.equal(list[0].baseAmount, 32000);
+  });
+
+  it('skips settled, overdue and far-off items, and loans not owed by me', () => {
+    const list = upcomingOtherDues({
+      planned: [
+        { id: 'done', type: 'expense', amount: 1, status: 'completed', dueDate: '2026-09-25' },
+        { id: 'late', type: 'expense', amount: 1, status: 'pending', dueDate: '2026-09-20' },
+        { id: 'far', type: 'expense', amount: 1, status: 'pending', dueDate: '2026-12-01' },
+      ],
+      loans: [
+        { id: 'lent', status: 'active', direction: 'owed_to_me', emiAmount: 100, emiDayOfMonth: 25 },
+        { id: 'closed', status: 'closed', direction: 'owed_by_me', emiAmount: 100, emiDayOfMonth: 25 },
+      ],
+      policies: [{ id: 'off', active: false, premiumAmount: 1, renewalDate: '2026-09-25' }],
+    }, now);
+    assert.deepEqual(list, []);
+  });
+
+  it('handles missing input', () => {
+    assert.deepEqual(upcomingOtherDues(undefined, now), []);
   });
 });
 

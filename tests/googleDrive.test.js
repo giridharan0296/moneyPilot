@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   backupFileName,
+  deleteAllBackups,
   deleteBackup,
   downloadBackup,
   grantedScopes,
@@ -106,6 +107,22 @@ describe('googleDrive', () => {
     const f = fakeFetch([{ status: 204, body: {} }]);
     await deleteBackup(tokens(), 'z', f);
     assert.equal(f.calls[0].init.method, 'DELETE');
+  });
+
+  it('deletes every backup file and reports the count', async () => {
+    const f = fakeFetch([
+      { status: 200, body: { files: [
+        { id: 'a', name: 'finance-backup-20260101-000000.json' },
+        { id: 'b', name: 'finance-backup-20260102-000000.json' },
+      ] } },
+      { status: 204, body: {} },
+      { status: 204, body: {} },
+    ]);
+    assert.equal(await deleteAllBackups(tokens(), f), 2);
+    assert.deepEqual(
+      f.calls.slice(1).map((c) => [c.init.method, c.url.split('/files/')[1]]),
+      [['DELETE', 'a'], ['DELETE', 'b']],
+    );
   });
 
   it('names files so they sort by time', () => {

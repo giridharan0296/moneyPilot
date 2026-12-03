@@ -38,6 +38,12 @@ import {
 } from '../lib/fundamentals';
 import { reconcileHoldingMetrics } from '../lib/portfolioHoldings';
 import { applyFundNavs, fetchAmfiNavs, isFundHolding } from '../lib/mutualFundNav';
+import { getCachedQuotes, hydrateCachedQuotes, subscribeQuotes } from '../lib/quoteCache';
+import {
+  isManualPriced,
+  normalizeInstrumentPrefs,
+  updateInstrumentPrefs,
+} from '../lib/instrumentPrefs';
 
 const PortfolioContext = createContext(null);
 
@@ -73,16 +79,28 @@ export function PortfolioProvider({ children }) {
   //                 currentValue, pnl, importedAt, priceUpdatedAt? }
   const [holdings, setHoldings] = useState([]);
   const [pricesUpdatedAt, setPricesUpdatedAt] = useState(null);
+  // { [baseSymbol]: { displayName?, priceMode?, manualPrice?, manualPriceAt? } }
+  const [instrumentPrefs, setInstrumentPrefs] = useState({});
   const [ready, setReady] = useState(false);
 
   // Load persisted holdings on first mount.
   useEffect(() => {
     (async () => {
       try {
-        const [raw, pricesRaw] = await Promise.all([
+        const [raw, pricesRaw, prefsRaw, quotesRaw] = await Promise.all([
           readStoredJson(STORAGE_KEYS.portfolio_holdings),
           readStored(STORAGE_KEYS.portfolio_prices_updated_at),
+          readStoredJson(STORAGE_KEYS.portfolio_instrument_prefs).catch(() => null),
+          readStoredJson(STORAGE_KEYS.portfolio_quote_cache).catch(() => null),
         ]);
+        // Prices from the last refresh, so logged holdings keep their market
+        // value after a restart instead of falling back to cost.
+        if (quotesRaw) {
+          try { hydrateCachedQuotes(JSON.parse(quotesRaw)); } catch { /* ignore a bad cache */ }
+        }
+        if (prefsRaw) {
+          try { setInstrumentPrefs(normalizeInstrumentPrefs(JSON.parse(prefsRaw))); } catch { /* ignore */ }
+        }
         if (raw) {
           const parsed = JSON.parse(raw);
           if (!Array.isArray(parsed)) throw new Error('expected an array');
@@ -106,6 +124,35 @@ export function PortfolioProvider({ children }) {
       JSON.stringify(holdings),
     ).catch((e) => console.warn('Save portfolio failed:', e));
   }, [holdings, ready]);
+
+  useEffect(() => {
+    if (!ready) return;
+    writeStored(
+      STORAGE_KEYS.portfolio_instrument_prefs,
+      JSON.stringify(instrumentPrefs),
+    ).catch((e) => console.warn('Save instrument prefs failed:', e));
+  }, [instrumentPrefs, ready]);
+
+  // Save the shared quote cache whenever a refresh changes it.
+  useEffect(() => {
+    if (!ready) return undefined;
+    return subscribeQuotes(() => {
+      writeStored(
+        STORAGE_KEYS.portfolio_quote_cache,
+        JSON.stringify(getCachedQuotes()),
+      ).catch(() => {});
+    });
+  }, [ready]);
+
+  /** Set one instrument's display name and/or live-vs-manual pricing. */
+  const setInstrumentPref = useCallback((symbol, patch) => {
+    setInstrumentPrefs((prev) => updateInstrumentPrefs(prev, symbol, patch));
+  }, []);
+
+  /** Record when the user last pressed Refresh. */
+  const markPricesRefreshed = useCallback((iso) => {
+    setPricesUpdatedAt(iso || new Date().toISOString());
+  }, []);
 
   useEffect(() => {
     if (!ready) return;
@@ -210,11 +257,17 @@ export function PortfolioProvider({ children }) {
     }
     // Mutual funds are priced from AMFI, not Yahoo, so keep them out of the
     // Yahoo lookup.
-    const symbols = holdings.filter((h) => !isFundHolding(h)).map((h) => h.symbol).filter(Boolean);
+    // Manually priced instruments are left out entirely.
+    const manual = (h) => isManualPriced(instrumentPrefs, h.symbol);
+    const symbols = holdings
+      .filter((h) => !isFundHolding(h) && !manual(h))
+      .map((h) => h.symbol)
+      .filter(Boolean);
     const result = symbols.length
       ? await fetchLiveQuotes(symbols)
       : { quotes: {}, resolved: 0, failed: [], fetchedAt: new Date().toISOString() };
-    const quoted = applyQuotesToHoldings(holdings, result.quotes, result.fetchedAt);
+    const liveHoldings = holdings.filter((h) => !manual(h));
+    const quoted = applyQuotesToHoldings(liveHoldings, result.quotes, result.fetchedAt);
 
     // AMFI NAVs for whatever Yahoo didn't price. A failed feed doesn't stop the
     // Yahoo prices from applying; it's reported instead.
@@ -231,7 +284,9 @@ export function PortfolioProvider({ children }) {
     // or re-imported meanwhile must not be overwritten by the older list.
     setHoldings((prev) => {
       const withQuotes = applyQuotesToHoldings(prev, result.quotes, result.fetchedAt).holdings;
-      return navs ? applyFundNavs(withQuotes, navs).holdings : withQuotes;
+      const priced = navs ? applyFundNavs(withQuotes, navs).holdings : withQuotes;
+      // Both helpers keep row order, so manual rows can be restored by index.
+      return priced.map((row, i) => (manual(prev[i]) ? prev[i] : row));
     });
 
     const updated = quoted.updated + (navPriced?.updated ?? 0);
@@ -248,7 +303,7 @@ export function PortfolioProvider({ children }) {
       skipped: quoted.skipped ?? [],
       fetchedAt,
     };
-  }, [holdings]);
+  }, [holdings, instrumentPrefs]);
 
   // Restore holdings from a backup file. Auto-persist writes them out.
   //
@@ -281,6 +336,9 @@ export function PortfolioProvider({ children }) {
     setHoldings(Array.isArray(payload.holdings) ? payload.holdings.map(normalizeHolding) : []);
     if (payload.pricesUpdatedAt !== undefined) {
       setPricesUpdatedAt(payload.pricesUpdatedAt || null);
+    }
+    if (payload.instrumentPrefs !== undefined) {
+      setInstrumentPrefs(normalizeInstrumentPrefs(payload.instrumentPrefs));
     }
   }, []);
 
@@ -350,6 +408,9 @@ export function PortfolioProvider({ children }) {
       holdings,
       summary,
       pricesUpdatedAt,
+      instrumentPrefs,
+      setInstrumentPref,
+      markPricesRefreshed,
       importFromBroker,
       addOpeningPosition,
       removeOpeningPosition,
@@ -365,6 +426,9 @@ export function PortfolioProvider({ children }) {
       holdings,
       summary,
       pricesUpdatedAt,
+      instrumentPrefs,
+      setInstrumentPref,
+      markPricesRefreshed,
       importFromBroker,
       addOpeningPosition,
       removeOpeningPosition,

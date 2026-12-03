@@ -12,6 +12,7 @@ import {
 
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { passphraseProblem } from '../lib/backupCrypto';
+import { useSheetPadding } from '../hooks/useSheetPadding';
 
 // A small sheet that asks for a passphrase.
 //   mode 'set'    choose a new one (typed twice, checked for length)
@@ -29,6 +30,7 @@ export default function PassphraseModal({
   onCancel,
 }) {
   const styles = useThemedStyles(makeStyles);
+  const sheetPad = useSheetPadding(22);
   const colors = useThemeColors();
   const [pass, setPass] = useState('');
   const [again, setAgain] = useState('');
@@ -54,9 +56,10 @@ export default function PassphraseModal({
   const shown = problem ?? error;
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onCancel}>
-      <KeyboardAvoidingView style={styles.wrap} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={styles.wrap} behavior="padding">
         <Pressable style={styles.backdrop} onPress={onCancel} accessibilityRole="button" accessibilityLabel="Close" />
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, sheetPad]}>
+          <View style={styles.handle} />
           <Text style={styles.title}>{title ?? (mode === 'set' ? 'Choose a passphrase' : 'Enter the passphrase')}</Text>
           {message ? <Text style={styles.message}>{message}</Text> : null}
           <TextInput
@@ -92,7 +95,7 @@ export default function PassphraseModal({
             <TouchableOpacity onPress={onCancel} style={styles.cancel} accessibilityRole="button">
               <Text style={styles.cancelText}>Cancel</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={submit} style={[styles.submit, { backgroundColor: colors.accent.primary }]} accessibilityRole="button">
+            <TouchableOpacity onPress={submit} style={styles.submit} accessibilityRole="button">
               <Text style={styles.submitText}>{submitLabel ?? (mode === 'set' ? 'Protect backups' : 'Open backup')}</Text>
             </TouchableOpacity>
           </View>
@@ -104,23 +107,24 @@ export default function PassphraseModal({
 
 const makeStyles = (c) => ({
   wrap: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)' },
+  backdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: c.bg.scrim },
   sheet: {
-    backgroundColor: c.bg.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20,
-    padding: 20, gap: 10, paddingBottom: Platform.OS === 'ios' ? 34 : 22,
+    backgroundColor: c.bg.surface, borderTopLeftRadius: 28, borderTopRightRadius: 28,
+    paddingHorizontal: 20, paddingTop: 10, gap: 12, paddingBottom: Platform.OS === 'ios' ? 34 : 22,
   },
-  title: { fontSize: 18, fontWeight: '800', color: c.text.primary },
-  message: { fontSize: 13, lineHeight: 18, color: c.text.secondary },
+  handle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: c.border.subtle },
+  title: { fontSize: 22, fontWeight: '800', color: c.text.primary },
+  message: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
   input: {
-    borderWidth: 1, borderColor: c.border.subtle, borderRadius: 10, backgroundColor: c.bg.surfaceAlt,
-    paddingHorizontal: 12, paddingVertical: Platform.OS === 'ios' ? 12 : 10, fontSize: 16, color: c.text.primary,
+    minHeight: 50, borderWidth: 1, borderColor: c.border.subtle, borderRadius: 14, backgroundColor: c.bg.surface,
+    paddingHorizontal: 14, paddingVertical: 0, fontSize: 16, fontWeight: '600', color: c.text.primary,
   },
   showBtn: { alignSelf: 'flex-start', paddingVertical: 2 },
-  showText: { fontSize: 12, fontWeight: '700', color: c.text.secondary },
+  showText: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
   error: { fontSize: 13, color: c.accent.expense },
-  actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 4 },
-  cancel: { paddingVertical: 11, paddingHorizontal: 14 },
-  cancelText: { fontSize: 14, fontWeight: '700', color: c.text.secondary },
-  submit: { paddingVertical: 11, paddingHorizontal: 18, borderRadius: 10 },
-  submitText: { fontSize: 14, fontWeight: '800', color: c.text.onHero },
+  actions: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  cancel: { height: 54, paddingHorizontal: 20, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: c.bg.surfaceAlt },
+  cancelText: { fontSize: 15, fontWeight: '700', color: c.text.secondary },
+  submit: { flex: 1, height: 54, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: c.accent.primary },
+  submitText: { fontSize: 16, fontWeight: '800', color: c.text.inverse },
 });

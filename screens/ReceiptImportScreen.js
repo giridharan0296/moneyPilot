@@ -1,10 +1,8 @@
 // ----------------------------------------------------------------------------
 // ReceiptImportScreen — turn store bill photos into expenses.
 //
-// Two processing modes are shown:
-//   • On this device  — works now. Up to CLIENT_BATCH_LIMIT photos per session,
-//                       read one at a time with the user's AI provider.
-//   • Bulk (backend)  — shown as "coming soon" until the server exists.
+// Up to CLIENT_BATCH_LIMIT photos per session, from the camera or the library,
+// read one at a time on the device or with the user's AI provider.
 //
 // Nothing is saved until the user reviews the list and presses Save.
 // ----------------------------------------------------------------------------
@@ -17,11 +15,12 @@ import {
   TextInput,
   TouchableOpacity,
   View,
-  Alert,
 } from 'react-native';
 
 import AppButton from '../components/AppButton';
 import AppIcon from '../components/AppIcon';
+import HelpSheet from '../components/HelpSheet';
+import { ImportChip } from '../components/ImportParts';
 import { InfoCallout } from '../components/UiPrimitives';
 import { showLimitAlert } from '../components/FeatureGate';
 import { useConfirmSheet } from '../contexts/ConfirmSheetContext';
@@ -42,14 +41,30 @@ import {
 import { shortId } from '../lib/ids';
 import { parseReceiptText } from '../lib/parseReceiptText';
 import { isQuickReadSupported, recognizeReceiptLines } from '../lib/receiptOcr';
-import { pickBillImages } from '../lib/readBillImage';
+import { pickBillImage, pickBillImages } from '../lib/readBillImage';
 import { CLIENT_BATCH_LIMIT, validateReceiptBatch } from '../lib/receiptLimits';
-import { radii, spacing } from '../lib/theme';
+import AmountCalculatorButton from '../components/AmountCalculatorButton';
+import KeyboardSafeView from '../components/KeyboardSafeView';
+import { showDialog } from '../lib/dialog';
+import { parseAmount } from '../lib/importValues';
+import { roundMoney } from '../lib/currency';
+
+// The typed amount as a positive number rounded to paise, or 0. Reads
+// "1,250.00" and "₹500" too: Number() turned those into NaN and the receipt
+// silently dropped out of the save list.
+function amountValue(text) {
+  const { value, error } = parseAmount(text);
+  return error || value == null ? 0 : roundMoney(Math.abs(value));
+}
 
 const TITLE_ALERT = 'Couldn\'t continue';
+const ENGINES = [
+  { id: 'quick', label: 'Quick read · free' },
+  { id: 'ai', label: 'Accurate read · AI' },
+];
 
 function notify(title, message) {
-  Alert.alert(title, message);
+  showDialog(title, message);
 }
 
 // Stamp for a receipt expense. With a printed time, use it. Without one, use
@@ -124,6 +139,34 @@ export default function ReceiptImportScreen({ navigation }) {
     }
   }
 
+  // A new shot joins the photos already chosen, or starts over at the limit.
+  async function takePhoto() {
+    try {
+      const picked = await pickBillImage('camera');
+      if (picked.cancelled) return;
+      if (picked.error === 'camera-denied') {
+        notify('Camera needed', 'Allow camera access in your phone settings to photograph a bill.');
+        return;
+      }
+      if (picked.error) {
+        notify('No photo read', 'The photo could not be read. Try again.');
+        return;
+      }
+      const shot = {
+        base64: picked.base64,
+        uri: picked.uri,
+        mimeType: picked.mimeType,
+        name: 'receipt.jpg',
+        size: picked.base64.length * 0.75,
+      };
+      setImages((prev) => (prev.length >= CLIENT_BATCH_LIMIT ? [shot] : [...prev, shot]));
+      setRows([]);
+      setPhase('idle');
+    } catch (e) {
+      notify(TITLE_ALERT, e?.message ?? String(e));
+    }
+  }
+
   async function readReceipts() {
     if (!batch.ok) {
       notify(TITLE_ALERT, batch.errors.join('\n'));
@@ -188,6 +231,7 @@ export default function ReceiptImportScreen({ navigation }) {
       return {
         ...r,
         duplicateOf,
+        readWith: engine,
         include: Boolean(bill?.ok) && bill.total != null && !duplicateOf,
         amount: bill?.total != null ? String(bill.total) : '',
         note: bill?.ok ? buildBillNote(bill) : '',
@@ -200,7 +244,15 @@ export default function ReceiptImportScreen({ navigation }) {
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   }
 
-  const toSave = rows.filter((r) => r.include && Number(r.amount) > 0);
+  // A bill whose total couldn't be read joins the save list once the user
+  // types one in; a total that was read keeps its own Include / Skip choice.
+  function changeAmount(row, value) {
+    updateRow(row.key, row.bill?.total == null
+      ? { amount: value, include: amountValue(value) > 0 }
+      : { amount: value });
+  }
+
+  const toSave = rows.filter((r) => r.include && amountValue(r.amount) > 0);
 
   async function saveRows() {
     if (!toSave.length) {
@@ -217,7 +269,7 @@ export default function ReceiptImportScreen({ navigation }) {
       const { when, timeFromReceipt } = stampFromBill(r.bill);
       return {
         id: shortId(),
-        amount: Number(r.amount),
+        amount: amountValue(r.amount),
         categoryId,
         subCategoryId: null,
         accountId,
@@ -236,232 +288,252 @@ export default function ReceiptImportScreen({ navigation }) {
   const blocker = engine === 'ai' ? aiBlocker : null;
 
   return (
-    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      <View style={styles.modeRow}>
-        <View style={[styles.modeCard, styles.modeCardActive, { borderColor: colors.accent.primary }]}>
-          <AppIcon name="receipt" size={20} color={colors.accent.primary} />
-          <Text style={[styles.modeTitle, { color: colors.accent.primary }]}>On this device</Text>
-          <Text style={styles.modeSub}>Up to {CLIENT_BATCH_LIMIT} photos at a time</Text>
+    <KeyboardSafeView>
+      <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <View style={styles.tiles}>
+          <TouchableOpacity
+            style={[styles.card, styles.sourceTile]}
+            onPress={takePhoto}
+            disabled={busy}
+            activeOpacity={0.72}
+            accessibilityRole="button"
+            accessibilityLabel="Take photo"
+          >
+            <View style={[styles.tile, { backgroundColor: colors.accent.primarySoft }]}>
+              <AppIcon name="camera" size={20} color={colors.accent.primary} strokeWidth={2} />
+            </View>
+            <Text style={styles.name}>Take photo</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.card, styles.sourceTile]}
+            onPress={pickImages}
+            disabled={busy}
+            activeOpacity={0.72}
+            accessibilityRole="button"
+            accessibilityLabel="Choose photos"
+          >
+            <View style={[styles.tile, { backgroundColor: colors.state.infoSurface }]}>
+              <AppIcon name="image" size={20} color={colors.accent.transfer} strokeWidth={2} />
+            </View>
+            <Text style={styles.name}>Choose photos</Text>
+          </TouchableOpacity>
         </View>
-        <View style={[styles.modeCard, styles.modeCardDisabled]}>
-          <AppIcon name="upload" size={20} color={colors.text.muted ?? colors.text.secondary} />
-          <Text style={styles.modeTitle}>Bulk upload</Text>
-          <Text style={styles.modeSub}>Coming soon</Text>
+
+        <View style={styles.noteRow}>
+          <Text style={[styles.small, styles.note]}>
+            {images.length
+              ? `${images.length} photo${images.length === 1 ? '' : 's'} selected. Choosing again replaces them.`
+              : `Add up to ${CLIENT_BATCH_LIMIT} bill photos at a time.`}
+          </Text>
+          <HelpSheet
+            title="Receipts"
+            summary="Pick receipt photos, check the account and category, then review the amounts before anything is saved."
+            items={[
+              'Quick read works on your device and is free, but check each amount.',
+              'Accurate read sends the photo to your AI provider.',
+              'A bill that looks already saved is skipped by default.',
+            ]}
+          />
         </View>
-      </View>
 
-      <InfoCallout
-        icon="info"
-        title="How it works"
-        body="Pick receipt photos, check the account and category, then review the amounts before anything is saved."
-        compact
-      />
+        {images.length > 0 && !batch.ok ? (
+          <InfoCallout icon="alert-triangle" tone="warning" title="Fix before reading" body={batch.errors.join(' ')} compact />
+        ) : null}
 
-      {isQuickReadSupported() ? (
-        <View style={styles.chipRow}>
-          {[
-            { id: 'quick', label: 'Quick read · free' },
-            { id: 'ai', label: 'Accurate read · AI' },
-          ].map((e) => {
-            const active = engine === e.id;
-            return (
-              <TouchableOpacity
-                key={e.id}
-                onPress={() => setEngine(e.id)}
-                disabled={busy}
-                style={[styles.chip, active && { borderColor: colors.accent.primary, backgroundColor: colors.accent.primary + '18' }]}
-              >
-                <Text style={[styles.chipText, active && { color: colors.accent.primary }]}>{e.label}</Text>
-              </TouchableOpacity>
-            );
-          })}
+        {isQuickReadSupported() ? (
+          <View style={styles.field}>
+            <Text style={styles.fieldLabel}>How to read</Text>
+            <View style={styles.chipRow}>
+              {ENGINES.map((e) => (
+                <ImportChip
+                  key={e.id}
+                  label={e.label}
+                  active={engine === e.id}
+                  onPress={() => setEngine(e.id)}
+                  disabled={busy}
+                />
+              ))}
+            </View>
+          </View>
+        ) : (
+          <Text style={[styles.small, styles.indented]}>Receipts are read by your AI provider.</Text>
+        )}
+
+        {blocker ? (
+          <InfoCallout icon="alert-triangle" tone="warning" title="AI is needed" body={blocker} compact />
+        ) : null}
+
+        <View style={styles.field}>
+          <Text style={styles.fieldLabel}>Account</Text>
+          <View style={styles.chipRow}>
+            {(accounts ?? []).map((a) => (
+              <ImportChip key={a.id} label={a.label} active={accountId === a.id} onPress={() => setAccountId(a.id)} />
+            ))}
+          </View>
         </View>
-      ) : (
-        <InfoCallout
-          icon="info"
-          title="Accurate read"
-          body="Receipts are read by your AI provider."
-          compact
-        />
-      )}
 
-      {blocker ? (
-        <InfoCallout icon="alert-triangle" tone="warning" title="AI is needed" body={blocker} compact />
-      ) : null}
+        <View style={styles.field}>
+          <Text style={styles.fieldLabel}>Category</Text>
+          <View style={styles.chipRow}>
+            {expenseCategories.map((c) => (
+              <ImportChip key={c.id} label={c.label} active={categoryId === c.id} onPress={() => setCategoryId(c.id)} />
+            ))}
+          </View>
+        </View>
 
-      <Text style={styles.sectionLabel}>1. Receipt photos</Text>
-      <TouchableOpacity
-        style={styles.pickBtn}
-        onPress={pickImages}
-        disabled={busy}
-        activeOpacity={0.7}
-      >
-        <AppIcon name="upload" size={20} color={colors.accent.primary} />
-        <Text style={[styles.pickText, { color: colors.accent.primary }]}>
-          {images.length ? `${images.length} selected · choose again` : `Choose up to ${CLIENT_BATCH_LIMIT} photos`}
-        </Text>
-      </TouchableOpacity>
-      {images.length > 0 && !batch.ok ? (
-        <InfoCallout icon="alert-triangle" tone="warning" title="Fix before reading" body={batch.errors.join(' ')} compact />
-      ) : null}
+        {images.length > 0 && batch.ok && phase !== 'review' ? (
+          <AppButton
+            label={busy ? `Reading ${progress.done} of ${progress.total}…` : 'Read receipts'}
+            onPress={readReceipts}
+            disabled={busy || !!blocker}
+          />
+        ) : null}
+        {busy ? <ActivityIndicator color={colors.accent.primary} /> : null}
 
-      <Text style={styles.sectionLabel}>2. Account</Text>
-      <View style={styles.chipRow}>
-        {(accounts ?? []).map((a) => {
-          const active = accountId === a.id;
-          return (
-            <TouchableOpacity
-              key={a.id}
-              onPress={() => setAccountId(a.id)}
-              style={[styles.chip, active && { borderColor: colors.accent.primary, backgroundColor: colors.accent.primary + '18' }]}
-            >
-              <Text style={[styles.chipText, active && { color: colors.accent.primary }]}>{a.label}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-
-      <Text style={styles.sectionLabel}>3. Category</Text>
-      <View style={styles.chipRow}>
-        {expenseCategories.map((c) => {
-          const active = categoryId === c.id;
-          return (
-            <TouchableOpacity
-              key={c.id}
-              onPress={() => setCategoryId(c.id)}
-              style={[styles.chip, active && { borderColor: colors.accent.primary, backgroundColor: colors.accent.primary + '18' }]}
-            >
-              <Text style={[styles.chipText, active && { color: colors.accent.primary }]}>{c.label}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-
-      {images.length > 0 && batch.ok ? (
-        <AppButton
-          label={busy ? `Reading ${progress.done} of ${progress.total}…` : 'Read receipts'}
-          onPress={readReceipts}
-          disabled={busy || !!blocker}
-        />
-      ) : null}
-      {busy ? <ActivityIndicator style={{ marginTop: spacing.md }} color={colors.accent.primary} /> : null}
-
-      {phase === 'review' && (
-        <>
-          <Text style={styles.sectionLabel}>4. Review</Text>
-          {engine === 'quick' ? (
-            <InfoCallout
-              icon="alert-triangle"
-              tone="warning"
-              title="Quick read is approximate"
-              body="Check each amount against the bill before saving."
-              compact
-            />
-          ) : null}
-          {rows.map((r) => (
-            <View key={r.key} style={styles.reviewCard}>
-              <View style={styles.reviewHead}>
-                <Text style={styles.reviewName} numberOfLines={1}>{r.bill?.merchant || r.name}</Text>
-                {r.bill?.date ? <Text style={styles.reviewMeta}>{r.bill.date}</Text> : null}
-              </View>
-              {r.error ? <Text style={styles.errorText}>{r.error}</Text> : null}
-              {r.lines ? (
-                <>
-                  <TouchableOpacity onPress={() => updateRow(r.key, { showRaw: !r.showRaw })}>
-                    <Text style={styles.rawToggle}>{r.showRaw ? 'Hide raw text' : 'Show raw text'}</Text>
-                  </TouchableOpacity>
-                  {r.showRaw ? (
+        {phase === 'review' && (
+          <>
+            {rows.some((r) => r.readWith === 'quick') ? (
+              <InfoCallout
+                icon="alert-triangle"
+                tone="warning"
+                title="Quick read is approximate"
+                body="Check each amount against the bill before saving."
+                compact
+              />
+            ) : null}
+            {rows.map((r) => {
+              const hasBill = Boolean(r.bill?.ok);
+              const needsFix = !hasBill || r.bill.total == null;
+              const stillMissing = needsFix && !(amountValue(r.amount) > 0);
+              return (
+                <View key={r.key} style={[styles.card, styles.reviewCard]}>
+                  <View style={styles.reviewHead}>
+                    <View style={styles.reviewTitle}>
+                      <Text style={styles.name} numberOfLines={1}>{r.bill?.merchant || r.name}</Text>
+                      {r.bill?.date ? <Text style={styles.small}>{r.bill.date}</Text> : null}
+                    </View>
+                    <View style={[styles.pill, stillMissing ? styles.pillWarn : r.readWith === 'ai' ? styles.pillGood : styles.pillPlain]}>
+                      <Text style={[styles.pillText, stillMissing ? styles.pillTextWarn : r.readWith === 'ai' ? styles.pillTextGood : styles.pillTextPlain]}>
+                        {stillMissing ? 'Fix before saving' : r.readWith === 'ai' ? 'Accurate read' : 'Quick read'}
+                      </Text>
+                    </View>
+                  </View>
+                  {r.error ? <Text style={styles.errorText}>{r.error}</Text> : null}
+                  {r.duplicateOf ? (
+                    <Text style={styles.warnText}>Looks like an expense you already saved. Skipped by default.</Text>
+                  ) : null}
+                  {(r.bill?.warnings ?? []).map((w) => (
+                    <Text key={w} style={styles.warnText}>{w}</Text>
+                  ))}
+                  {hasBill ? (
+                    <>
+                      <View style={styles.field}>
+                        <Text style={styles.fieldLabel}>Amount</Text>
+                        <AmountCalculatorButton value={r.amount} onChangeText={(v) => changeAmount(r, v)}>
+                          <View style={styles.amountField}>
+                            <Text style={styles.rupee}>₹</Text>
+                            <TextInput
+                              style={styles.amountInput}
+                              value={r.amount}
+                              onChangeText={(v) => changeAmount(r, v)}
+                              keyboardType="decimal-pad"
+                              placeholder="Could not read the total"
+                              placeholderTextColor={colors.text.muted}
+                              accessibilityLabel="Amount"
+                            />
+                          </View>
+                        </AmountCalculatorButton>
+                      </View>
+                      <View style={styles.field}>
+                        <Text style={styles.fieldLabel}>Note</Text>
+                        <TextInput
+                          style={styles.input}
+                          value={r.note}
+                          onChangeText={(v) => updateRow(r.key, { note: v })}
+                          accessibilityLabel="Note"
+                        />
+                      </View>
+                    </>
+                  ) : null}
+                  <View style={styles.reviewFoot}>
+                    <TouchableOpacity
+                      onPress={() => updateRow(r.key, { include: !r.include })}
+                      disabled={!hasBill || !(amountValue(r.amount) > 0)}
+                      style={styles.includeRow}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: !!r.include }}
+                    >
+                      {r.include ? <AppIcon name="check" size={16} color={colors.accent.primary} strokeWidth={2.2} /> : null}
+                      <Text style={styles.link}>{r.include ? 'Include' : 'Skip'}</Text>
+                    </TouchableOpacity>
+                    {r.lines ? (
+                      <TouchableOpacity onPress={() => updateRow(r.key, { showRaw: !r.showRaw })} hitSlop={8}>
+                        <Text style={styles.small}>{r.showRaw ? 'Hide raw text' : 'Show raw text'}</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                  {r.lines && r.showRaw ? (
                     <Text selectable style={styles.rawText}>
                       {r.lines.length ? r.lines.join('\n') : '(no text found)'}
                     </Text>
                   ) : null}
-                </>
-              ) : null}
-              {r.duplicateOf ? (
-                <Text style={styles.warnText}>Looks like an expense you already saved. Skipped by default.</Text>
-              ) : null}
-              {(r.bill?.warnings ?? []).map((w) => (
-                <Text key={w} style={styles.warnText}>{w}</Text>
-              ))}
-              {r.bill?.ok && r.bill.total != null ? (
-                <>
-                  <Text style={styles.fieldLabel}>Amount</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={r.amount}
-                    onChangeText={(v) => updateRow(r.key, { amount: v })}
-                    keyboardType="decimal-pad"
-                  />
-                  <Text style={styles.fieldLabel}>Note</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={r.note}
-                    onChangeText={(v) => updateRow(r.key, { note: v })}
-                  />
-                </>
-              ) : null}
-              <TouchableOpacity
-                onPress={() => updateRow(r.key, { include: !r.include })}
-                disabled={!r.bill?.ok || r.bill.total == null}
-                style={styles.includeRow}
-              >
-                {r.include ? <AppIcon name="check" size={16} color={colors.accent.primary} /> : null}
-                <Text style={styles.includeText}>{r.include ? 'Include' : 'Skip'}</Text>
-              </TouchableOpacity>
-            </View>
-          ))}
-          <AppButton
-            label={`Add ${toSave.length} expense${toSave.length === 1 ? '' : 's'}`}
-            onPress={saveRows}
-            disabled={!toSave.length}
-          />
-        </>
-      )}
-    </ScrollView>
+                </View>
+              );
+            })}
+            <AppButton
+              label={`Add ${toSave.length} expense${toSave.length === 1 ? '' : 's'}`}
+              onPress={saveRows}
+              disabled={!toSave.length}
+            />
+          </>
+        )}
+      </ScrollView>
+    </KeyboardSafeView>
   );
 }
 
 function makeStyles(c) {
   return {
-    content: { padding: spacing.md, gap: spacing.sm, paddingBottom: spacing.xl },
-    modeRow: { flexDirection: 'row', gap: spacing.sm },
-    modeCard: {
-      flex: 1, padding: spacing.md, borderRadius: radii.md, borderWidth: 1.5,
-      borderColor: c.border?.subtle ?? '#e5e7eb', backgroundColor: c.bg.surface, gap: 4,
-    },
-    modeCardActive: { backgroundColor: c.bg.surface },
-    modeCardDisabled: { opacity: 0.55, borderStyle: 'dashed' },
-    modeTitle: { fontSize: 14, fontWeight: '800', color: c.text.primary },
-    modeSub: { fontSize: 12, color: c.text.secondary },
-    sectionLabel: { fontSize: 13, fontWeight: '800', color: c.text.secondary, marginTop: spacing.md },
-    pickBtn: {
-      flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14, borderRadius: radii.md,
-      borderWidth: 1.5, borderStyle: 'dashed', borderColor: c.border?.subtle ?? '#2563eb',
-    },
-    pickText: { fontSize: 14, fontWeight: '700' },
+    screen: { flex: 1, backgroundColor: c.bg.canvas },
+    content: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 32, gap: 14 },
+    card: { backgroundColor: c.bg.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle },
+    tiles: { flexDirection: 'row', gap: 10 },
+    sourceTile: { flex: 1, minWidth: 0, alignItems: 'center', gap: 8, padding: 14 },
+    tile: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+    name: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+    small: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+    noteRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4 },
+    note: { flex: 1 },
+    indented: { paddingHorizontal: 4 },
+    field: { gap: 6 },
+    fieldLabel: { fontSize: 12.5, fontWeight: '600', color: c.text.muted },
     chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    chip: {
-      paddingVertical: 6, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1,
-      borderColor: c.border?.subtle ?? '#d1d5db',
-    },
-    chipText: { fontSize: 13, fontWeight: '600', color: c.text.primary },
-    reviewCard: {
-      padding: spacing.md, borderRadius: radii.md, backgroundColor: c.bg.surface,
-      borderWidth: 1, borderColor: c.border?.subtle ?? '#e5e7eb', gap: 6,
-    },
+    reviewCard: { padding: 16, gap: 12 },
     reviewHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-    reviewName: { flex: 1, fontSize: 15, fontWeight: '800', color: c.text.primary },
-    reviewMeta: { fontSize: 12, color: c.text.secondary },
-    fieldLabel: { fontSize: 12, fontWeight: '700', color: c.text.secondary, marginTop: 4 },
-    input: {
-      borderWidth: 1, borderColor: c.border?.subtle ?? '#d1d5db', borderRadius: radii.sm ?? 8,
-      paddingHorizontal: 10, paddingVertical: 8, fontSize: 14, color: c.text.primary,
+    reviewTitle: { flex: 1, minWidth: 0 },
+    pill: { borderRadius: 999, paddingVertical: 3, paddingHorizontal: 9 },
+    pillGood: { backgroundColor: c.state.successSurface },
+    pillWarn: { backgroundColor: c.state.warningSurface },
+    pillPlain: { backgroundColor: c.bg.surfaceAlt },
+    pillText: { fontSize: 11.5, fontWeight: '700' },
+    pillTextGood: { color: c.accent.income },
+    pillTextWarn: { color: c.state.warningSurfaceText },
+    pillTextPlain: { color: c.text.secondary },
+    amountField: {
+      flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 50, borderRadius: 14,
+      borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface, paddingLeft: 14,
     },
-    includeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
-    includeText: { fontSize: 13, fontWeight: '700', color: c.text.primary },
-    warnText: { fontSize: 12, color: '#b45309' },
-    errorText: { fontSize: 12, color: c.state.errorText },
-    rawToggle: { fontSize: 12, fontWeight: '700', color: c.text.secondary, marginTop: 4 },
+    rupee: { fontSize: 16, fontWeight: '700', color: c.text.muted },
+    amountInput: { flex: 1, fontSize: 16, fontWeight: '600', color: c.text.primary },
+    input: {
+      minHeight: 50, borderRadius: 14, borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface,
+      paddingHorizontal: 14, fontSize: 16, fontWeight: '600', color: c.text.primary,
+    },
+    reviewFoot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+    includeRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    link: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
+    warnText: { fontSize: 12.5, lineHeight: 17, color: c.state.warningSurfaceText },
+    errorText: { fontSize: 12.5, lineHeight: 17, color: c.state.errorText },
     rawText: { fontSize: 11, lineHeight: 15, color: c.text.primary, fontFamily: 'monospace' },
   };
 }

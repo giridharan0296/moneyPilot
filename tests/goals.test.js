@@ -6,10 +6,12 @@ import {
   assetPickerTag,
   buildClaimedAssetIdSet,
   computeGoalProgress,
+  migrateGoalAccountLinks,
   filterAccountsForGoalPicker,
   filterAssetsForGoalPicker,
   filterOtherAssetsForGoalPicker,
   goalDateError,
+  goalIconName,
   goalInputsInBase,
   goalsSummary,
   isAccountClaimedByGoal,
@@ -404,5 +406,49 @@ describe('goal link pickers', () => {
     assert.equal(assetPickerTag({ linkedAccountId: 'x' }), 'Cash');
     assert.equal(assetPickerTag({}), null);
     assert.equal(assetPickerTag(null), null);
+  });
+});
+
+describe('goalIconName', () => {
+  it('shows the target for goals saved with the old flag icon', () => {
+    assert.equal(goalIconName({ icon: 'flag' }), 'target');
+    assert.equal(goalIconName({ emoji: '🎯' }), 'target');
+    assert.equal(goalIconName({ icon: 'car' }), 'car');
+  });
+});
+
+describe('goals linked by account', () => {
+  const goal = { id: 'g', kind: 'save', targetAmount: 100000, linkedAssetIds: [], linkedAccountIds: ['hdfc'] };
+  const accounts = [{ id: 'hdfc' }];
+
+  it('follows the account across a re-created mirror asset', () => {
+    const before = computeGoalProgress(goal, { assets: [{ id: 'asset_1', linkedAccountId: 'hdfc', value: 40000 }], accounts });
+    assert.equal(before.current, 40000);
+    // Overdrawn: the sync deletes the mirror. Progress is 0, not a broken link.
+    const overdrawn = computeGoalProgress(goal, { assets: [], accounts });
+    assert.equal(overdrawn.current, 0);
+    assert.equal(overdrawn.staleLinks, 0);
+    // Back above zero: a NEW mirror id, still counted.
+    const after = computeGoalProgress(goal, { assets: [{ id: 'asset_9', linkedAccountId: 'hdfc', value: 60000 }], accounts });
+    assert.equal(after.current, 60000);
+    assert.equal(after.staleLinks, 0);
+  });
+
+  it('flags an account deleted from Settings', () => {
+    assert.equal(computeGoalProgress(goal, { assets: [], accounts: [] }).staleLinks, 1);
+  });
+
+  it('migrates old mirror-asset links to the account, leaving other assets', () => {
+    const old = { id: 'g', kind: 'save', linkedAssetIds: ['asset_1', 'fd'] };
+    const assets = [{ id: 'asset_1', linkedAccountId: 'hdfc' }, { id: 'fd' }];
+    const migrated = migrateGoalAccountLinks(old, assets);
+    assert.deepEqual(migrated.linkedAssetIds, ['fd']);
+    assert.deepEqual(migrated.linkedAccountIds, ['hdfc']);
+    // Already migrated: same object back, so no state churn.
+    assert.equal(migrateGoalAccountLinks(migrated, assets), migrated);
+  });
+
+  it('an account linked directly is claimed by that goal', () => {
+    assert.deepEqual(filterAccountsForGoalPicker([{ id: 'hdfc' }, { id: 'icici' }], [], [goal]).map((a) => a.id), ['icici']);
   });
 });

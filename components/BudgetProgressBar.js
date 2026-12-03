@@ -1,7 +1,7 @@
 import { Text, View } from 'react-native';
 import { radii, spacing } from '../lib/theme';
 import { useSettings } from '../contexts/SettingsContext';
-import { useThemedStyles } from '../contexts/ThemeContext';
+import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { formatMoney as formatMoneyCurrency } from '../lib/currency';
 
 // ----------------------------------------------------------------------------
@@ -18,15 +18,6 @@ import { formatMoney as formatMoneyCurrency } from '../lib/currency';
 // Dashboard summary strip and any future notifications preview.
 // ----------------------------------------------------------------------------
 
-// Fixed accent hues per status. These are semantic (green / amber / red)
-// and read fine on both light and dark themes, so they stay as literals
-// rather than swap through theme tokens.
-const STATUS_COLOR = {
-  safe: '#059669', // emerald
-  warn: '#f59e0b', // amber
-  over: '#dc2626', // red
-};
-
 export default function BudgetProgressBar({
   spent,
   amount,
@@ -35,8 +26,10 @@ export default function BudgetProgressBar({
   compact = false,
 }) {
   const styles = useThemedStyles(makeStyles);
+  const colors = useThemeColors();
   const { baseCurrency } = useSettings();
-  const barColor = STATUS_COLOR[status] ?? STATUS_COLOR.safe;
+  const barColor = { safe: colors.accent.income, warn: colors.accent.warning, over: colors.accent.expense }[status]
+    ?? colors.accent.income;
   // Cap visual fill at 100% even when spent > budget — the "over" copy
   // handles the overflow story. A 300% wide fill would just look broken.
   const fillPct = Math.min(100, Math.max(0, percent));

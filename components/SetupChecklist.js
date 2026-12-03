@@ -22,7 +22,7 @@ export default function SetupChecklist({
       label: currencyConfirmed
         ? `Base currency: ${baseCurrency}`
         : `Confirm base currency (${baseCurrency})`,
-      hint: 'Settings → Accounts & data',
+      hint: 'Menu → Currency',
       done: currencyConfirmed,
       onPress: onOpenSettings,
     },
@@ -48,7 +48,7 @@ export default function SetupChecklist({
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Get started</Text>
           <Text style={styles.subtitle}>
-            Three quick steps to make Dashboard and reports useful.
+            Three quick steps to make Today and reports useful.
           </Text>
         </View>
         <TouchableOpacity
@@ -67,23 +67,18 @@ export default function SetupChecklist({
           onPress={step.done ? undefined : step.onPress}
           disabled={step.done}
           activeOpacity={step.done ? 1 : 0.75}
-          style={[styles.step, index < steps.length - 1 && styles.stepBorder]}
+          style={[styles.step, index > 0 && styles.stepBorder]}
           accessibilityRole="button"
           accessibilityLabel={step.label}
           accessibilityState={{ disabled: step.done }}
         >
           <View style={[styles.stepIcon, step.done && styles.stepIconDone]}>
             {step.done ? (
-              <AppIcon name="check" size={14} color="#fff" strokeWidth={2.6} />
+              <AppIcon name="check" size={20} color={styles.doneCheck.color} strokeWidth={2} />
             ) : (
               <Text style={styles.stepNumber}>{index + 1}</Text>
             )}
           </View>
-          {step.done && (
-            <View style={styles.doneCheckSlot}>
-              <AppIcon name={'check'} size={19} color={styles.doneCheck.color} strokeWidth={2.8} />
-            </View>
-          )}
           <View style={{ flex: 1 }}>
             <Text style={styles.stepLabel}>
               {step.label}
@@ -105,7 +100,7 @@ export default function SetupChecklist({
         accessibilityLabel="Skip setup and explore with demo data"
       >
         <AppIcon name="sparkles" size={14} color={styles.skipDemoText.color} strokeWidth={2.2} />
-        <Text style={styles.skipDemoText}>Skip — explore with demo data</Text>
+        <Text style={styles.skipDemoText}>Skip and explore with demo data</Text>
       </TouchableOpacity>
     </View>
   );
@@ -114,27 +109,28 @@ export default function SetupChecklist({
 const makeStyles = (c) => ({
   card: {
     backgroundColor: c.bg.surface,
-    borderRadius: 16,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    padding: 16,
     marginBottom: 14,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
-    marginBottom: 8,
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 10,
   },
   title: {
-    fontSize: 16,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '600',
     color: c.text.primary,
   },
   subtitle: {
-    fontSize: 12,
+    fontSize: 12.5,
     color: c.text.secondary,
-    marginTop: 4,
+    marginTop: 2,
     lineHeight: 17,
   },
   dismissIcon: { color: c.text.muted },
@@ -144,53 +140,43 @@ const makeStyles = (c) => ({
     alignItems: 'center',
     gap: 12,
     paddingVertical: 12,
+    paddingHorizontal: 14,
   },
   stepBorder: {
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.subtle,
+    borderTopWidth: 1,
+    borderTopColor: c.border.subtle,
   },
   stepIcon: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: c.accent.primary + '18',
-    borderWidth: 1,
-    borderColor: c.accent.primary + '40',
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    backgroundColor: c.accent.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stepIconDone: {
-    display: 'none',
-  },
-  doneCheckSlot: {
-    width: 28,
-    height: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  stepIconDone: { backgroundColor: c.state.successSurface },
   doneCheck: { color: c.accent.income },
   stepNumber: {
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: '800',
     color: c.accent.primary,
   },
   stepLabel: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '600',
     color: c.text.primary,
   },
   stepHint: {
-    fontSize: 11,
-    color: c.text.muted,
+    fontSize: 12.5,
+    color: c.text.secondary,
     marginTop: 2,
-    lineHeight: 15,
+    lineHeight: 17,
   },
   skipDemo: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    marginTop: 4,
     paddingVertical: 12,
     borderTopWidth: 1,
     borderTopColor: c.border.subtle,

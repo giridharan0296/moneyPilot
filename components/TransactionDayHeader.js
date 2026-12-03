@@ -10,19 +10,18 @@ export default function TransactionDayHeader({
   total,
   baseCurrency,
   totalColor,
+  prefix = '',
 }) {
   const styles = useThemedStyles(makeStyles);
 
   return (
     <View style={styles.wrap}>
       <View style={styles.left}>
-        <View style={styles.titleChip}>
-          <Text style={styles.title}>{title}</Text>
-        </View>
+        <Text style={styles.title}>{title}</Text>
         {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
       </View>
       <Text style={[styles.total, totalColor ? { color: totalColor } : null]}>
-        {formatMoneyCurrency(total, baseCurrency)}
+        {prefix}{formatMoneyCurrency(total, baseCurrency)}
       </Text>
     </View>
   );
@@ -38,17 +37,10 @@ const makeStyles = (c) => ({
     marginBottom: spacing.xs,
   },
   left: { flex: 1, minWidth: 0, paddingRight: spacing.sm },
-  titleChip: {
-    alignSelf: 'flex-start',
-    backgroundColor: c.bg.dayLabel,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
   title: {
-    fontSize: 14,
+    fontSize: 12.5,
     fontWeight: '700',
-    color: c.text.onDayLabel,
+    color: c.text.muted,
   },
   subtitle: {
     fontSize: 11,
@@ -56,9 +48,9 @@ const makeStyles = (c) => ({
     marginTop: 4,
   },
   total: {
-    fontSize: 15,
+    fontSize: 12.5,
     fontWeight: '700',
-    color: c.text.primary,
+    color: c.text.muted,
     fontVariant: ['tabular-nums'],
   },
 });

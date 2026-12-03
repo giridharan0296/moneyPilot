@@ -5,11 +5,12 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import AppButton from '../components/AppButton';
+import AppIcon from '../components/AppIcon';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { ACCOUNT_GROUP_PRESETS } from '../constants';
 import { CURRENCIES, currencyMeta } from '../lib/currency';
-import { radii, spacing } from '../lib/theme';
+import { spacing } from '../lib/theme';
 
 const CASH_ACCOUNT_ID = 'acc_cash';
 const STEPS = ['Currency', 'Accounts', 'Done'];
@@ -119,7 +120,7 @@ export default function SetupWizardScreen({ onDone }) {
   return (
     <KeyboardAvoidingView
       style={styles.screen}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
     >
       <View style={[styles.header, { paddingTop: insets.top + spacing.md }]}>
         <View style={styles.progress}>
@@ -180,7 +181,7 @@ export default function SetupWizardScreen({ onDone }) {
             </Text>
 
             <View style={styles.card} onLayout={(e) => { cardY.current.cash = e.nativeEvent.layout.y; }}>
-              <Text style={styles.cardTitle}>💵  Cash in hand</Text>
+              <Text style={styles.cardTitle}>Cash in hand</Text>
               <BalanceInput
                 onFocus={() => scrollToCard('cash')}
                 styles={styles}
@@ -206,9 +207,9 @@ export default function SetupWizardScreen({ onDone }) {
                     accessibilityRole="checkbox"
                     accessibilityState={{ checked: selected }}
                   >
-                    <Text style={styles.cardTitle}>{p.emoji}  {p.label}</Text>
+                    <Text style={styles.cardTitle}>{p.label}</Text>
                     <View style={[styles.check, selected && styles.checkActive]}>
-                      {selected && <Text style={styles.checkMark}>✓</Text>}
+                      {selected && <AppIcon name="check" size={14} color={colors.text.inverse} strokeWidth={3} />}
                     </View>
                   </Pressable>
                   {selected && (
@@ -252,7 +253,7 @@ export default function SetupWizardScreen({ onDone }) {
             <Text style={styles.body}>
               {created.length > 0
                 ? 'These are ready:'
-                : 'Cash is ready. You can add more accounts any time from More.'}
+                : 'Cash is ready. You can add more accounts any time from Menu.'}
             </Text>
             {created.map((line) => (
               <View key={line} style={styles.card}>
@@ -260,7 +261,7 @@ export default function SetupWizardScreen({ onDone }) {
               </View>
             ))}
             <Text style={styles.body}>
-              Add your first expense or income from the + button on Home to start seeing where your money goes.
+              Add your first expense or income from the + button on Today to start seeing where your money goes.
             </Text>
           </>
         )}
@@ -268,8 +269,8 @@ export default function SetupWizardScreen({ onDone }) {
 
       <View style={[styles.footer, { paddingBottom: Math.max(spacing.lg, insets.bottom + spacing.sm) }]}>
         {step > 0 && step < 2 && (
-          <View style={styles.backSlot}>
-            <AppButton label="Back" variant="secondary" onPress={() => setStep(step - 1)} />
+          <View>
+            <AppButton label="Back" variant="secondary" fullWidth={false} onPress={() => setStep(step - 1)} style={styles.backBtn} />
           </View>
         )}
         <View style={styles.primarySlot}>
@@ -312,51 +313,50 @@ const makeStyles = (c) => ({
   screen: { flex: 1, backgroundColor: c.bg.canvas },
   header: {
     flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: 20,
   },
   progress: { flex: 1, flexDirection: 'row', gap: 6 },
   progressItem: { flex: 1 },
-  bar: { height: 4, borderRadius: 2, backgroundColor: c.border.subtle },
+  bar: { height: 5, borderRadius: 3, backgroundColor: c.bg.surfaceAlt },
   barActive: { backgroundColor: c.accent.primary },
-  barLabel: { marginTop: 6, fontSize: 11, fontWeight: '700', color: c.text.muted },
+  barLabel: { marginTop: 6, fontSize: 11.5, fontWeight: '700', color: c.text.muted },
   barLabelActive: { color: c.accent.primary },
-  skip: { color: c.text.muted, fontSize: 13, fontWeight: '700' },
-  content: { padding: spacing.lg, paddingBottom: spacing['2xl'] },
-  title: { color: c.text.primary, fontSize: 26, fontWeight: '800', marginTop: spacing.md },
-  body: { color: c.text.secondary, fontSize: 15, lineHeight: 22, marginTop: 10, marginBottom: spacing.lg },
+  skip: { color: c.text.secondary, fontSize: 12.5, lineHeight: 17 },
+  content: { paddingHorizontal: 20, paddingTop: spacing.lg, paddingBottom: spacing['2xl'] },
+  title: { color: c.text.primary, fontSize: 30, lineHeight: 34, fontWeight: '800', letterSpacing: -0.9, marginTop: spacing.xs },
+  body: { color: c.text.secondary, fontSize: 15, lineHeight: 22, marginTop: 8, marginBottom: spacing.lg },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   chip: {
     width: '48%', paddingVertical: 12, paddingHorizontal: 14,
-    borderRadius: radii.lg, borderWidth: 1, borderColor: c.border.subtle,
+    borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle,
     backgroundColor: c.bg.surface,
   },
-  chipActive: { borderColor: c.accent.primary, backgroundColor: c.accent.primary },
+  chipActive: { borderColor: c.accent.primary, backgroundColor: c.accent.primarySoft },
   chipCode: { color: c.text.primary, fontSize: 16, fontWeight: '800' },
-  chipLabel: { color: c.text.secondary, fontSize: 12, marginTop: 2 },
-  chipTextActive: { color: c.text.onHero },
+  chipLabel: { color: c.text.secondary, fontSize: 12.5, marginTop: 2 },
+  chipTextActive: { color: c.accent.primary },
   card: {
-    padding: 14, borderRadius: radii.lg, marginBottom: 10,
+    padding: 14, borderRadius: 18, marginBottom: 10,
     backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle,
   },
   cardActive: { borderColor: c.accent.primary },
   cardRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  cardTitle: { color: c.text.primary, fontSize: 15, fontWeight: '700' },
+  cardTitle: { color: c.text.primary, fontSize: 15, fontWeight: '600' },
   check: {
     width: 24, height: 24, borderRadius: 12, borderWidth: 2,
-    borderColor: c.border.subtle, alignItems: 'center', justifyContent: 'center',
+    borderColor: c.border.strong, alignItems: 'center', justifyContent: 'center',
   },
   checkActive: { backgroundColor: c.accent.primary, borderColor: c.accent.primary },
-  checkMark: { color: c.text.onHero, fontSize: 14, fontWeight: '800' },
   inputRow: { marginTop: 12 },
-  inputLabel: { color: c.text.secondary, fontSize: 12, marginBottom: 6 },
+  inputLabel: { color: c.text.muted, fontSize: 12.5, fontWeight: '600', marginBottom: 6 },
   inputWrap: {
-    flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12,
-    borderRadius: radii.md, backgroundColor: c.bg.surfaceAlt,
+    flexDirection: 'row', alignItems: 'center', minHeight: 50, paddingHorizontal: 14,
+    borderRadius: 14, borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface,
   },
-  inputSymbol: { color: c.text.secondary, fontSize: 16, fontWeight: '700', marginRight: 6 },
-  input: { flex: 1, paddingVertical: 10, color: c.text.primary, fontSize: 16 },
-  footer: { flexDirection: 'row', gap: 10, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
-  backSlot: { width: 92 },
+  inputSymbol: { color: c.text.muted, fontSize: 16, fontWeight: '700', marginRight: 6 },
+  input: { flex: 1, height: '100%', paddingVertical: 0, color: c.text.primary, fontSize: 16, fontWeight: '600' },
+  footer: { flexDirection: 'row', gap: 10, paddingHorizontal: 20, paddingTop: spacing.md },
+  backBtn: { minHeight: 54, paddingHorizontal: 20 },
   primarySlot: { flex: 1 },
-  error: { color: c.accent.expense, fontSize: 12, marginBottom: 8 },
+  error: { color: c.accent.expense, fontSize: 12.5, marginBottom: 8 },
 });

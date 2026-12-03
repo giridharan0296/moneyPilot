@@ -37,6 +37,7 @@ import {
 
 import AppIcon from './AppIcon';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { radii } from '../lib/theme';
 
 // ---- Helpers ---------------------------------------------------------------
 
@@ -71,13 +72,11 @@ function Row({ label, value, styles, tint }) {
 // A themed section card — used for every domain in the summary. Keeps
 // visual noise low by hiding sections that have no data (aggregation
 // side-effect: an empty domain simply doesn't render).
-function Section({ title, children, styles, tint = '#6366f1' }) {
+function Section({ title, children, styles }) {
   return (
     <View style={styles.section}>
-      <View style={[styles.sectionHeader, { borderLeftColor: tint }]}>
-        <Text style={styles.sectionTitle}>{title}</Text>
-      </View>
-      <View style={styles.sectionBody}>{children}</View>
+      <Text style={styles.sectionTitle}>{title}</Text>
+      <View style={styles.sectionCard}>{children}</View>
     </View>
   );
 }
@@ -155,7 +154,7 @@ export default function PreviewSummaryModal({
         >
           {/* --- Cash flow --- */}
           {cf && (
-            <Section title="Cash flow" styles={styles} tint={themeColors.accent.sky}>
+            <Section title="Cash flow" styles={styles}>
               <Row styles={styles} label="Period" value={cf.period_current}     />
               <Row styles={styles} label="Income (this month)"  value={fmt(cf.income_current, currency)}   tint={themeColors.accent.income} />
               <Row styles={styles} label="Expense (this month)" value={fmt(cf.expense_current, currency)}  tint={themeColors.accent.expense} />
@@ -173,7 +172,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Expenses by category --- */}
           {summary.expenses_by_category_current?.length > 0 && (
-            <Section title="Expenses by category (this month)" styles={styles} tint={themeColors.accent.expense}>
+            <Section title="Expenses by category (this month)" styles={styles}>
               {summary.expenses_by_category_current.map((c) => (
                 <Row key={c.label} styles={styles} label={c.label} value={fmt(c.amount, currency)} />
               ))}
@@ -182,7 +181,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Income by category --- */}
           {summary.income_by_category_current?.length > 0 && (
-            <Section title="Income by category (this month)" styles={styles} tint={themeColors.accent.income}>
+            <Section title="Income by category (this month)" styles={styles}>
               {summary.income_by_category_current.map((c) => (
                 <Row key={c.label} styles={styles} label={c.label} value={fmt(c.amount, currency)} />
               ))}
@@ -191,7 +190,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Budgets --- */}
           {summary.budgets?.length > 0 && (
-            <Section title="Budgets" styles={styles} tint={themeColors.accent.warning}>
+            <Section title="Budgets" styles={styles}>
               {summary.budgets.map((b, i) => (
                 <Row
                   key={`${b.label}-${i}`}
@@ -206,7 +205,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Goals --- */}
           {summary.goals?.length > 0 && (
-            <Section title="Goals" styles={styles} tint={themeColors.accent.income}>
+            <Section title="Goals" styles={styles}>
               {summary.goals.map((g, i) => (
                 <Row
                   key={`${g.name}-${i}`}
@@ -220,7 +219,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Loans --- */}
           {summary.loans?.length > 0 && (
-            <Section title="Loans" styles={styles} tint={themeColors.accent.violet}>
+            <Section title="Loans" styles={styles}>
               {summary.loans.map((l, i) => (
                 <View key={`${l.label}-${i}`} style={styles.loanBlock}>
                   <Text style={styles.loanLabel}>{l.label} · {l.kind}</Text>
@@ -236,7 +235,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Investments --- */}
           {summary.investments && (
-            <Section title="Investments" styles={styles} tint="#8b5cf6">
+            <Section title="Investments" styles={styles}>
               <Row styles={styles} label="Total invested (this app)" value={fmt(summary.investments.invested_total, currency)} />
               {summary.investments.portfolio && (
                 <>
@@ -271,7 +270,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Net worth --- */}
           {summary.net_worth && (
-            <Section title="Net worth" styles={styles} tint={themeColors.accent.teal}>
+            <Section title="Net worth" styles={styles}>
               <Row styles={styles} label="Assets"      value={fmt(summary.net_worth.assets_total, currency)}      tint={themeColors.accent.income} />
               <Row styles={styles} label="Liabilities" value={fmt(summary.net_worth.liabilities_total, currency)} tint={themeColors.accent.expense} />
               <Row styles={styles} label="Net worth"   value={fmt(summary.net_worth.net_worth, currency)} />
@@ -288,7 +287,7 @@ export default function PreviewSummaryModal({
 
           {/* --- Recurring --- */}
           {summary.recurring && (
-            <Section title="Recurring rules" styles={styles} tint={themeColors.accent.warning}>
+            <Section title="Recurring rules" styles={styles}>
               <Row styles={styles} label="Total"  value={String(summary.recurring.total_rules)} />
               <Row styles={styles} label="Active" value={String(summary.recurring.active)} />
             </Section>
@@ -345,7 +344,7 @@ export default function PreviewSummaryModal({
                 onPress={onConfirm}
                 activeOpacity={0.85}
               >
-                <AppIcon name="sparkles" size={14} color="#fff" strokeWidth={2.4} />
+                <AppIcon name="sparkles" size={14} color={themeColors.text.inverse} strokeWidth={2.4} />
                 <Text style={styles.footerBtnPrimaryLabel}>Send to AI</Text>
               </TouchableOpacity>
             </>
@@ -382,28 +381,29 @@ const makeStyles = (c) => ({
   headerClose:  {
     width: 32, height: 32,
     alignItems: 'center', justifyContent: 'center',
-    borderRadius: 8,
+    borderRadius: radii.sm,
     backgroundColor: c.bg.surfaceAlt,
   },
 
   scroll: { padding: 16, paddingBottom: 20 },
 
-  section: {
+  section: { marginBottom: 16 },
+  sectionTitle: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 1,
+    textTransform: 'uppercase',
+    color: c.text.muted,
+    marginBottom: 8,
+  },
+  sectionCard: {
     backgroundColor: c.bg.surface,
-    borderRadius: 12,
-    marginBottom: 12,
-    overflow: 'hidden',
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
   },
-  sectionHeader: {
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    backgroundColor: c.bg.surfaceAlt,
-    borderLeftWidth: 4,
-  },
-  sectionTitle: { fontSize: 13, fontWeight: '800', color: c.text.primary, letterSpacing: 0.3 },
-  sectionBody:  { padding: 12, gap: 4 },
 
   row: {
     flexDirection: 'row',
@@ -411,14 +411,14 @@ const makeStyles = (c) => ({
     alignItems: 'center',
     paddingVertical: 4,
   },
-  rowLabel: { fontSize: 13, color: c.text.secondary, flex: 1, marginRight: 8 },
-  rowValue: { fontSize: 13, fontWeight: '700', color: c.text.primary, textAlign: 'right' },
+  rowLabel: { fontSize: 14, color: c.text.secondary, flex: 1, marginRight: 8 },
+  rowValue: { fontSize: 14, fontWeight: '700', color: c.text.primary, textAlign: 'right', fontVariant: ['tabular-nums'] },
 
   subheading: {
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: 11.5,
+    fontWeight: '700',
     color: c.text.muted,
-    letterSpacing: 0.5,
+    letterSpacing: 1,
     textTransform: 'uppercase',
     marginTop: 12,
     marginBottom: 4,
@@ -429,7 +429,7 @@ const makeStyles = (c) => ({
     borderBottomWidth: 1,
     borderBottomColor: c.border.subtle,
   },
-  loanLabel: { fontSize: 13, fontWeight: '800', color: c.text.primary, marginBottom: 4 },
+  loanLabel: { fontSize: 15, fontWeight: '600', color: c.text.primary, marginBottom: 4 },
 
   privacyNote: {
     flexDirection: 'row',
@@ -438,10 +438,8 @@ const makeStyles = (c) => ({
     padding: 12,
     marginTop: 4,
     marginBottom: 12,
-    borderRadius: 10,
-    backgroundColor: c.accent.income + '14',
-    borderWidth: 1,
-    borderColor: c.accent.income + '33',
+    borderRadius: 18,
+    backgroundColor: c.state.successSurface,
   },
   privacyNoteText: { flex: 1, color: c.state.successSurfaceText, fontSize: 12, lineHeight: 17 },
 
@@ -455,10 +453,8 @@ const makeStyles = (c) => ({
   rawToggleLabel: { fontSize: 12, color: c.text.secondary, fontWeight: '700' },
   rawBox: {
     padding: 12,
-    borderRadius: 10,
+    borderRadius: 14,
     backgroundColor: c.bg.surfaceAlt,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
   },
   // Monospace where available so JSON braces align visually. Falls back
   // gracefully on RN where a bad font name is just ignored.
@@ -478,11 +474,11 @@ const makeStyles = (c) => ({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 14,
-    borderRadius: 12,
+    minHeight: 54,
+    borderRadius: 16,
   },
-  footerBtnPrimary:      { backgroundColor: '#6366f1' },
-  footerBtnPrimaryLabel: { color: c.text.onHero, fontWeight: '800', fontSize: 14 },
-  footerBtnGhost:        { backgroundColor: c.bg.surfaceAlt, borderWidth: 1, borderColor: c.border.subtle },
-  footerBtnGhostLabel:   { color: c.text.primary, fontWeight: '700', fontSize: 14 },
+  footerBtnPrimary:      { backgroundColor: c.accent.primary },
+  footerBtnPrimaryLabel: { color: c.text.inverse, fontWeight: '800', fontSize: 15.5 },
+  footerBtnGhost:        { backgroundColor: c.bg.surfaceAlt },
+  footerBtnGhostLabel:   { color: c.text.secondary, fontWeight: '700', fontSize: 15 },
 });

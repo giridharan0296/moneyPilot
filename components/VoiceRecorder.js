@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Text, TouchableOpacity, View } from 'react-native';
+import { Text, TouchableOpacity, View } from 'react-native';
 import {
   AudioModule,
   RecordingPresets,
@@ -10,6 +10,8 @@ import {
 import { persistRecording } from '../lib/voiceNotes';
 import AppIcon from './AppIcon';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { withAlpha } from '../lib/colorAlpha';
+import { showDialog } from '../lib/dialog';
 
 // ----------------------------------------------------------------------------
 // VoiceRecorder — tap to start, tap to stop.
@@ -23,9 +25,12 @@ import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 // re-render the whole component every 100ms.
 // ----------------------------------------------------------------------------
 
-export default function VoiceRecorder({ onRecorded, accentColor = themeColors.accent.expense }) {
+const WAVE_HEIGHTS = [10, 22, 14, 26, 12, 18];
+
+export default function VoiceRecorder({ onRecorded, accentColor: accentColorProp }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
+  const accentColor = accentColorProp ?? themeColors.accent.expense;
   const recorder      = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recorderState = useAudioRecorderState(recorder);
   const [elapsed,   setElapsed]   = useState(0);
@@ -51,7 +56,7 @@ export default function VoiceRecorder({ onRecorded, accentColor = themeColors.ac
       setPreparing(true);
       const perm = await AudioModule.requestRecordingPermissionsAsync();
       if (!perm.granted) {
-        Alert.alert(
+        showDialog(
           'Microphone needed',
           'Please allow microphone access to record voice notes.',
         );
@@ -63,7 +68,7 @@ export default function VoiceRecorder({ onRecorded, accentColor = themeColors.ac
       await recorder.prepareToRecordAsync();
       recorder.record();
     } catch (e) {
-      Alert.alert('Recording failed', String(e?.message ?? e));
+      showDialog('Recording failed', String(e?.message ?? e));
     } finally {
       setPreparing(false);
     }
@@ -78,42 +83,58 @@ export default function VoiceRecorder({ onRecorded, accentColor = themeColors.ac
       const relPath = await persistRecording(tempUri);
       onRecorded?.({ file: relPath, duration: Math.max(1, finalDuration) });
     } catch (e) {
-      Alert.alert('Stop failed', String(e?.message ?? e));
+      showDialog('Stop failed', String(e?.message ?? e));
     }
   };
 
+  let title = 'Record a voice note';
+  let hint = 'Tap to start';
+  if (isRecording) {
+    title = 'Recording';
+    hint = 'Tap to stop';
+  } else if (preparing) {
+    title = 'Preparing';
+    hint = 'One moment';
+  }
+
   return (
-    <View style={styles.wrap}>
-      <TouchableOpacity
-        activeOpacity={0.8}
-        onPress={isRecording ? stop : start}
-        disabled={preparing}
+    <TouchableOpacity
+      activeOpacity={0.8}
+      onPress={isRecording ? stop : start}
+      disabled={preparing}
+      style={[styles.row, preparing && styles.rowDisabled]}
+      accessibilityRole="button"
+      accessibilityLabel={isRecording ? 'Stop recording' : 'Record a voice note'}
+    >
+      <View
         style={[
-          styles.btn,
-          isRecording && { backgroundColor: accentColor, borderColor: accentColor },
-          preparing && styles.btnDisabled,
+          styles.tile,
+          { backgroundColor: isRecording ? accentColor : withAlpha(accentColor, 0.12) },
         ]}
       >
-        <View style={styles.btnInner}>
-          <AppIcon
-            name={isRecording ? 'square' : 'mic'}
-            size={14}
-            color={isRecording ? '#fff' : themeColors.text.secondary}
-            strokeWidth={2.2}
-            filled={isRecording}
-          />
-          <Text style={[styles.btnText, isRecording && styles.btnTextActive]}>
-            {isRecording ? 'Stop' : preparing ? '…  Preparing' : 'Record'}
-          </Text>
-        </View>
-      </TouchableOpacity>
+        <AppIcon
+          name={isRecording ? 'square' : 'mic'}
+          size={isRecording ? 16 : 20}
+          color={isRecording ? themeColors.text.onHero : accentColor}
+          strokeWidth={2}
+          filled={isRecording}
+        />
+      </View>
+      <View style={styles.copy}>
+        <Text style={styles.title}>{title}</Text>
+        <Text style={styles.hint}>{hint}</Text>
+      </View>
       {isRecording && (
-        <View style={styles.timerBox}>
-          <View style={styles.pulse} />
+        <>
+          <View style={styles.wave} importantForAccessibility="no-hide-descendants">
+            {WAVE_HEIGHTS.map((height, i) => (
+              <View key={i} style={[styles.waveBar, { height, backgroundColor: accentColor }]} />
+            ))}
+          </View>
           <Text style={styles.timerText}>{formatDuration(elapsed)}</Text>
-        </View>
+        </>
       )}
-    </View>
+    </TouchableOpacity>
   );
 }
 
@@ -124,39 +145,34 @@ function formatDuration(sec) {
 }
 
 const makeStyles = (c) => ({
-  wrap: {
+  row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-  },
-  btn: {
-    flex: 1,
     paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    backgroundColor: c.bg.surfaceAlt,
+    paddingHorizontal: 14,
+    borderRadius: 18,
+    backgroundColor: c.bg.surface,
     borderWidth: 1,
     borderColor: c.border.subtle,
+  },
+  rowDisabled: { opacity: 0.6 },
+  tile: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  btnDisabled: { opacity: 0.6 },
-  btnInner: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  btnText: { fontSize: 14, fontWeight: '600', color: c.text.secondary },
-  btnTextActive: { color: c.text.onHero },
-  timerBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 8,
-  },
-  // Recording pulse dot stays red — semantic recording indicator.
-  pulse: {
-    width: 8, height: 8, borderRadius: 4, backgroundColor: '#dc2626',
-  },
+  copy: { flex: 1, minWidth: 0 },
+  title: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  hint: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  wave: { flexDirection: 'row', alignItems: 'center', gap: 3, height: 28 },
+  waveBar: { width: 3, borderRadius: 2 },
   timerText: {
-    fontSize: 13,
+    fontSize: 15,
     color: c.text.primary,
-    fontWeight: '600',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
 });

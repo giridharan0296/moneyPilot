@@ -1,12 +1,13 @@
-import { Alert, TouchableOpacity } from 'react-native';
+import { TouchableOpacity } from 'react-native';
 import AppIcon from './AppIcon';
 import { useThemedStyles } from '../contexts/ThemeContext';
+import { showDialog } from '../lib/dialog';
 
 export default function SpeakToFillButton({ accentColor = '#2563eb' }) {
   const styles = useThemedStyles(makeStyles);
   return (
     <TouchableOpacity
-      onPress={() => Alert.alert(
+      onPress={() => showDialog(
         'Voice fill',
         'Fill-with-voice works on the Android and iOS app, not in this browser tab.',
       )}

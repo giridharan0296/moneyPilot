@@ -42,7 +42,8 @@ import { isEmptyPlan, planDiff } from '../lib/txRows';
 import { STORAGE_KEYS } from '../constants';
 import { roundMoney } from '../lib/currency';
 import { deleteVoiceNote } from '../lib/voiceNotes';
-import { GOLD_CHIT_SUB_ID } from '../lib/goldChit';
+import { GOLD_CHIT_SUB_ID, renameChitInstallments } from '../lib/goldChit';
+import { refundSigned } from '../lib/refund';
 
 const TransactionsContext = createContext(null);
 
@@ -64,7 +65,9 @@ function normalizeTx(t) {
   const currency = (t?.currency && typeof t.currency === 'string')
     ? String(t.currency).toUpperCase()
     : null;
-  const amount = Number(t?.amount);
+  // Refunds are stored negative so expense totals net them off (lib/refund.js).
+  const refund = t?.isRefund === true;
+  const amount = refundSigned(Number(t?.amount), refund);
   const fxRateVal = (t?.fxRate != null && isFinite(Number(t.fxRate)))
     ? Number(t.fxRate)
     : null;
@@ -75,7 +78,7 @@ function normalizeTx(t) {
   if (isFinite(amount) && fxRateVal != null && fxRateVal > 0) {
     amountInBase = roundMoney(amount * fxRateVal);
   } else if (t?.amountInBase != null && isFinite(Number(t.amountInBase))) {
-    amountInBase = Number(t.amountInBase);
+    amountInBase = refundSigned(Number(t.amountInBase), refund);
   }
   // Investment-only: canonicalize brokerId as a string or null. Legacy
   // rows without this field stay undefined via the outer spread — we
@@ -121,6 +124,8 @@ function normalizeTx(t) {
     } : {}),
     ...(t?.historicalOnly === true ? { historicalOnly: true } : {}),
   };
+  if (refund) normalized.isRefund = true;
+  else delete normalized.isRefund;
   if (isGoldChit) {
     normalized.chitSchemeId = typeof t?.chitSchemeId === 'string' ? t.chitSchemeId : null;
     normalized.chitSchemeName = typeof t?.chitSchemeName === 'string' ? t.chitSchemeName.trim() : null;
@@ -408,6 +413,19 @@ export function TransactionsProvider({ children }) {
     });
   }, []);
 
+  // Delete many rows of one type at once (Delete by period). Rows owned by a
+  // loan or transfer are skipped, same as deleteTransaction.
+  const deleteTransactionsByIds = useCallback((type, ids) => {
+    const set = setterFor(type);
+    if (!set || !Array.isArray(ids) || ids.length === 0) return;
+    const doomed = new Set(ids);
+    set((prev) => prev.filter((it) => {
+      if (!doomed.has(it.id) || it.linkedLoanId || it.linkedTransferId) return true;
+      if (it.voiceNote?.file) deleteVoiceNote(it.voiceNote.file);
+      return false;
+    }));
+  }, []);
+
   const clearTransactions = useCallback((type) => {
     const set = setterFor(type);
     if (!set) return;
@@ -442,6 +460,10 @@ export function TransactionsProvider({ children }) {
         };
       }),
     );
+  }, []);
+
+  const renameGoldChitScheme = useCallback((schemeId, name) => {
+    setInvestments((prev) => renameChitInstallments(prev, schemeId, name));
   }, []);
 
   const linkGoldChitSchemeToAsset = useCallback((schemeId, assetId) => {
@@ -553,10 +575,12 @@ export function TransactionsProvider({ children }) {
       addTransaction,
       updateTransaction,
       deleteTransaction,
+      deleteTransactionsByIds,
       clearTransactions,
       importTransactions,
       restoreState,
       closeGoldChitScheme,
+      renameGoldChitScheme,
       linkGoldChitSchemeToAsset,
       allTags,
     }),
@@ -569,10 +593,12 @@ export function TransactionsProvider({ children }) {
       addTransaction,
       updateTransaction,
       deleteTransaction,
+      deleteTransactionsByIds,
       clearTransactions,
       importTransactions,
       restoreState,
       closeGoldChitScheme,
+      renameGoldChitScheme,
       linkGoldChitSchemeToAsset,
       allTags,
     ],
@@ -593,5 +619,3 @@ export function useTransactions() {
   return ctx;
 }
 
-// Exported for tests / anywhere else that needs the canonical type list.
-export const TRANSACTION_TYPES = TYPES;

@@ -11,9 +11,11 @@
 // value + onChangeText. Calculators parse the string to a number when doing
 // the math (never store numbers in state — strings preserve what the user
 // literally typed, including "12." mid-typing).
+//
+// The field has no outer margin: screens space their fields with `gap`.
 // ----------------------------------------------------------------------------
 
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { View, Text, TextInput } from 'react-native';
 
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
@@ -30,6 +32,8 @@ export default function CalculatorField({
   // Message shown under the field (with an amber border) when the value is
   // legal to type but unlikely to be right — see lib/calcChecks.js.
   warning,
+  // Quiet guidance under the field; a warning replaces it while one applies.
+  hint,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
@@ -52,78 +56,77 @@ export default function CalculatorField({
     onChangeText(cleaned);
   };
 
+  const inputRow = (
+    <View style={[styles.inputRow, focused && styles.inputRowFocused, warning && styles.inputRowWarn]}>
+      {prefix ? <Text style={styles.affix}>{prefix}</Text> : null}
+      <TextInput
+        style={styles.input}
+        value={value}
+        onChangeText={handleChange}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        keyboardType="decimal-pad"
+        placeholder={placeholder}
+        placeholderTextColor={themeColors.text.muted}
+      />
+      {suffix ? <Text style={styles.affix}>{suffix}</Text> : null}
+    </View>
+  );
+
   return (
     <View style={styles.wrap}>
       <Text style={styles.label}>{label}</Text>
       {prefix === '₹' ? (
-        <AmountCalculatorButton value={value} onChangeText={onChangeText}>
-          <View style={[styles.inputRow, focused && styles.inputRowFocused, warning && styles.inputRowWarn]}>
-            {prefix ? <Text style={styles.affix}>{prefix}</Text> : null}
-            <TextInput
-              style={styles.input}
-              value={value}
-              onChangeText={handleChange}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              keyboardType="decimal-pad"
-              placeholder={placeholder}
-              placeholderTextColor={themeColors.text.muted}
-            />
-            {suffix ? <Text style={styles.affix}>{suffix}</Text> : null}
-          </View>
-        </AmountCalculatorButton>
-      ) : (
-        <View style={[styles.inputRow, focused && styles.inputRowFocused, warning && styles.inputRowWarn]}>
-          {prefix ? <Text style={styles.affix}>{prefix}</Text> : null}
-          <TextInput
-            style={styles.input}
-            value={value}
-            onChangeText={handleChange}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            keyboardType="decimal-pad"
-            placeholder={placeholder}
-            placeholderTextColor={themeColors.text.muted}
-          />
-          {suffix ? <Text style={styles.affix}>{suffix}</Text> : null}
+        <View style={styles.amountShell}>
+          <AmountCalculatorButton value={value} onChangeText={onChangeText}>
+            {inputRow}
+          </AmountCalculatorButton>
         </View>
-      )}
+      ) : inputRow}
       {warning ? (
         <View style={styles.warnRow}>
           <AppIcon name="alert-triangle" size={12} color={themeColors.state.warningSurfaceText} strokeWidth={2.2} />
           <Text style={styles.warnText}>{warning}</Text>
         </View>
+      ) : hint ? (
+        <Text style={styles.hint}>{hint}</Text>
       ) : null}
     </View>
   );
 }
 
 const makeStyles = (c) => ({
-  wrap:  { marginBottom: 14 },
-  label: { fontSize: 13, color: c.text.secondary, marginBottom: 6, fontWeight: '600' },
+  wrap:  { gap: 6 },
+  label: { fontSize: 12.5, color: c.text.muted, fontWeight: '600' },
 
+  // AmountCalculatorButton adds 6px below itself for standalone use.
+  amountShell: { marginBottom: -6 },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
+    minHeight: 50,
     backgroundColor: c.bg.surface,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    borderRadius: 12,
-    paddingHorizontal: 12,
+    borderRadius: 14,
+    paddingHorizontal: 14,
   },
   // Focused-ring is a brand accent — reads clearly in both themes.
   inputRowFocused: { borderColor: c.accent.primary },
   inputRowWarn: { borderColor: c.state.warningSurfaceText },
-  warnRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 4, marginTop: 5 },
-  warnText: { flex: 1, fontSize: 11, lineHeight: 15, color: c.state.warningSurfaceText },
+  warnRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 4 },
+  warnText: { flex: 1, fontSize: 12.5, lineHeight: 17, color: c.state.warningSurfaceText },
+  hint: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
 
-  affix: { fontSize: 16, color: c.text.secondary, fontWeight: '600' },
+  affix: { fontSize: 16, color: c.text.muted, fontWeight: '700' },
   input: {
     flex: 1,
     minWidth: 0,
-    fontSize: 18,
+    fontSize: 16,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
     color: c.text.primary,
-    paddingVertical: 12,
-    paddingHorizontal: 6,
+    padding: 0,
   },
 });

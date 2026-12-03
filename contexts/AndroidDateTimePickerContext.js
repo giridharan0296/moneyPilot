@@ -14,6 +14,16 @@ import { capAtNow } from '../lib/formatTimestamp';
 
 const AndroidDateTimePickerContext = createContext(null);
 
+// Left out, the limit is "now" at the moment it is checked; `null` means none.
+function latestAllowed(maximumDate) {
+  return maximumDate === undefined ? new Date() : maximumDate;
+}
+
+function capToLimit(date, maximumDate) {
+  const max = latestAllowed(maximumDate);
+  return max ? capAtNow(date, max) : date;
+}
+
 /**
  * Renders Android date/time dialogs at the app root so they are never
  * blocked by React Native Modals (transaction form, transfer edit, etc.).
@@ -59,12 +69,11 @@ export function AndroidDateTimePickerProvider({ children }) {
 
   const handleChange = useCallback((event, selectedDate) => {
     const { mode = 'datetime', maximumDate } = optionsRef.current;
-    const maxDate = maximumDate ?? new Date();
     const currentStep = stepRef.current;
 
     if (event?.type === 'set' && selectedDate) {
       if (mode === 'date') {
-        finish(capAtNow(selectedDate, maxDate));
+        finish(capToLimit(selectedDate, maximumDate));
         return;
       }
 
@@ -90,7 +99,7 @@ export function AndroidDateTimePickerProvider({ children }) {
       if (currentStep === 'time') {
         const next = new Date(draftRef.current);
         next.setHours(selectedDate.getHours(), selectedDate.getMinutes(), 0, 0);
-        finish(capAtNow(next, maxDate));
+        finish(capToLimit(next, maximumDate));
       }
       return;
     }
@@ -114,7 +123,7 @@ export function AndroidDateTimePickerProvider({ children }) {
           mode={pickerMode}
           display="default"
           accentColor={themeColors.accent.primary}
-          maximumDate={optionsRef.current.maximumDate ?? new Date()}
+          maximumDate={latestAllowed(optionsRef.current.maximumDate) ?? undefined}
           minimumDate={optionsRef.current.minimumDate}
           onChange={handleChange}
         />

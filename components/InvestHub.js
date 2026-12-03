@@ -3,6 +3,7 @@ import { Text, TouchableOpacity, View } from 'react-native';
 import AppIcon from './AppIcon';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { withAlpha } from '../lib/colorAlpha';
+import { radii } from '../lib/theme';
 
 // `color` keys into theme.accent — chosen to match the same destinations'
 // colors on the Wealth tab's own "Investments" list (NetWorthScreen.js),
@@ -18,8 +19,8 @@ const HUB_ITEMS = [
   {
     key: 'balance',
     route: 'PortfolioBalance',
-    icon: 'target',
-    label: 'Balance',
+    icon: 'chart-bar-stacked',
+    label: 'Rebalance',
     color: 'orange',
   },
   {
@@ -91,7 +92,7 @@ const makeStyles = (c) => ({
   card: {
     flexDirection: 'row',
     backgroundColor: c.bg.surface,
-    borderRadius: 16,
+    borderRadius: radii.xl,
     borderWidth: 1,
     borderColor: c.border.subtle,
     overflow: 'hidden',
@@ -112,7 +113,7 @@ const makeStyles = (c) => ({
   iconBadge: {
     width: 40,
     height: 40,
-    borderRadius: 12,
+    borderRadius: radii.lg,
     alignItems: 'center',
     justifyContent: 'center',
   },

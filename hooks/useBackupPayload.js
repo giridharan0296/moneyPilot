@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react';
 
+import { useAllocation } from '../contexts/AllocationContext';
 import { useBudgets } from '../contexts/BudgetContext';
 import { useGoals } from '../contexts/GoalsContext';
 import { useInsurancePolicies } from '../contexts/InsurancePoliciesContext';
@@ -38,16 +39,17 @@ export function useBackupPayload() {
   const insurance = useInsurancePolicies();
   const planned = usePlannedPayments();
   const theme = useTheme();
+  const allocation = useAllocation();
 
   const latest = useRef(null);
   latest.current = {
     settings, transactions, portfolio, netWorth, loans, recurring, budgets,
-    transfers, goals, insurance, planned, theme,
+    transfers, goals, insurance, planned, theme, allocation,
   };
 
   const ready = [
     settings, transactions, portfolio, netWorth, loans, recurring, budgets,
-    transfers, goals, insurance, planned,
+    transfers, goals, insurance, planned, allocation,
   ].every((ctx) => ctx.ready !== false);
 
   const buildPayload = useCallback(() => {
@@ -65,7 +67,11 @@ export function useBackupPayload() {
         categories: c.settings.categories,
         accounts: c.settings.accounts,
         accountGroups: c.settings.accountGroups,
-        portfolio: { holdings: c.portfolio.holdings, pricesUpdatedAt: c.portfolio.pricesUpdatedAt },
+        portfolio: {
+          holdings: c.portfolio.holdings,
+          pricesUpdatedAt: c.portfolio.pricesUpdatedAt,
+          instrumentPrefs: c.portfolio.instrumentPrefs,
+        },
         netWorth: {
           assets: c.netWorth.assets,
           liabilities: c.netWorth.liabilities,
@@ -79,6 +85,11 @@ export function useBackupPayload() {
         plannedPayments: c.planned.items,
         loans: c.loans.loans,
         customLoanKinds: c.loans.customLoanKinds,
+        // Rebalance / market-mix targets and user-edited brokers: restore
+        // already accepts both, but they were never written, so a restore
+        // wiped the targets and reset the brokers to the built-in list.
+        allocationTargets: c.allocation.targets,
+        brokers: c.settings.brokers,
         // The base currency + FX table give meaning to every amountInBase
         // snapshot, so they travel with the data.
         currency: {

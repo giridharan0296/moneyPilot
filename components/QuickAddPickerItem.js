@@ -6,8 +6,10 @@ import AppButton from './AppButton';
 import AppIcon from './AppIcon';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { findSameName, tidyName } from '../lib/categoryNames';
 import { CURRENCIES } from '../lib/currency';
-import { elevation, spacing } from '../lib/theme';
+import { elevation, spacing, radii } from '../lib/theme';
+import KeyboardSafeView from './KeyboardSafeView';
 
 const DEFAULTS = {
   category: { title: 'New category', placeholder: 'e.g. Pet care', emoji: '📌' },
@@ -32,10 +34,12 @@ export default function QuickAddPickerItem({
     addCategory,
     addSubCategory,
     addAccount,
+    categories,
+    accounts,
   } = useSettings();
   const [visible, setVisible] = useState(false);
   const [name, setName] = useState('');
-  const [emoji, setEmoji] = useState(DEFAULTS[kind]?.emoji ?? '📌');
+  const emoji = DEFAULTS[kind]?.emoji ?? '📌';
   const [groupId, setGroupId] = useState(accountGroups[0]?.id ?? null);
   const [currency, setCurrency] = useState(baseCurrency);
   const [error, setError] = useState('');
@@ -52,9 +56,20 @@ export default function QuickAddPickerItem({
   };
 
   const create = () => {
-    const trimmed = name.trim();
+    const trimmed = tidyName(name);
     if (!trimmed) {
       setError('Enter a name.');
+      return;
+    }
+    const typeList = categories?.[type] ?? [];
+    const sameList = kind === 'category'
+      ? typeList
+      : kind === 'subcategory'
+        ? typeList.find((c) => c.id === parentId)?.subCategories ?? []
+        : accounts ?? [];
+    const same = findSameName(sameList, trimmed);
+    if (same) {
+      setError(`"${same.label}" already exists.`);
       return;
     }
     let created = null;
@@ -104,6 +119,7 @@ export default function QuickAddPickerItem({
       </TouchableOpacity>
 
       <Modal visible={visible} transparent animationType="fade" statusBarTranslucent onRequestClose={close}>
+        <KeyboardSafeView withHeader={false}>
         <View style={styles.modalRoot}>
           <Pressable style={styles.backdrop} onPress={close} accessibilityRole="button" accessibilityLabel="Close" />
           <View style={[styles.sheet, { paddingBottom: Math.max(18, insets.bottom + 10) }]}>
@@ -123,18 +139,12 @@ export default function QuickAddPickerItem({
             <Text style={styles.fieldLabel}>Name</Text>
             <View style={styles.nameRow}>
               <TextInput
-                value={emoji}
-                onChangeText={setEmoji}
-                style={styles.emojiInput}
-                maxLength={3}
-                accessibilityLabel="Emoji"
-              />
-              <TextInput
                 value={name}
                 onChangeText={(value) => { setName(value); setError(''); }}
                 style={styles.nameInput}
                 placeholder={meta.placeholder}
                 placeholderTextColor={colors.text.muted}
+                autoCapitalize="sentences"
                 autoFocus
               />
             </View>
@@ -145,7 +155,7 @@ export default function QuickAddPickerItem({
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.options}>
                   {accountGroups.map((group) => (
                     <TouchableOpacity key={group.id} onPress={() => setGroupId(group.id)} style={[styles.option, groupId === group.id && { borderColor: tint, backgroundColor: tint + '16' }]}>
-                      <Text style={[styles.optionText, groupId === group.id && { color: tint }]}>{group.emoji} {group.label}</Text>
+                      <Text style={[styles.optionText, groupId === group.id && { color: tint }]}>{group.label}</Text>
                     </TouchableOpacity>
                   ))}
                 </ScrollView>
@@ -168,27 +178,27 @@ export default function QuickAddPickerItem({
             </View>
           </View>
         </View>
+        </KeyboardSafeView>
       </Modal>
     </>
   );
 }
 
 const makeStyles = (c) => ({
-  addChip: { flexDirection: 'row', alignItems: 'center', alignSelf: 'center', gap: 2, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderStyle: 'dashed' },
+  addChip: { flexDirection: 'row', alignItems: 'center', alignSelf: 'center', gap: 2, paddingHorizontal: 7, paddingVertical: 4, borderRadius: radii.pill, borderWidth: 1, borderStyle: 'dashed' },
   addChipText: { fontSize: 10, fontWeight: '800' },
   modalRoot: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: '#00000088' },
-  sheet: { width: '100%', maxWidth: 620, alignSelf: 'center', maxHeight: '88%', backgroundColor: c.bg.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: spacing.lg, ...elevation.floating },
+  backdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: c.bg.scrim },
+  sheet: { width: '100%', maxWidth: 620, alignSelf: 'center', maxHeight: '88%', backgroundColor: c.bg.surface, borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: spacing.lg, ...elevation.floating },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: spacing.md },
-  headerIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  headerIcon: { width: 40, height: 40, borderRadius: radii.lg, alignItems: 'center', justifyContent: 'center' },
   title: { color: c.text.primary, fontSize: 20, fontWeight: '900' },
   subtitle: { color: c.text.secondary, fontSize: 11, marginTop: 2 },
   fieldLabel: { color: c.text.secondary, fontSize: 11, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.4, marginTop: 12, marginBottom: 6 },
   nameRow: { flexDirection: 'row', gap: 8 },
-  emojiInput: { width: 54, textAlign: 'center', fontSize: 22, color: c.text.primary, backgroundColor: c.bg.surfaceAlt, borderWidth: 1, borderColor: c.border.subtle, borderRadius: 11 },
   nameInput: { flex: 1, color: c.text.primary, backgroundColor: c.bg.surfaceAlt, borderWidth: 1, borderColor: c.border.subtle, borderRadius: 11, paddingHorizontal: 13, paddingVertical: 12, fontSize: 15 },
   options: { flexDirection: 'row', gap: 7, paddingVertical: 2 },
-  option: { paddingHorizontal: 11, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surfaceAlt },
+  option: { paddingHorizontal: 11, paddingVertical: 8, borderRadius: radii.pill, borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surfaceAlt },
   optionText: { color: c.text.secondary, fontSize: 12, fontWeight: '700' },
   accountNote: { color: c.text.muted, fontSize: 11, lineHeight: 16, marginTop: 9 },
   error: { color: c.accent.expense, fontSize: 12, fontWeight: '700', marginTop: 10 },

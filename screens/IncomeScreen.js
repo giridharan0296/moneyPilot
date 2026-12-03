@@ -7,11 +7,12 @@ export default function IncomeScreen({ route }) {
       type="income"
       amountPrefix="+"
       focusId={focusId}
+      accountFilterId={route?.params?.accountFilterId ?? null}
       copy={{
         totalLabel: 'TOTAL EARNED',
         chartTitle: 'Income by Source',
         addFormTitle: 'Add income',
-        submitLabel: 'Add income',
+        submitLabel: 'Save income',
         notePlaceholder: 'e.g. October paycheck',
         emptyIcon: 'wallet',
         emptyTitle: 'No income yet',

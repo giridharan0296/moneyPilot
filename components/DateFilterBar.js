@@ -10,7 +10,6 @@ import AppIcon from './AppIcon';
 import PressableScale from './PressableScale';
 import { useDateFilter } from '../contexts/DateFilterContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
-import { radii, spacing } from '../lib/theme';
 
 // ----------------------------------------------------------------------------
 // DateFilterBar — slim period control shared by Dashboard + Transactions.
@@ -25,7 +24,7 @@ import { radii, spacing } from '../lib/theme';
 // Tap the period label to jump to the current month/week.
 // ----------------------------------------------------------------------------
 
-const MODE_OPTIONS = [
+export const MODE_OPTIONS = [
   { kind: 'month',  label: 'Month' },
   { kind: 'week',   label: 'Week' },
   { kind: 'fy',     label: 'FY' },
@@ -33,7 +32,9 @@ const MODE_OPTIONS = [
   { kind: 'all',    label: 'All' },
 ];
 
-export default function DateFilterBar() {
+// `modes` lets a screen trim the options. With a single mode the switcher is
+// hidden (Reports' Custom passes only the From / To dates).
+export default function DateFilterBar({ modes = MODE_OPTIONS, style }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const {
@@ -50,9 +51,10 @@ export default function DateFilterBar() {
   } = useDateFilter();
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, style]}>
+      {modes.length > 1 && (
       <View style={styles.segmentTrack}>
-        {MODE_OPTIONS.map((m) => {
+        {modes.map((m) => {
           const active = m.kind === kind;
           return (
             <PressableScale
@@ -72,6 +74,7 @@ export default function DateFilterBar() {
           );
         })}
       </View>
+      )}
 
       {kind === 'all' && (
         <Text style={styles.hint}>All time</Text>
@@ -90,7 +93,7 @@ export default function DateFilterBar() {
             <AppIcon
               name="chevron-left"
               size={18}
-              color={themeColors.text.secondary}
+              color={themeColors.accent.primary}
               strokeWidth={2.4}
             />
           </TouchableOpacity>
@@ -117,7 +120,7 @@ export default function DateFilterBar() {
             <AppIcon
               name="chevron-right"
               size={18}
-              color={themeColors.text.secondary}
+              color={themeColors.accent.primary}
               strokeWidth={2.4}
             />
           </TouchableOpacity>
@@ -202,29 +205,28 @@ const makeStyles = (c) => ({
   segmentTrack: {
     flexDirection: 'row',
     backgroundColor: c.bg.surfaceAlt,
-    borderRadius: radii.lg,
-    padding: 3,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
+    borderRadius: 14,
+    padding: 4,
+    gap: 4,
   },
   segment: {
     flex: 1,
-    paddingVertical: 8,
-    borderRadius: 9,
+    paddingVertical: 9,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 32,
   },
   segmentActive: {
-    backgroundColor: c.bg.hero,
+    backgroundColor: c.bg.surface,
   },
   segmentText: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 12.5,
+    fontWeight: '600',
     color: c.text.secondary,
   },
   segmentTextActive: {
-    color: c.text.onHero,
+    fontWeight: '700',
+    color: c.accent.primary,
   },
 
   navRow: {
@@ -282,9 +284,9 @@ const makeStyles = (c) => ({
   dateChip: {
     flex: 1,
     backgroundColor: c.bg.surface,
-    borderRadius: 10,
+    borderRadius: 14,
     paddingVertical: 8,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     borderWidth: 1,
     borderColor: c.border.subtle,
   },

@@ -9,11 +9,13 @@
 
 import { Text, TouchableOpacity, View } from 'react-native';
 
-import { useThemedStyles } from '../contexts/ThemeContext';
-import { NATURES, isNature, natureMeta } from '../lib/nature';
+import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { NATURES, isNature, natureMeta, natureTint } from '../lib/nature';
+import { radii } from '../lib/theme';
 
 export default function NatureChips({ value, autoNature, onChange, label = 'Nature of spending' }) {
   const styles = useThemedStyles(makeStyles);
+  const colors = useThemeColors();
   const explicit = isNature(value) ? value : null;
   const effective = explicit ?? autoNature;
 
@@ -23,12 +25,13 @@ export default function NatureChips({ value, autoNature, onChange, label = 'Natu
       <View style={styles.row} accessibilityRole="radiogroup">
         {NATURES.map((n) => {
           const selected = n.id === effective;
+          const fill = natureTint(n.id, colors).foreground;
           return (
             <TouchableOpacity
               key={n.id}
               onPress={() => onChange(n.id === autoNature ? null : n.id)}
               activeOpacity={0.7}
-              style={[styles.chip, selected && { backgroundColor: n.color, borderColor: n.color }]}
+              style={[styles.chip, selected && { backgroundColor: fill, borderColor: fill }]}
               accessibilityRole="radio"
               accessibilityState={{ selected }}
               accessibilityLabel={n.label}
@@ -61,12 +64,12 @@ const makeStyles = (c) => ({
   chip: {
     paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 20,
+    borderRadius: radii['2xl'],
     backgroundColor: c.bg.surfaceAlt,
     borderWidth: 1,
     borderColor: c.border.subtle,
   },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
-  chipTextSelected: { color: c.text.onHero },
+  chipTextSelected: { color: c.text.inverse },
   hint: { fontSize: 11, color: c.text.secondary, marginTop: 4, fontStyle: 'italic' },
 });

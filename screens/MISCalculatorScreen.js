@@ -1,14 +1,17 @@
 import { useMemo, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
+import { Platform, ScrollView } from 'react-native';
 
 import CalculatorField from '../components/CalculatorField';
-import { useThemedStyles } from '../contexts/ThemeContext';
+import {
+  BigValue, CalcCard, FieldRow, KvCard, KvRow, Note, SectionLabel, formatRupees,
+} from '../components/CalculatorUi';
+import KeyboardSafeView from '../components/KeyboardSafeView';
+import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { LIMITS, checkNumber, enterPrompt, missingFields } from '../lib/calcChecks';
-
-const money = (n) => (Number.isFinite(n) ? `₹ ${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—');
 
 export default function MISCalculatorScreen() {
   const styles = useThemedStyles(makeStyles);
+  const colors = useThemeColors();
   const [deposit, setDeposit] = useState('1000000');
   const [rate, setRate] = useState('7.4');
   const [years, setYears] = useState('5');
@@ -30,48 +33,41 @@ export default function MISCalculatorScreen() {
   }, [deposit, rate, years]);
 
   return (
-    <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardSafeView style={styles.root}>
       <ScrollView style={styles.screen} contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-        <Text style={styles.intro}>
-          Estimate monthly interest from a fixed-income Monthly Income Scheme. Principal is assumed to return at maturity.
-        </Text>
+        <CalcCard style={styles.heroCard}>
+          <SectionLabel>Monthly income</SectionLabel>
+          <BigValue color={colors.accent.income}>{result ? formatRupees(result.monthlyIncome) : '—'}</BigValue>
+          <Note>
+            {result
+              ? `${formatRupees(result.annualIncome)} a year from a ${formatRupees(result.maturity)} deposit.`
+              : (enterPrompt(missing) || 'Check the values below')}
+          </Note>
+        </CalcCard>
+
+        {result ? (
+          <KvCard>
+            <KvRow label="Annual interest income" value={formatRupees(result.annualIncome)} />
+            <KvRow label="Total interest over tenure" value={formatRupees(result.totalInterest)} valueColor={colors.accent.income} />
+            <KvRow label="Principal at maturity" value={formatRupees(result.maturity)} />
+          </KvCard>
+        ) : null}
+
         <CalculatorField label="Deposit amount" value={deposit} onChangeText={setDeposit} prefix="₹" placeholder="1000000" warning={checkNumber(deposit, { label: 'Deposit', positive: true })} />
-        <CalculatorField label="Annual interest rate" value={rate} onChangeText={setRate} suffix="%" placeholder="7.4" warning={checkNumber(rate, { label: 'Rate', max: LIMITS.interestRatePct, unit: '%' })} />
-        <CalculatorField label="Tenure" value={years} onChangeText={setYears} suffix="years" placeholder="5" warning={checkNumber(years, { label: 'Tenure', positive: true, max: LIMITS.tenureYears, unit: ' years' })} />
+        <FieldRow>
+          <CalculatorField label="Annual interest rate" value={rate} onChangeText={setRate} suffix="%" placeholder="7.4" warning={checkNumber(rate, { label: 'Rate', max: LIMITS.interestRatePct, unit: '%' })} />
+          <CalculatorField label="Tenure" value={years} onChangeText={setYears} suffix="yrs" placeholder="5" warning={checkNumber(years, { label: 'Tenure', positive: true, max: LIMITS.tenureYears, unit: ' years' })} />
+        </FieldRow>
 
-        <View style={styles.hero}>
-          <Text style={styles.heroLabel}>ESTIMATED MONTHLY INCOME</Text>
-          <Text style={styles.heroValue}>{result ? money(result.monthlyIncome) : '—'}</Text>
-          <Text style={styles.heroSub}>{result ? 'Interest payout; principal remains invested until maturity.' : (enterPrompt(missing) || 'Check the values above')}</Text>
-        </View>
-
-        <View style={styles.details}>
-          <Row label="Annual interest income" value={result ? money(result.annualIncome) : '—'} />
-          <Row label="Total interest over tenure" value={result ? money(result.totalInterest) : '—'} />
-          <Row label="Principal at maturity" value={result ? money(result.maturity) : '—'} emphasize />
-        </View>
+        <Note>Interest is paid out monthly. The principal stays invested and is assumed to return at maturity.</Note>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardSafeView>
   );
-}
-
-function Row({ label, value, emphasize }) {
-  const styles = useThemedStyles(makeStyles);
-  return <View style={styles.row}><Text style={styles.rowLabel}>{label}</Text><Text style={[styles.rowValue, emphasize && styles.rowValueEmphasis]}>{value}</Text></View>;
 }
 
 const makeStyles = (c) => ({
   root: { flex: 1 },
   screen: { flex: 1, backgroundColor: c.bg.canvas },
-  container: { padding: 16, paddingBottom: 40 },
-  intro: { fontSize: 13, lineHeight: 19, color: c.text.secondary, marginBottom: 16 },
-  hero: { backgroundColor: c.bg.hero, borderRadius: 16, padding: 20, alignItems: 'center', marginTop: 8, marginBottom: 16 },
-  heroLabel: { color: c.text.onHeroMuted, fontSize: 11, fontWeight: '700', letterSpacing: 0.7 },
-  heroValue: { color: c.text.onHero, fontSize: 32, fontWeight: '800', marginTop: 5 },
-  heroSub: { color: c.text.onHeroMuted, fontSize: 12, marginTop: 5, textAlign: 'center' },
-  details: { backgroundColor: c.bg.surface, borderRadius: 14, borderWidth: 1, borderColor: c.border.subtle, paddingHorizontal: 16 },
-  row: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: c.border.subtle },
-  rowLabel: { fontSize: 13, color: c.text.secondary },
-  rowValue: { fontSize: 16, fontWeight: '700', color: c.text.primary, marginTop: 3 },
-  rowValueEmphasis: { color: c.accent.income, fontWeight: '800' },
+  container: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 32, gap: 14 },
+  heroCard: { gap: 6 },
 });

@@ -1,16 +1,16 @@
-// Advanced transaction search (expense / income / investment / transfer /
-// loan) with filters. Embedded in ActivityTimelineScreen — not a standalone
-// route. Searches over the SAME unified item shape buildActivityTimeline()
-// produces for the Timeline tab, so Find and Timeline can never disagree
-// about how something is labeled/colored (see lib/searchTransactions.js).
+// Activity: one list of everything (expense / income / investment /
+// transfer / loan), newest first and grouped by day, with search and filters
+// on top. With an empty search box it IS the timeline; typing narrows it to
+// the best matches. Embedded in ActivityTimelineScreen and
+// AccountActivityScreen — not a standalone route (see lib/searchTransactions.js).
 
 import { monthPeriodContaining } from '../lib/periodCalc';
 import { getPeriodPrefs } from '../lib/periodPrefs';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  FlatList,
   Platform,
   ScrollView,
+  SectionList,
   Text,
   TextInput,
   TouchableOpacity,
@@ -25,11 +25,12 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useTransfers } from '../contexts/TransfersContext';
-import { buildActivityTimeline } from '../lib/activityTimeline';
+import { buildActivityTimeline, groupTimelineByDate } from '../lib/activityTimeline';
 import searchTransactions from '../lib/searchTransactions';
 import { financialYearRange, financialYearStartYear } from '../lib/financialYear';
 import {
   baseAmountOf,
+  convertToBase,
   formatMoney as formatMoneyCurrency,
   isForeign,
 } from '../lib/currency';
@@ -117,6 +118,9 @@ export default function ActivitySearchPane({
   // navigate (see openResult), since EditTransactionModal (what onOpenItem
   // opens) has no loan/transfer edit UI.
   onOpenItem,
+  // Optional Set of 'type:sourceId' keys: show only these (Health →
+  // Possible duplicates). The caller shows its own banner and clears it.
+  focusKeys = null,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
@@ -130,7 +134,7 @@ export default function ActivitySearchPane({
     income:     { label: 'Income',      icon: 'wallet',           color: themeColors.accent.income },
     investment: { label: 'Investments', icon: 'bar-chart-2',      color: themeColors.accent.investment },
     transfer:   { label: 'Transfers',   icon: 'arrow-right-left', color: themeColors.accent.sky },
-    loan:       { label: 'Loans',       icon: 'landmark',         color: themeColors.accent.gold },
+    loan:       { label: 'Loans',       icon: 'loan',         color: themeColors.accent.gold },
   };
   const TYPE_IDS = Object.keys(TYPE_META);
 
@@ -192,7 +196,7 @@ export default function ActivitySearchPane({
     expenses, income, investments, transfers, loans, accounts, categories, baseCurrency,
   }), [expenses, income, investments, transfers, loans, accounts, categories, baseCurrency]);
 
-  const results = useMemo(
+  const allResults = useMemo(
     () =>
       searchTransactions({
         query: debouncedQuery,
@@ -204,6 +208,10 @@ export default function ActivitySearchPane({
         dateFrom,
         dateTo,
         items: timelineItems,
+        amountInBase: (item) => item.amountInBase
+          ?? (isForeign(item.currency ?? baseCurrency, baseCurrency)
+            ? convertToBase(item.amount, item.currency, fxRates, baseCurrency)
+            : item.amount),
       }),
     [
       debouncedQuery,
@@ -215,11 +223,27 @@ export default function ActivitySearchPane({
       dateFrom,
       dateTo,
       timelineItems,
+      fxRates,
+      baseCurrency,
     ],
   );
+  const results = useMemo(
+    () => (focusKeys ? allResults.filter((r) => focusKeys.has(`${r.type}:${r.item.sourceId}`)) : allResults),
+    [allResults, focusKeys],
+  );
 
+  // No search text → the timeline, grouped by day. With text → one list of
+  // best matches first (grouping by day would scatter them).
+  const searching = debouncedQuery.trim().length > 0;
+  const sections = useMemo(() => {
+    if (results.length === 0) return [];
+    if (searching) return [{ title: 'Best matches', data: results }];
+    return groupTimelineByDate(results.map((r) => ({ ...r, date: r.item.date })));
+  }, [results, searching]);
+  const onlyType = types.length === 1 ? types[0] : null;
+
+  // Type has its own always-visible chips, so it isn't counted here.
   const activeFilterCount =
-    (types.length < TYPE_IDS.length ? 1 : 0) +
     (tagFilter.length > 0 ? 1 : 0) +
     (accountIds.length > 0 ? 1 : 0) +
     (dateFrom || dateTo ? 1 : 0) +
@@ -279,11 +303,7 @@ export default function ActivitySearchPane({
       }
     }
     if (type === 'investment') {
-      navigation.getParent()?.navigate('Invest', {
-        screen: 'InvestmentsHome',
-        params: { focusId: item.sourceId },
-        initial: false,
-      });
+      navigation.navigate('InvestmentsHome', { focusId: item.sourceId });
       return;
     }
     openTransactionsTab(navigation.getParent() ?? navigation, {
@@ -340,6 +360,29 @@ export default function ActivitySearchPane({
         )}
       </View>
 
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.quickTypesScroll}
+        contentContainerStyle={styles.quickTypes}
+        keyboardShouldPersistTaps="handled"
+      >
+        {[['all', 'Everything'], ...TYPE_IDS.map((t) => [t, TYPE_META[t].label])].map(([id, label]) => {
+          const active = id === 'all' ? types.length === TYPE_IDS.length : onlyType === id;
+          return (
+            <TouchableOpacity
+              key={id}
+              onPress={() => setTypes(id === 'all' ? ALL_TYPES : [id])}
+              style={[styles.quickType, active && styles.quickTypeActive]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+            >
+              <Text style={[styles.quickTypeText, active && styles.quickTypeTextActive]}>{label}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
       <View style={styles.filterHeaderRow}>
         <TouchableOpacity
           onPress={() => setShowFilters((s) => !s)}
@@ -372,37 +415,6 @@ export default function ActivitySearchPane({
           contentContainerStyle={styles.filterContent}
           keyboardShouldPersistTaps="handled"
         >
-          <Text style={styles.filterLabel}>Type</Text>
-          <View style={styles.chipRow}>
-            {TYPE_IDS.map((t) => {
-              const meta = TYPE_META[t];
-              const active = types.includes(t);
-              return (
-                <TouchableOpacity
-                  key={t}
-                  onPress={() => toggleType(t)}
-                  style={[
-                    styles.filterChip,
-                    styles.filterChipWithIcon,
-                    active && { backgroundColor: meta.color, borderColor: meta.color },
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                >
-                  <AppIcon
-                    name={meta.icon}
-                    size={13}
-                    color={active ? themeColors.text.inverse : meta.color}
-                    strokeWidth={2.2}
-                  />
-                  <Text style={[styles.filterChipText, active && { color: themeColors.text.inverse }]}>
-                    {meta.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
           {allTags.length > 0 && (
             <>
               <Text style={styles.filterLabel}>Tags (must match all)</Text>
@@ -451,7 +463,7 @@ export default function ActivitySearchPane({
                       accessibilityState={{ selected: active }}
                     >
                       <Text style={[styles.filterChipText, active && { color: themeColors.text.inverse }]}>
-                        {a.emoji} {a.label}
+                        {a.label}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -553,20 +565,24 @@ export default function ActivitySearchPane({
         </ScrollView>
       )}
 
-      <FlatList
-        data={results}
+      <SectionList
+        sections={sections}
         keyExtractor={(r) => r.type + '-' + r.item.id}
         renderItem={renderRow}
+        renderSectionHeader={({ section }) => <Text style={styles.dayTitle}>{section.title}</Text>}
+        stickySectionHeadersEnabled={false}
         contentContainerStyle={styles.list}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        initialNumToRender={20}
         ListEmptyComponent={(
           <EmptyState
-            icon={query.length === 0 && activeFilterCount === 0 ? 'search' : 'search-x'}
-            title={query.length === 0 && activeFilterCount === 0 ? 'Find a transaction' : 'No matches'}
+            icon={searching || activeFilterCount > 0 ? 'search-x' : 'activity'}
+            title={searching || activeFilterCount > 0 || onlyType ? 'No matches' : 'No activity yet'}
             body={
-              query.length === 0 && activeFilterCount === 0
-                ? 'Search or apply a filter to find transactions.'
-                : 'No matches. Try a different word or clear filters.'
+              searching || activeFilterCount > 0 || onlyType
+                ? 'Try a different word, another type, or clear filters.'
+                : 'Entries, transfers and loan payments show up here as you add them.'
             }
             tint={themeColors.accent.primary}
           />
@@ -586,16 +602,16 @@ export default function ActivitySearchPane({
 
 function TransactionResultRow({ item, raw, meta, baseCurrency, fxRates, onPress }) {
   const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
   const rowCurrency = raw?.currency ?? item.currency ?? baseCurrency;
   const rowIsForeign = raw ? isForeign(rowCurrency, baseCurrency) : false;
   const rowBaseAmount = raw ? baseAmountOf(raw, fxRates, baseCurrency, 'amount') : item.amount;
 
   return (
     <TouchableOpacity style={styles.resultCard} activeOpacity={0.7} onPress={onPress}>
-      <View style={[styles.resultBar, { backgroundColor: meta?.color ?? '#9ca3af' }]} />
+      <View style={[styles.resultBar, { backgroundColor: meta?.color ?? themeColors.text.muted }]} />
       <View style={styles.resultBody}>
         <View style={styles.resultTop}>
-          <Text style={styles.resultEmoji}>📌</Text>
           <View style={styles.resultLabelCol}>
             <Text style={styles.resultCategory}>{item.categoryLabel || 'Unknown'}</Text>
             {item.subCategoryLabel ? (
@@ -603,7 +619,7 @@ function TransactionResultRow({ item, raw, meta, baseCurrency, fxRates, onPress 
             ) : null}
           </View>
           <View style={{ alignItems: 'flex-end' }}>
-            <Text style={[styles.resultAmount, { color: meta?.color ?? '#111' }]}>
+            <Text style={[styles.resultAmount, { color: meta?.color ?? themeColors.text.primary }]}>
               {rowIsForeign
                 ? formatMoneyCurrency(raw.amount, rowCurrency)
                 : formatMoneyCurrency(item.amount, baseCurrency)}
@@ -698,7 +714,7 @@ function LoanResultRow({ item, meta, onPress }) {
       <View style={styles.resultBody}>
         <View style={styles.resultTop}>
           <View style={styles.resultIconBadge}>
-            <AppIcon name={meta?.icon ?? 'landmark'} size={16} color={meta?.color} strokeWidth={2.1} />
+            <AppIcon name={meta?.icon ?? 'loan'} size={16} color={meta?.color} strokeWidth={2.1} />
           </View>
           <View style={styles.resultLabelCol}>
             <Text style={styles.resultCategory} numberOfLines={1}>{item.title}</Text>
@@ -905,6 +921,21 @@ const makeStyles = (c) => ({
     marginBottom: spacing.sm,
   },
 
+  quickTypesScroll: { flexGrow: 0 },
+  quickTypes: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
+  quickType: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radii.pill,
+    backgroundColor: c.bg.surface,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+  },
+  quickTypeActive: { backgroundColor: c.accent.primarySoft, borderColor: c.accent.primary },
+  quickTypeText: { color: c.text.secondary, fontSize: 13, fontWeight: '600' },
+  quickTypeTextActive: { color: c.accent.primary, fontWeight: '700' },
+  dayTitle: { color: c.text.muted, fontSize: 12.5, fontWeight: '700', marginTop: spacing.xs, marginHorizontal: 2 },
+
   list: {
     padding: spacing.lg,
     gap: spacing.sm,
@@ -921,11 +952,10 @@ const makeStyles = (c) => ({
   resultBar: { width: 4 },
   resultBody: { flex: 1, padding: spacing.md, gap: 4 },
   resultTop: { flexDirection: 'row', alignItems: 'flex-start' },
-  resultEmoji: { fontSize: 18, marginRight: spacing.sm, marginTop: 1 },
   resultIconBadge: {
     width: 30,
     height: 30,
-    borderRadius: 10,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: spacing.sm,

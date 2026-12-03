@@ -6,9 +6,8 @@ import { openTransactionsTab } from '../lib/navigationTabReset';
 // Legacy route in the More stack — forwards to Transactions → Move tab.
 export default function TransfersRedirectScreen({ navigation }) {
   useEffect(() => {
-    const tabNav = navigation.getParent()?.getParent?.() ?? navigation.getParent();
-    if (tabNav) openTransactionsTab(tabNav, { initialTab: 'transfer' });
-    if (navigation.canGoBack()) navigation.goBack();
+    // Opening the Money tab closes this page.
+    openTransactionsTab(navigation, { initialTab: 'transfer' });
   }, [navigation]);
 
   return <View />;

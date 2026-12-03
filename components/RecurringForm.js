@@ -20,7 +20,6 @@
 
 import { useMemo, useRef, useState } from 'react';
 import {
-  Platform,
   ScrollView,
   Switch,
   Text,
@@ -28,9 +27,10 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import AmountCalculatorButton from './AmountCalculatorButton';
-import DateTimePicker from './DatePicker';
+import AppButton from './AppButton';
 import AppIcon from './AppIcon';
+import SegmentedControl from './SegmentedControl';
+import { AccountSelectField, CurrencyField, DateSelectField } from './FormFields';
 import QuickAddPickerItem from './QuickAddPickerItem';
 import CategoryPicker from './CategoryPicker';
 import NatureChips from './NatureChips';
@@ -40,6 +40,7 @@ import { CATEGORY_SHEET_ENABLED } from '../constants';
 import { useSettings } from '../contexts/SettingsContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { formInput, radii } from '../lib/theme';
 import useNoteTagSuggestions from '../hooks/useNoteTagSuggestions';
 import {
   FREQUENCIES,
@@ -51,10 +52,11 @@ import {
 } from '../lib/recurring';
 import { formatSubCategoryLabel } from '../lib/categoryDisplay';
 
-const TYPES = [
-  { id: 'expense',    label: 'Expense',    icon: 'credit-card',  color: '#dc2626' },
-  { id: 'income',     label: 'Income',     icon: 'wallet',       color: '#059669' },
-  { id: 'investment', label: 'Investment', icon: 'bar-chart-2',  color: '#6366f1' },
+const TYPE_OPTIONS = [
+  { key: 'expense', label: 'Expense' },
+  { key: 'income', label: 'Income' },
+  { key: 'investment', label: 'Investment' },
+  { key: 'transfer', label: 'Transfer' },
 ];
 
 export default function RecurringForm({
@@ -81,6 +83,12 @@ export default function RecurringForm({
   );
   const [accountId, setAccountId] = useState(
     initialValues?.accountId ?? accounts[0]?.id ?? null,
+  );
+  // Transfer rules only: where the money goes (accountId is where it leaves).
+  const [targetAccountId, setTargetAccountId] = useState(
+    initialValues?.targetAccountId
+      ?? accounts.find((a) => a.id !== (initialValues?.accountId ?? accounts[0]?.id))?.id
+      ?? null,
   );
   const [nature, setNature] = useState(isNature(initialValues?.nature) ? initialValues.nature : null);
   const [note, setNote] = useState(initialValues?.note ?? '');
@@ -114,11 +122,6 @@ export default function RecurringForm({
   const [active, setActive] = useState(initialValues?.active !== false);
   const [backfillPast, setBackfillPast] = useState(false);
 
-  // Date-picker visibility. Separate flags because a form can host two
-  // pickers (start / end) and we want them independently controllable.
-  const [showStartPicker, setShowStartPicker] = useState(false);
-  const [showEndPicker, setShowEndPicker] = useState(false);
-
   // When type changes, current category/subCategory may no longer belong to
   // the new list — reset them to the first option so the form stays valid.
   const changeType = (nextType) => {
@@ -136,14 +139,14 @@ export default function RecurringForm({
   const typeCategories = categories[type] ?? [];
   const selectedCategory = typeCategories.find((c) => c.id === categoryId) ?? null;
   const subCategories = selectedCategory?.subCategories ?? [];
-  const typeMeta = TYPES.find((t) => t.id === type);
-  const accent = typeMeta?.color ?? themeColors.accent.primary;
+  const accent = themeColors.accent.primary;
 
   // Same category/sub-category-scoped suggestion logic TransactionForm uses,
   // so a rule's Note and Tags fields suggest from real transaction history
   // instead of starting blank. Re-dated to the rule's start date, since a
   // rule has no per-occurrence date of its own.
   const typeTransactions = useMemo(() => {
+    if (type === 'transfer') return [];
     if (type === 'income') return income;
     if (type === 'investment') return investments;
     return expenses;
@@ -158,17 +161,6 @@ export default function RecurringForm({
     allTags,
   });
 
-  const handleStartChange = (event, selected) => {
-    setShowStartPicker(Platform.OS === 'ios');
-    if (event.type === 'dismissed') return;
-    if (selected) setStartDate(selected);
-  };
-  const handleEndChange = (event, selected) => {
-    setShowEndPicker(Platform.OS === 'ios');
-    if (event.type === 'dismissed') return;
-    if (selected) setEndDate(selected);
-  };
-
   const handleSubmit = () => {
     setFormError(null);
     const parsed = parseFloat(amount);
@@ -176,13 +168,26 @@ export default function RecurringForm({
       setFormError('Enter a positive amount.');
       return;
     }
-    if (!categoryId) {
+    const isTransfer = type === 'transfer';
+    if (!isTransfer && !categoryId) {
       setFormError('Add a category in Settings first.');
       return;
     }
     if (!accountId) {
       setFormError('Add an account in Settings first.');
       return;
+    }
+    if (isTransfer) {
+      if (!targetAccountId || targetAccountId === accountId) {
+        setFormError('Pick a different account to move the money to.');
+        return;
+      }
+      const from = accounts.find((a) => a.id === accountId);
+      const to = accounts.find((a) => a.id === targetAccountId);
+      if (String(from?.currency ?? '').toUpperCase() !== String(to?.currency ?? '').toUpperCase()) {
+        setFormError('Both accounts must use the same currency.');
+        return;
+      }
     }
     // Compare calendar days: the picker's end date has no time of day, the
     // start date may (new Date()), so a same-day end was rejected as "before".
@@ -193,10 +198,11 @@ export default function RecurringForm({
     onSubmit({
       type,
       amount: parsed,
-      categoryId,
-      subCategoryId,
+      categoryId: isTransfer ? null : categoryId,
+      subCategoryId: isTransfer ? null : subCategoryId,
       nature: type === 'expense' ? nature : null,
       accountId,
+      ...(isTransfer ? { targetAccountId } : {}),
       note: note.trim(),
       // Read from the ref so a tag still sitting in the text field (not yet
       // committed via Enter/comma/blur) is included — mirrors TransactionForm.
@@ -223,6 +229,9 @@ export default function RecurringForm({
   todayStart.setHours(0, 0, 0, 0);
   const startsInPast = startDate < todayStart;
 
+  // The end picker opens one year after the start until an end date is set.
+  const defaultEndDate = new Date(startDate);
+  defaultEndDate.setFullYear(defaultEndDate.getFullYear() + 1);
   return (
     <View style={styles.root}>
       {formError ? (
@@ -233,54 +242,17 @@ export default function RecurringForm({
       ) : null}
 
       <Text style={styles.label}>Type</Text>
-      <View style={styles.chipRow}>
-        {TYPES.map((t) => {
-          const selected = t.id === type;
-          return (
-            <TouchableOpacity
-              key={t.id}
-              onPress={() => changeType(t.id)}
-              activeOpacity={0.7}
-              style={[
-                styles.chip,
-                styles.chipWithIcon,
-                selected && { backgroundColor: t.color, borderColor: t.color },
-              ]}
-            >
-              <AppIcon
-                name={t.icon}
-                size={13}
-                color={selected ? '#fff' : t.color}
-                strokeWidth={2.2}
-              />
-              <Text
-                style={[
-                  styles.chipText,
-                  selected && styles.chipTextSelected,
-                ]}
-              >
-                {t.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      <SegmentedControl options={TYPE_OPTIONS} value={type} onChange={changeType} />
 
       <Text style={styles.label}>Amount</Text>
-      <AmountCalculatorButton value={amount} onChangeText={setAmount}>
-        <TextInput
-          style={styles.input}
-          value={amount}
-          onChangeText={(value) => {
-            setAmount(value);
-            if (formError) setFormError(null);
-          }}
-          keyboardType="decimal-pad"
-          placeholder="0.00"
-          placeholderTextColor={themeColors.text.muted}
-        />
-      </AmountCalculatorButton>
-      {CATEGORY_SHEET_ENABLED ? (
+      <CurrencyField
+        value={amount}
+        onChangeText={(value) => {
+          setAmount(value);
+          if (formError) setFormError(null);
+        }}
+      />
+      {type === 'transfer' ? null : CATEGORY_SHEET_ENABLED ? (
         <CategoryPicker
           type={type}
           categories={typeCategories}
@@ -288,6 +260,7 @@ export default function RecurringForm({
           subCategoryId={subCategoryId}
           usage={type === 'expense' ? expenses : type === 'income' ? income : investments}
           accentColor={accent}
+          showQuick={false}
           onSelectCategory={changeCategory}
           onSelectSub={(id) => setSubCategoryId(id)}
           onSelectPair={(catId, subId) => {
@@ -311,18 +284,10 @@ export default function RecurringForm({
                 key={c.id}
                 onPress={() => changeCategory(c.id)}
                 activeOpacity={0.7}
-                style={[
-                  styles.chip,
-                  selected && { backgroundColor: accent, borderColor: accent },
-                ]}
+                style={[styles.chip, selected && styles.chipSelected]}
               >
-                <Text
-                  style={[
-                    styles.chipText,
-                    selected && styles.chipTextSelected,
-                  ]}
-                >
-                  {c.emoji} {c.label}
+                <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                  {c.label}
                 </Text>
               </TouchableOpacity>
             );
@@ -345,17 +310,9 @@ export default function RecurringForm({
               <TouchableOpacity
                 onPress={() => setSubCategoryId(null)}
                 activeOpacity={0.7}
-                style={[
-                  styles.subChip,
-                  !subCategoryId && { backgroundColor: accent, borderColor: accent },
-                ]}
+                style={[styles.chip, !subCategoryId && styles.chipSelected]}
               >
-                <Text
-                  style={[
-                    styles.subChipText,
-                    !subCategoryId && styles.chipTextSelected,
-                  ]}
-                >
+                <Text style={[styles.chipText, !subCategoryId && styles.chipTextSelected]}>
                   None
                 </Text>
               </TouchableOpacity>
@@ -368,18 +325,10 @@ export default function RecurringForm({
                       setSubCategoryId((prev) => (prev === s.id ? null : s.id))
                     }
                     activeOpacity={0.7}
-                    style={[
-                      styles.subChip,
-                      selected && { backgroundColor: accent, borderColor: accent },
-                    ]}
+                    style={[styles.chip, selected && styles.chipSelected]}
                   >
-                    <Text
-                      style={[
-                        styles.subChipText,
-                        selected && styles.chipTextSelected,
-                      ]}
-                    >
-                      {s.emoji} {formatSubCategoryLabel(s.label)}
+                    <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                      {formatSubCategoryLabel(s.label)}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -408,26 +357,32 @@ export default function RecurringForm({
         />
       )}
 
-      <Text style={styles.label}>Account</Text>
-      <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 6 }}>
-      <View style={{ flex: 1 }}>
-      <GroupedAccountPicker
+      <Text style={styles.label}>{type === 'transfer' ? 'From account' : 'Account'}</Text>
+      <AccountSelectField
         accounts={accounts}
         accountGroups={accountGroups}
         selectedId={accountId}
         onSelect={setAccountId}
-        accent={accent}
       />
-      </View>
-      <QuickAddPickerItem kind="account" accent={accent} onCreated={(item) => setAccountId(item.id)} />
-      </View>
+
+      {type === 'transfer' ? (
+        <>
+          <Text style={styles.label}>To account</Text>
+          <AccountSelectField
+            accounts={accounts.filter((a) => a.id !== accountId)}
+            accountGroups={accountGroups}
+            selectedId={targetAccountId}
+            onSelect={setTargetAccountId}
+          />
+        </>
+      ) : null}
 
       <Text style={styles.label}>Note (optional)</Text>
       <TextInput
         style={styles.input}
         value={note}
         onChangeText={setNote}
-        placeholder="e.g. Netflix subscription"
+        placeholder={type === 'transfer' ? 'e.g. Move to savings' : 'e.g. Rent'}
         placeholderTextColor={themeColors.text.muted}
       />
 
@@ -472,6 +427,7 @@ export default function RecurringForm({
       />
 
       <Text style={styles.label}>Frequency</Text>
+      {/* Six choices don't fit one segmented row, so they wrap as chips. */}
       <View style={styles.chipRow}>
         {FREQUENCIES.map((f) => {
           const selected = f.id === frequency;
@@ -480,26 +436,11 @@ export default function RecurringForm({
               key={f.id}
               onPress={() => setFrequency(f.id)}
               activeOpacity={0.7}
-              style={[
-                styles.chip,
-                styles.chipWithIcon,
-                selected && { backgroundColor: accent, borderColor: accent },
-              ]}
+              style={[styles.chip, selected && styles.chipSelected]}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
             >
-              <AppIcon
-                name={f.icon}
-                size={13}
-                color={selected ? '#fff' : accent}
-                strokeWidth={2.2}
-              />
-              <Text
-                style={[
-                  styles.chipText,
-                  selected && styles.chipTextSelected,
-                ]}
-              >
-                {f.label}
-              </Text>
+              <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{f.label}</Text>
             </TouchableOpacity>
           );
         })}
@@ -515,11 +456,7 @@ export default function RecurringForm({
       {frequency === 'monthly' && (
         <>
           <Text style={styles.label}>Monthly mode</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipRow}
-          >
+          <View style={styles.chipRow}>
             {MONTHLY_MODES.map((m) => {
               const selected = m.id === monthlyMode;
               return (
@@ -527,52 +464,26 @@ export default function RecurringForm({
                   key={m.id}
                   onPress={() => setMonthlyMode(m.id)}
                   activeOpacity={0.7}
-                  style={[
-                    styles.chip,
-                    styles.chipWithIcon,
-                    selected && { backgroundColor: accent, borderColor: accent },
-                  ]}
+                  style={[styles.chip, selected && styles.chipSelected]}
                 >
-                  <AppIcon
-                    name={m.icon}
-                    size={13}
-                    color={selected ? '#fff' : accent}
-                    strokeWidth={2.2}
-                  />
-                  <Text
-                    style={[
-                      styles.chipText,
-                      selected && styles.chipTextSelected,
-                    ]}
-                  >
+                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
                     {m.label}
                   </Text>
                 </TouchableOpacity>
               );
             })}
-          </ScrollView>
-          {monthlyMode === 'lastWorkingDay' && (
+          </View>
+          {(monthlyMode === 'lastWorkingDay' || monthlyMode === 'firstWorkingDay') && (
             <>
               <Text style={styles.hint}>
-                Runs on the last Mon–Fri of each month, such as salary.
+                {monthlyMode === 'lastWorkingDay'
+                  ? 'Runs on the last Mon–Fri of each month, such as salary.'
+                  : 'Runs on the first Mon–Fri of each month, such as rent or SIPs.'}
               </Text>
               {/* BK-L2: hoist the holiday caveat into its own line so it
                   can't get lost at the end of the descriptive hint. */}
               <View style={styles.hintWarnRow}>
-                <AppIcon name="alert-triangle" size={13} color={themeColors.accent.warningText} strokeWidth={2} />
-                <Text style={styles.hintWarn}>
-                  Public holidays are not skipped.
-                </Text>
-              </View>
-            </>
-          )}
-          {monthlyMode === 'firstWorkingDay' && (
-            <>
-              <Text style={styles.hint}>
-                Runs on the first Mon–Fri of each month, such as rent or SIPs.
-              </Text>
-              <View style={styles.hintWarnRow}>
-                <AppIcon name="alert-triangle" size={13} color={themeColors.accent.warningText} strokeWidth={2} />
+                <AppIcon name="alert-triangle" size={13} color={themeColors.state.warningSurfaceText} strokeWidth={2} />
                 <Text style={styles.hintWarn}>
                   Public holidays are not skipped.
                 </Text>
@@ -581,7 +492,7 @@ export default function RecurringForm({
           )}
           {monthlyMode === 'nthWeekday' && (
             <>
-              <Text style={styles.subLabel}>Which week</Text>
+              <Text style={styles.label}>Which week</Text>
               <View style={styles.chipRow}>
                 {NTH_WEEK_CHOICES.map((n) => {
                   const selected = n.id === nthWeek;
@@ -590,29 +501,17 @@ export default function RecurringForm({
                       key={n.id}
                       onPress={() => setNthWeek(n.id)}
                       activeOpacity={0.7}
-                      style={[
-                        styles.chip,
-                        selected && { backgroundColor: accent, borderColor: accent },
-                      ]}
+                      style={[styles.chip, selected && styles.chipSelected]}
                     >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          selected && styles.chipTextSelected,
-                        ]}
-                      >
+                      <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
                         {n.label}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
-              <Text style={styles.subLabel}>Which day</Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.chipRow}
-              >
+              <Text style={styles.label}>Which day</Text>
+              <View style={styles.chipRow}>
                 {WEEKDAYS.map((w) => {
                   const selected = w.id === weekday;
                   return (
@@ -620,23 +519,15 @@ export default function RecurringForm({
                       key={w.id}
                       onPress={() => setWeekday(w.id)}
                       activeOpacity={0.7}
-                      style={[
-                        styles.chip,
-                        selected && { backgroundColor: accent, borderColor: accent },
-                      ]}
+                      style={[styles.chip, selected && styles.chipSelected]}
                     >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          selected && styles.chipTextSelected,
-                        ]}
-                      >
+                      <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
                         {w.short}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
-              </ScrollView>
+              </View>
               <Text style={styles.hint}>
                 If a month has no 5th such weekday, the last one is used.
               </Text>
@@ -645,254 +536,71 @@ export default function RecurringForm({
         </>
       )}
 
-      <Text style={styles.label}>Starts on</Text>
-      <TouchableOpacity
-        onPress={() => setShowStartPicker(true)}
-        activeOpacity={0.7}
-        style={styles.dateChip}
-      >
-        <View style={styles.dateChipInner}>
-          <AppIcon name="calendar" size={16} color={themeColors.text.primary} strokeWidth={2} />
-          <Text style={styles.dateChipText}>{formatChipDate(startDate)}</Text>
+      <View style={styles.row2}>
+        <View style={styles.col}>
+          <Text style={styles.label}>Starts on</Text>
+          <DateSelectField value={startDate} onChange={setStartDate} accessibilityLabel="Starts on" />
         </View>
-        <Text style={styles.dateChipHint}>Tap to change</Text>
-      </TouchableOpacity>
+        <View style={styles.col}>
+          <Text style={styles.label}>Ends on</Text>
+          <DateSelectField
+            value={endDate}
+            onChange={setEndDate}
+            onClear={() => setEndDate(null)}
+            placeholder="Never"
+            defaultDate={defaultEndDate}
+            minimumDate={startDate}
+            accessibilityLabel="Ends on"
+          />
+        </View>
+      </View>
       <Text style={styles.hint}>
         {frequency === 'monthly' && monthlyMode !== 'date'
           ? 'Starts this month. The first date follows the mode above.'
           : 'The first occurrence follows this date and the selected frequency.'}
       </Text>
-      {showStartPicker && (
-        <DateTimePicker
-          value={startDate}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={handleStartChange}
-        />
-      )}
 
-      {!initialValues && startsInPast && (
-        <View style={styles.activeRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.activeLabel}>Create past transactions</Text>
-            <Text style={styles.activeSub}>
-              Add every due occurrence from the start date through today. Leave off to begin tracking from now.
+      <View style={styles.settingsCard}>
+        {!initialValues && startsInPast && (
+          <View style={styles.settingRow}>
+            <View style={styles.settingCopy}>
+              <Text style={styles.settingLabel}>Create past transactions</Text>
+              <Text style={styles.settingSub}>
+                Add every due occurrence from the start date through today. Leave off to begin tracking from now.
+              </Text>
+            </View>
+            <Switch
+              value={backfillPast}
+              onValueChange={setBackfillPast}
+              trackColor={{ false: themeColors.bg.surfaceAlt, true: themeColors.accent.primarySoft }}
+              thumbColor={backfillPast ? accent : themeColors.bg.surface}
+            />
+          </View>
+        )}
+        <View style={[styles.settingRow, !initialValues && startsInPast && styles.settingDivider]}>
+          <View style={styles.settingCopy}>
+            <Text style={styles.settingLabel}>Active</Text>
+            <Text style={styles.settingSub}>
+              Paused rules stop generating transactions until you re-enable them.
             </Text>
           </View>
           <Switch
-            value={backfillPast}
-            onValueChange={setBackfillPast}
-            trackColor={{ false: themeColors.bg.surfaceAlt, true: accent + '88' }}
-            thumbColor={backfillPast ? accent : themeColors.bg.surface}
+            value={active}
+            onValueChange={setActive}
+            trackColor={{ false: themeColors.bg.surfaceAlt, true: themeColors.accent.primarySoft }}
+            thumbColor={active ? accent : themeColors.bg.surface}
           />
         </View>
-      )}
-
-      <Text style={styles.label}>Ends on</Text>
-      {endDate ? (
-        <View style={styles.dateRow}>
-          <TouchableOpacity
-            onPress={() => setShowEndPicker(true)}
-            activeOpacity={0.7}
-            style={[styles.dateChip, { flex: 1 }]}
-          >
-            <View style={styles.dateChipInner}>
-              <AppIcon name="octagon" size={16} color={themeColors.accent.expense} strokeWidth={2} filled />
-              <Text style={styles.dateChipText}>{formatChipDate(endDate)}</Text>
-            </View>
-            <Text style={styles.dateChipHint}>Tap to change</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setEndDate(null)}
-            activeOpacity={0.7}
-            style={styles.clearBtn}
-          >
-            <Text style={styles.clearBtnText}>Clear</Text>
-          </TouchableOpacity>
-        </View>
-      ) : (
-        <TouchableOpacity
-          onPress={() => {
-            // Default to one year from start when the user first opens picker.
-            const defaultEnd = new Date(startDate);
-            defaultEnd.setFullYear(defaultEnd.getFullYear() + 1);
-            setEndDate(defaultEnd);
-            setShowEndPicker(true);
-          }}
-          activeOpacity={0.7}
-          style={[styles.dateChip, styles.dateChipGhost]}
-        >
-          <View style={styles.dateChipInner}>
-            <AppIcon name="infinity" size={16} color={themeColors.text.secondary} strokeWidth={2} />
-            <Text style={styles.dateChipTextGhost}>No end date · tap to set</Text>
-          </View>
-        </TouchableOpacity>
-      )}
-      {showEndPicker && (
-        <DateTimePicker
-          value={endDate ?? new Date()}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          minimumDate={startDate}
-          onChange={handleEndChange}
-        />
-      )}
-
-      <View style={styles.activeRow}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.activeLabel}>Active</Text>
-          <Text style={styles.activeSub}>
-            Paused rules stop generating transactions until you re-enable them.
-          </Text>
-        </View>
-        <Switch
-          value={active}
-          onValueChange={setActive}
-          trackColor={{ false: themeColors.bg.surfaceAlt, true: accent + '88' }}
-          thumbColor={active ? accent : themeColors.bg.surface}
-        />
       </View>
 
       <View style={styles.buttonRow}>
-        {onCancel && (
-          <TouchableOpacity
-            onPress={onCancel}
-            style={[styles.submitBtn, styles.cancelBtn]}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.cancelBtnText}>Cancel</Text>
-          </TouchableOpacity>
-        )}
-        <TouchableOpacity
-          onPress={handleSubmit}
-          style={[styles.submitBtn, { backgroundColor: accent }]}
-          activeOpacity={0.8}
-        >
-          <Text style={styles.submitBtnText}>{submitLabel}</Text>
-        </TouchableOpacity>
+        {onCancel ? <AppButton variant="secondary" fullWidth={false} label="Cancel" onPress={onCancel} /> : null}
+        <View style={styles.buttonMain}>
+          <AppButton label={submitLabel} onPress={handleSubmit} />
+        </View>
       </View>
     </View>
   );
-}
-
-// Grouped account chips — same visual pattern as TransactionForm. Kept
-// local so this file has no dependency on TransactionForm internals.
-function GroupedAccountPicker({
-  accounts,
-  accountGroups,
-  selectedId,
-  onSelect,
-  accent,
-}) {
-  const styles = useThemedStyles(makeStyles);
-  if (accounts.length === 0) {
-    return (
-      <Text style={styles.chipEmpty}>No accounts — add one in Settings.</Text>
-    );
-  }
-  const byGroup = {};
-  for (const a of accounts) {
-    (byGroup[a.groupId] ??= []).push(a);
-  }
-  const knownGroupIds = new Set(accountGroups.map((g) => g.id));
-  const orphans = accounts.filter((a) => !knownGroupIds.has(a.groupId));
-
-  return (
-    <View style={{ gap: 6 }}>
-      {accountGroups.map((g) => {
-        const items = byGroup[g.id] ?? [];
-        if (items.length === 0) return null;
-        return (
-          <View key={g.id}>
-            <Text style={styles.groupHeader}>
-              {g.emoji}  {g.label.toUpperCase()}
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipRow}
-            >
-              {items.map((a) => {
-                const selected = a.id === selectedId;
-                return (
-                  <TouchableOpacity
-                    key={a.id}
-                    onPress={() => onSelect(a.id)}
-                    activeOpacity={0.7}
-                    style={[
-                      styles.chip,
-                      selected && { backgroundColor: accent, borderColor: accent },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        selected && styles.chipTextSelected,
-                      ]}
-                    >
-                      {a.emoji} {a.label}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        );
-      })}
-      {orphans.length > 0 && (
-        <View>
-          <Text style={styles.groupHeader}>UNGROUPED</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipRow}
-          >
-            {orphans.map((a) => {
-              const selected = a.id === selectedId;
-              return (
-                <TouchableOpacity
-                  key={a.id}
-                  onPress={() => onSelect(a.id)}
-                  activeOpacity={0.7}
-                  style={[
-                    styles.chip,
-                    selected && { backgroundColor: accent, borderColor: accent },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      selected && styles.chipTextSelected,
-                    ]}
-                  >
-                    {a.emoji} {a.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        </View>
-      )}
-    </View>
-  );
-}
-
-function formatChipDate(d) {
-  const now = new Date();
-  const same = (a, b) =>
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate();
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  const tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
-  if (same(d, now)) return 'Today';
-  if (same(d, yesterday)) return 'Yesterday';
-  if (same(d, tomorrow)) return 'Tomorrow';
-  return d.toLocaleDateString(undefined, {
-    day: '2-digit', month: 'short', year: 'numeric',
-  });
 }
 
 const makeStyles = (c) => ({
@@ -902,8 +610,8 @@ const makeStyles = (c) => ({
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
-    backgroundColor: c.state.errorBg,
-    borderRadius: 10,
+    backgroundColor: c.state.errorSurface,
+    borderRadius: radii.md,
     borderWidth: 1,
     borderColor: c.accent.expense + '44',
     paddingHorizontal: 12,
@@ -915,146 +623,66 @@ const makeStyles = (c) => ({
     fontSize: 13,
     lineHeight: 18,
     fontWeight: '600',
-    color: c.state.errorFg,
+    color: c.state.errorSurfaceText,
   },
 
   label: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
-    color: c.text.secondary,
+    color: c.text.muted,
     marginTop: 14,
     marginBottom: 6,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
   },
-  hint: { fontSize: 11, color: c.text.secondary, marginTop: 4, fontStyle: 'italic' },
+  hint: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary, marginTop: 6 },
   hintWarn: {
-    fontSize: 11,
-    color: c.accent.warningText,
-    marginTop: 6,
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: c.state.warningSurfaceText,
     fontWeight: '600',
-    lineHeight: 15,
   },
-  subLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: c.text.secondary,
-    marginTop: 10,
-    marginBottom: 4,
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-  },
+  hintWarnRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 6 },
 
-  input: {
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 16,
-    color: c.text.primary,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
+  input: { ...formInput(c), minHeight: 50, paddingVertical: 0, fontWeight: '600' },
+  row2: { flexDirection: 'row', gap: 10 },
+  col: { flex: 1, minWidth: 0 },
 
-  chipRow: { paddingVertical: 4, gap: 8, flexDirection: 'row', flexWrap: 'wrap' },
+  chipRow: { gap: 8, flexDirection: 'row', flexWrap: 'wrap' },
   suggestionBlock: { marginTop: 8, gap: 5 },
-  suggestionLabel: { color: c.text.muted, fontSize: 10, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.45 },
+  suggestionLabel: { color: c.text.muted, fontSize: 11.5, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 },
   suggestionRow: { gap: 7, paddingRight: 8 },
-  suggestionChip: { maxWidth: 210, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 16, backgroundColor: c.bg.surfaceAlt, borderWidth: 1, borderColor: c.border.subtle },
-  suggestionChipText: { maxWidth: 170, fontSize: 12, fontWeight: '700' },
+  suggestionChip: { maxWidth: 210, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 7, borderRadius: radii.pill, backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle },
+  suggestionChipText: { maxWidth: 170, fontSize: 12.5, fontWeight: '700' },
   chip: {
     paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 20,
-    backgroundColor: c.bg.surfaceAlt,
+    borderRadius: radii.pill,
+    backgroundColor: c.bg.surface,
     borderWidth: 1,
     borderColor: c.border.subtle,
   },
-  chipWithIcon: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  chipSelected: { backgroundColor: c.accent.primarySoft, borderColor: c.accent.primary },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
-  chipTextSelected: { color: c.text.onHero },
+  chipTextSelected: { fontWeight: '700', color: c.accent.primary },
   chipEmpty: {
-    fontSize: 12,
+    fontSize: 12.5,
     color: c.text.muted,
-    fontStyle: 'italic',
     paddingVertical: 8,
   },
 
-  subChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16,
-    backgroundColor: c.bg.surfaceAlt,
+  settingsCard: {
+    marginTop: 16,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    alignSelf: 'flex-start',
-    flexShrink: 0,
-  },
-  subChipText: { fontSize: 12, fontWeight: '600', color: c.text.secondary, flexShrink: 0 },
-
-  groupHeader: {
-    fontSize: 10,
-    color: c.text.secondary,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-    marginTop: 6,
-  },
-
-  dateChipInner: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  hintWarnRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 6 },
-  dateChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  dateChipText: { fontSize: 15, fontWeight: '600', color: c.text.primary },
-  dateChipHint: { fontSize: 11, color: c.text.secondary },
-  dateChipGhost: {
-    borderStyle: 'dashed',
     backgroundColor: c.bg.surface,
-    justifyContent: 'center',
   },
-  dateChipTextGhost: { fontSize: 14, color: c.text.secondary, fontWeight: '600' },
-
-  dateRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
-  clearBtn: {
-    paddingHorizontal: 12,
-    justifyContent: 'center',
-    borderRadius: 10,
-    backgroundColor: c.bg.surfaceAlt,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  clearBtnText: { fontSize: 12, fontWeight: '700', color: c.text.secondary },
-
-  activeRow: {
-    marginTop: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    gap: 12,
-  },
-  activeLabel: { fontSize: 14, fontWeight: '700', color: c.text.primary },
-  activeSub: { fontSize: 11, color: c.text.secondary, marginTop: 2 },
+  settingRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
+  settingDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  settingCopy: { flex: 1, minWidth: 0 },
+  settingLabel: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  settingSub: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
 
   buttonRow: { flexDirection: 'row', gap: 10, marginTop: 20 },
-  submitBtn: {
-    flex: 1,
-    paddingVertical: 14,
-    borderRadius: 12,
-    alignItems: 'center',
-  },
-  submitBtnText: { color: c.text.onHero, fontWeight: '700', fontSize: 15 },
-  cancelBtn: { backgroundColor: c.bg.surfaceAlt },
-  cancelBtnText: { color: c.text.secondary, fontWeight: '700', fontSize: 15 },
+  buttonMain: { flex: 1 },
 });

@@ -1,12 +1,7 @@
-import { Text, TouchableOpacity, View } from 'react-native';
-
 import FormScreen from '../components/FormScreen';
-import AppIcon from '../components/AppIcon';
-import { SectionHeader } from '../components/UiPrimitives';
+import MenuRow, { MenuGroup } from '../components/MenuRow';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
-import { radii, spacing } from '../lib/theme';
-import { withAlpha } from '../lib/colorAlpha';
 
 export default function SettingsAccountsDataScreen({ navigation }) {
   const styles = useThemedStyles(makeStyles);
@@ -44,7 +39,7 @@ export default function SettingsAccountsDataScreen({ navigation }) {
     },
     {
       route: 'Brokers',
-      icon: 'trending-up',
+      icon: 'briefcase',
       title: 'Brokers',
       detail: `${brokers?.length ?? 0} investment platform${(brokers?.length ?? 0) === 1 ? '' : 's'}`,
       tint: colors.accent.orange,
@@ -60,61 +55,25 @@ export default function SettingsAccountsDataScreen({ navigation }) {
 
   return (
     <FormScreen style={styles.screen} contentContainerStyle={styles.container}>
-      <Text style={styles.heading}>Accounts & data</Text>
-      <Text style={styles.subtitle}>Financial accounts, categories, and currency.</Text>
-
-      <View style={styles.section}>
-        <SectionHeader
-          icon="wallet"
-          title="Financial data"
-          subtitle="Categories, accounts, brokers, and currency."
-          tint={colors.accent.sky}
-        />
-        <View style={styles.rowList}>
-          {cards.map((item, i) => (
-            <TouchableOpacity
-              key={item.route}
-              style={[styles.row, i > 0 && styles.rowBorder]}
-              activeOpacity={0.72}
-              onPress={() => navigation.navigate(item.route)}
-              accessibilityRole={'button'}
-              accessibilityLabel={item.title}
-              accessibilityHint={item.detail}
-            >
-              <View style={[styles.iconBadge, { backgroundColor: withAlpha(item.tint, 0.13) }]}>
-                <AppIcon name={item.icon} size={20} color={item.tint} strokeWidth={2.1} />
-              </View>
-              <View style={styles.cardBody}>
-                <Text style={styles.cardTitle}>{item.title}</Text>
-                <Text style={styles.cardDetail}>{item.detail}</Text>
-              </View>
-              <AppIcon name={'chevron-right'} size={18} color={colors.text.muted} strokeWidth={2} />
-            </TouchableOpacity>
-          ))}
-        </View>
-      </View>
+      <MenuGroup>
+        {cards.map((item, i) => (
+          <MenuRow
+            key={item.route}
+            grouped
+            first={i === 0}
+            icon={item.icon}
+            title={item.title}
+            description={item.detail}
+            tint={item.tint}
+            onPress={() => navigation.navigate(item.route)}
+          />
+        ))}
+      </MenuGroup>
     </FormScreen>
   );
 }
 
 const makeStyles = (c) => ({
   screen: { flex: 1, backgroundColor: c.bg.canvas },
-  container: { padding: spacing.lg, paddingBottom: 48, maxWidth: 760, width: '100%', alignSelf: 'center' },
-  heading: { color: c.text.primary, fontSize: 24, fontWeight: '800', marginBottom: 5 },
-  subtitle: { color: c.text.secondary, fontSize: 14, lineHeight: 20, marginBottom: spacing.xl },
-
-  section: {
-    backgroundColor: c.bg.surface,
-    borderColor: c.border.subtle,
-    borderWidth: 1,
-    borderRadius: radii.lg,
-    padding: spacing.lg,
-  },
-  rowList: { marginTop: spacing.sm },
-  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.md },
-  rowBorder: { borderTopWidth: 1, borderTopColor: c.border.subtle },
-  iconBadge: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  cardBody: { flex: 1, minWidth: 0 },
-  cardTitle: { color: c.text.primary, fontSize: 15, fontWeight: '800' },
-  cardDetail: { color: c.text.secondary, fontSize: 12, lineHeight: 17, marginTop: 3 },
+  container: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 40, maxWidth: 760, width: '100%', alignSelf: 'center' },
 });

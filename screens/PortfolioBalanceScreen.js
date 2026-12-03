@@ -1,11 +1,12 @@
 // ----------------------------------------------------------------------------
-// PortfolioBalanceScreen — target allocation vs actual portfolio mix.
+// PortfolioBalanceScreen — the Assets half of Allocation: target allocation vs
+// actual portfolio mix.
 //
 // Set desired % per investment category, see drift from current holdings,
 // and get suggested amounts to add or trim (informational — no trades).
 // ----------------------------------------------------------------------------
 
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useState } from 'react';
 import {
   ScrollView,
   Text,
@@ -14,17 +15,18 @@ import {
   View,
 } from 'react-native';
 
-import AppIcon from '../components/AppIcon';
 import { PieBreakdownView } from '../components/CategoryPieChart';
+import SegmentedControl from '../components/SegmentedControl';
 import { useAllocation } from '../contexts/AllocationContext';
 import { useNetWorth } from '../contexts/NetWorthContext';
 import { usePortfolio } from '../contexts/PortfolioContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 import { useToast } from '../contexts/ToastContext';
 import { useTransactions } from '../contexts/TransactionsContext';
-import { baseAmountOf, formatMoney as formatMoneyCurrency } from '../lib/currency';
+import { formatMoneyDisplay } from '../lib/currency';
 import useCachedQuotes from '../hooks/useCachedQuotes';
 import { buildDisplayHoldings } from '../lib/portfolioHoldings';
 import {
@@ -38,62 +40,42 @@ import {
 } from '../lib/portfolioAllocation';
 import { radii, spacing } from '../lib/theme';
 
-function DriftRow({ row, baseCurrency, styles }) {
-  const actionColor =
-    row.action === 'over' ? '#dc2626'
-      : row.action === 'under' ? '#d97706'
-        : '#059669';
-  const fillPct = Math.min(100, Math.max(0, row.currentPercent));
-  const targetPct = Math.min(100, Math.max(0, row.targetPercent));
+const ALLOCATION_TABS = [
+  { key: 'assets', label: 'Assets' },
+  { key: 'market', label: 'Market' },
+];
 
+function DriftPill({ row, styles }) {
+  const c = useThemeColors();
+  if (!row) {
+    return (
+      <View style={[styles.driftPill, { backgroundColor: c.bg.surfaceAlt }]}>
+        <Text style={[styles.driftPillText, { color: c.text.secondary }]}>—</Text>
+      </View>
+    );
+  }
+  const tone = row.action === 'over'
+    ? { bg: c.state.errorSurface, fg: c.accent.expense }
+    : row.action === 'under'
+      ? { bg: c.state.warningSurface, fg: c.state.warningSurfaceText }
+      : { bg: c.bg.surfaceAlt, fg: c.text.secondary };
+  const value = Math.round(row.driftPercent);
   return (
-    <View style={styles.driftCard}>
-      <View style={styles.driftHeader}>
-        <Text style={styles.driftLabel} numberOfLines={1}>
-          {row.emoji} {row.label}
-        </Text>
-        <Text style={[styles.driftBadge, { color: actionColor }]}>
-          {row.driftPercent >= 0 ? '+' : ''}
-          {row.driftPercent.toFixed(1)}%
-        </Text>
-      </View>
-      <View style={styles.driftMeta}>
-        <Text style={styles.driftMetaText}>
-          Target {row.targetPercent.toFixed(0)}%
-        </Text>
-        <Text style={styles.driftMetaText}>
-          Actual {row.currentPercent.toFixed(1)}%
-        </Text>
-      </View>
-      <View style={styles.driftTrack}>
-        <View
-          style={[
-            styles.driftFill,
-            { width: `${fillPct}%`, backgroundColor: row.color },
-          ]}
-        />
-        <View
-          style={[styles.driftMarker, { left: `${targetPct}%` }]}
-        />
-      </View>
-      {row.action !== 'ok' && (
-        <Text style={[styles.driftHint, { color: actionColor }]}>
-          {row.action === 'over'
-            ? `Over by ${formatMoneyCurrency(Math.abs(row.driftValue), baseCurrency)} — consider trimming`
-            : `Under by ${formatMoneyCurrency(Math.abs(row.driftValue), baseCurrency)} — consider adding`}
-        </Text>
-      )}
+    <View style={[styles.driftPill, { backgroundColor: tone.bg }]}>
+      <Text style={[styles.driftPillText, { color: tone.fg }]}>
+        {value > 0 ? '+' : value < 0 ? '−' : ''}{Math.abs(value)}
+      </Text>
     </View>
   );
 }
 
-export default function PortfolioBalanceScreen() {
+export default function PortfolioBalanceScreen({ navigation }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const { showToast } = useToast();
   const { categories, baseCurrency, fxRates } = useSettings();
   const { investments } = useTransactions();
-  const { holdings } = usePortfolio();
+  const { holdings, instrumentPrefs } = usePortfolio();
   const { assets, isPortfolioSymbolHidden } = useNetWorth();
   const {
     targets,
@@ -104,12 +86,17 @@ export default function PortfolioBalanceScreen() {
   const investmentCategories = categories.investment ?? [];
   const [draftPercents, setDraftPercents] = useState({});
   const [activePresetId, setActivePresetId] = useState(null);
+  const [showBreakdown, setShowBreakdown] = useState(false);
+
+  useLayoutEffect(() => {
+    navigation.setOptions({ headerTitle: 'Allocation' });
+  }, [navigation]);
 
   // Same live quotes Net Worth and Portfolio use, so the totals agree.
   const quotes = useCachedQuotes();
   const displayHoldings = useMemo(
-    () => buildDisplayHoldings(holdings, investments, quotes, { isSymbolHidden: isPortfolioSymbolHidden }),
-    [holdings, investments, quotes, isPortfolioSymbolHidden],
+    () => buildDisplayHoldings(holdings, investments, quotes, { isSymbolHidden: isPortfolioSymbolHidden, instrumentPrefs }),
+    [holdings, investments, quotes, isPortfolioSymbolHidden, instrumentPrefs],
   );
 
   const { rows: currentRows, totalValue, source } = useMemo(
@@ -142,6 +129,14 @@ export default function PortfolioBalanceScreen() {
   const targetByCategory = useMemo(
     () => new Map(targets.map((t) => [t.categoryId, t])),
     [targets],
+  );
+  const driftByCategory = useMemo(
+    () => new Map(driftRows.map((r) => [r.categoryId, r])),
+    [driftRows],
+  );
+  const currentByCategory = useMemo(
+    () => new Map(currentRows.map((r) => [r.categoryId, r])),
+    [currentRows],
   );
 
   const getDraftPercent = (categoryId) => {
@@ -184,431 +179,263 @@ export default function PortfolioBalanceScreen() {
     showToast(`Applied ${preset.label} mix`);
   };
 
+  // Switching halves unmounts this screen before onBlur can run.
+  const switchTab = (key) => {
+    if (key !== 'market') return;
+    Object.entries(draftPercents).forEach(([id, value]) => commitPercent(id, value));
+    navigation.replace('MarketAllocation');
+  };
+
   const activePreset = ALLOCATION_PRESETS.find((p) => p.id === activePresetId);
 
   const targetValid = Math.abs(driftTargetSum - 100) < 0.5;
+  const hasTargets = driftRows.length > 0;
+  const offTarget = driftRows.some((r) => r.action !== 'ok');
+  const barRows = currentRows.filter((r) => r.percent > 0);
+  const firstTrimId = suggestions.find((s) => s.action === 'over')?.categoryId;
 
   return (
-    <ScrollView
-      style={styles.root}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-    >
-      <View style={styles.hero}>
-        <Text style={styles.heroLabel}>PORTFOLIO VALUE</Text>
-        <Text style={styles.heroValue}>
-          {formatMoneyCurrency(totalValue, baseCurrency)}
-        </Text>
-        <Text style={styles.heroSub}>
-          Based on {source === 'holdings' ? 'holdings & assets' : 'logged contributions'}
-        </Text>
-        <View style={styles.heroRow}>
-          <View style={[
-            styles.sumPill,
-            targetValid ? styles.sumPillOk : styles.sumPillWarn,
-          ]}
-          >
-            <Text style={[
-              styles.sumPillText,
-              targetValid ? styles.sumPillTextOk : styles.sumPillTextWarn,
-            ]}
-            >
-              Targets: {driftTargetSum.toFixed(0)}%
-              {!targetValid ? ' (should be 100%)' : ''}
-            </Text>
-          </View>
-        </View>
-      </View>
+    <KeyboardSafeView>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
+        <SegmentedControl options={ALLOCATION_TABS} value="assets" onChange={switchTab} />
 
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Quick presets</Text>
-        <Text style={styles.sectionHint}>
-          One-tap market-style mixes. You can fine-tune % below.
-        </Text>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.presetScroll}
-        >
-          {ALLOCATION_PRESETS.map((preset) => {
-            const selected = activePresetId === preset.id;
-            return (
-              <TouchableOpacity
-                key={preset.id}
-                onPress={() => handleApplyPreset(preset)}
-                activeOpacity={0.85}
-                style={[styles.presetChip, selected && styles.presetChipSelected]}
-              >
-                <Text style={styles.presetEmoji}>{preset.emoji}</Text>
-                <Text style={[
-                  styles.presetLabel,
-                  selected && styles.presetLabelSelected,
-                ]}
+        <View>
+          <Text style={[styles.sectionLabel, styles.labelGap]}>Quick presets</Text>
+          <View style={styles.chips}>
+            {ALLOCATION_PRESETS.map((preset) => {
+              const selected = activePresetId === preset.id;
+              return (
+                <TouchableOpacity
+                  key={preset.id}
+                  onPress={() => handleApplyPreset(preset)}
+                  activeOpacity={0.85}
+                  style={[styles.chip, selected && styles.chipSelected]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
                 >
-                  {preset.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-        {activePreset && (
-          <View style={styles.presetDetail}>
-            <Text style={styles.presetDetailHint}>{activePreset.hint}</Text>
-            <Text style={styles.presetDetailMix}>
-              {presetSummary(activePreset.id, investmentCategories)}
+                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                    {preset.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          {activePreset && (
+            <Text style={[styles.small, styles.presetDetail]}>
+              {activePreset.hint}. {presetSummary(activePreset.id, investmentCategories)}
             </Text>
+          )}
+        </View>
+
+        {currentRows.length > 0 && (
+          <View style={styles.summaryCard}>
+            <View style={styles.spread}>
+              <Text style={styles.sectionLabel}>Current allocation</Text>
+              {hasTargets ? (
+                <View style={[styles.pill, { backgroundColor: offTarget ? themeColors.state.warningSurface : themeColors.state.successSurface }]}>
+                  <Text style={[styles.pillText, { color: offTarget ? themeColors.state.warningSurfaceText : themeColors.accent.income }]}>
+                    {offTarget ? 'Off target' : 'On target'}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+            <View style={styles.bar}>
+              {barRows.map((r) => <View key={r.categoryId} style={{ flex: r.percent, backgroundColor: r.color }} />)}
+            </View>
+            <Text style={styles.small}>
+              {barRows.map((r) => `${r.label} ${Math.round(r.percent)}%`).join(' · ')}
+            </Text>
+            <View style={styles.spread}>
+              <Text style={[styles.small, styles.flexCopy]}>
+                {formatMoneyDisplay(totalValue, baseCurrency)} · based on {source === 'holdings' ? 'holdings and assets' : 'logged contributions'}
+              </Text>
+              <TouchableOpacity onPress={() => setShowBreakdown((v) => !v)} hitSlop={8} accessibilityRole="button" accessibilityState={{ expanded: showBreakdown }}>
+                <Text style={styles.link}>{showBreakdown ? 'Hide chart' : 'Chart'}</Text>
+              </TouchableOpacity>
+            </View>
+            {showBreakdown ? (
+              <PieBreakdownView rows={currentRows} baseCurrency={baseCurrency} maxLegend={8} />
+            ) : null}
           </View>
         )}
-      </View>
 
-      <View style={styles.section}>
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Target allocation</Text>
-          <TouchableOpacity onPress={handleEqualSplit} style={styles.linkBtn}>
-            <Text style={styles.linkBtnText}>Split evenly</Text>
-          </TouchableOpacity>
-        </View>
-        <Text style={styles.sectionHint}>
-          Set your ideal % mix. Active targets should add up to 100%.
-        </Text>
-        {investmentCategories.map((cat) => (
-          <View key={cat.id} style={styles.targetRow}>
-            <Text style={styles.targetLabel} numberOfLines={1}>
-              {cat.emoji} {cat.label}
-            </Text>
-            <TextInput
-              style={styles.targetInput}
-              value={getDraftPercent(cat.id)}
-              onChangeText={(v) => {
-                setDraftPercents((p) => ({ ...p, [cat.id]: v }));
-                setActivePresetId(null);
-              }}
-              onBlur={() => {
-                commitPercent(cat.id, getDraftPercent(cat.id));
-                setDraftPercents((p) => {
-                  const next = { ...p };
-                  delete next[cat.id];
-                  return next;
-                });
-              }}
-              keyboardType="decimal-pad"
-              placeholder="0"
-              placeholderTextColor={themeColors.text.muted}
-              maxLength={5}
-            />
-            <Text style={styles.targetSuffix}>%</Text>
+        <View>
+          <View style={[styles.spread, styles.labelGap]}>
+            <Text style={styles.sectionLabel}>Target allocation and drift</Text>
+            <TouchableOpacity onPress={handleEqualSplit} hitSlop={8} accessibilityRole="button">
+              <Text style={styles.link}>Split evenly</Text>
+            </TouchableOpacity>
           </View>
-        ))}
-      </View>
-
-      {currentRows.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Current allocation</Text>
-          <PieBreakdownView
-            rows={currentRows}
-            baseCurrency={baseCurrency}
-            maxLegend={8}
-          />
-        </View>
-      )}
-
-      {targets.some((t) => t.active !== false && t.targetPercent > 0) && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Drift from target</Text>
-          {!targetValid && (
-            <Text style={styles.warnBanner}>
-              Adjust targets to total 100% for accurate rebalance hints.
-            </Text>
-          )}
-          {driftRows.length === 0 ? (
-            <Text style={styles.emptyHint}>No active targets yet.</Text>
-          ) : (
-            driftRows.map((row) => (
-              <DriftRow
-                key={row.categoryId}
-                row={row}
-                baseCurrency={baseCurrency}
-                styles={styles}
-              />
-            ))
-          )}
-        </View>
-      )}
-
-      {suggestions.length > 0 && targetValid && totalValue > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Rebalance suggestions</Text>
-          <Text style={styles.sectionHint}>
-            Informational only — amounts to move toward your target mix.
-          </Text>
-          {suggestions.map((s) => (
-            <View key={s.categoryId} style={styles.suggestRow}>
-              <View style={[styles.suggestDot, { backgroundColor: s.color }]} />
-              <View style={styles.suggestBody}>
-                <Text style={styles.suggestLabel}>
-                  {s.emoji} {s.label}
-                </Text>
-                <Text style={styles.suggestAction}>
-                  {s.action === 'over'
-                    ? `Move out ~${formatMoneyCurrency(Math.abs(s.driftValue), baseCurrency)}`
-                    : `Add ~${formatMoneyCurrency(Math.abs(s.driftValue), baseCurrency)}`}
-                </Text>
+          <View style={styles.card}>
+            {investmentCategories.map((cat, index) => (
+              <View key={cat.id} style={[styles.row, index > 0 && styles.rowDivider]}>
+                <View style={styles.flexCopy}>
+                  <Text style={styles.name} numberOfLines={1}>{cat.label}</Text>
+                  <Text style={styles.small}>Now {Math.round(currentByCategory.get(cat.id)?.percent ?? 0)}%</Text>
+                </View>
+                <View style={styles.targetBox}>
+                  <TextInput
+                    style={styles.targetInput}
+                    value={getDraftPercent(cat.id)}
+                    onChangeText={(v) => {
+                      setDraftPercents((p) => ({ ...p, [cat.id]: v }));
+                      setActivePresetId(null);
+                    }}
+                    onBlur={() => {
+                      commitPercent(cat.id, getDraftPercent(cat.id));
+                      setDraftPercents((p) => {
+                        const next = { ...p };
+                        delete next[cat.id];
+                        return next;
+                      });
+                    }}
+                    keyboardType="decimal-pad"
+                    placeholder="0"
+                    placeholderTextColor={themeColors.text.muted}
+                    maxLength={5}
+                    accessibilityLabel={`${cat.label} target percent`}
+                  />
+                  <Text style={styles.targetSuffix}>%</Text>
+                </View>
+                <DriftPill row={driftByCategory.get(cat.id)} styles={styles} />
               </View>
-              <AppIcon
-                name={s.action === 'over' ? 'arrow-down' : 'arrow-up'}
-                size={16}
-                color={s.action === 'over' ? themeColors.accent.expense : themeColors.accent.income}
-                strokeWidth={2.2}
-              />
-            </View>
-          ))}
+            ))}
+          </View>
+          {!targetValid ? (
+            <Text style={styles.warnBanner}>
+              Targets add up to {driftTargetSum.toFixed(0)}%. Make them total 100% for rebalance suggestions.
+            </Text>
+          ) : null}
         </View>
-      )}
 
-      {totalValue <= 0 && (
-        <VisualEmptyState
-          hero
-          icon="pie-chart"
-          title="No portfolio value yet"
-          body="Log investments or import holdings to see your split by asset type."
-          hint="Add an investment from the Investments tab to get started."
-        />
-      )}
-    </ScrollView>
+        {suggestions.length > 0 && targetValid && totalValue > 0 && (
+          <View>
+            <Text style={[styles.sectionLabel, styles.labelGap]}>Rebalance suggestions</Text>
+            <View style={styles.card}>
+              {suggestions.map((s, index) => {
+                const over = s.action === 'over';
+                return (
+                  <View key={s.categoryId} style={[styles.row, index > 0 && styles.rowDivider]}>
+                    <View style={styles.flexCopy}>
+                      <Text style={styles.name}>{over ? 'Reduce' : 'Add to'} {s.label.toLowerCase()}</Text>
+                      {s.categoryId === firstTrimId ? (
+                        <Text style={styles.small}>Or direct new SIPs elsewhere</Text>
+                      ) : null}
+                    </View>
+                    <Text style={[styles.amount, { color: over ? themeColors.accent.expense : themeColors.accent.income }]}>
+                      {over ? '−' : '+'}{formatMoneyDisplay(Math.abs(s.driftValue), baseCurrency)}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+            <Text style={[styles.small, styles.note]}>Informational only. Amounts to move toward your target mix.</Text>
+          </View>
+        )}
+
+        {totalValue <= 0 && (
+          <VisualEmptyState
+            hero
+            illustration="assetmix"
+            icon="chart-bar-stacked"
+            title="No portfolio value yet"
+            body="Log investments or import holdings to see your split by asset type."
+            hint="Add an investment from the Investments tab to get started."
+          />
+        )}
+      </ScrollView>
+    </KeyboardSafeView>
   );
 }
 
 const makeStyles = (c) => ({
   root: { flex: 1, backgroundColor: c.bg.canvas },
-  content: { padding: spacing.lg, paddingBottom: spacing['4xl'], gap: spacing.xl },
+  content: { padding: spacing.lg, paddingTop: spacing.xs, paddingBottom: spacing['4xl'], gap: spacing.lg },
+  flexCopy: { flex: 1, minWidth: 0 },
+  spread: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
 
-  hero: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    padding: spacing.lg + 2,
-    alignItems: 'flex-start',
-  },
-  heroLabel: {
-    color: c.text.secondary,
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.8,
-  },
-  heroValue: {
-    color: c.text.primary,
-    fontSize: 28,
-    fontWeight: '700',
-    marginTop: spacing.xs,
-  },
-  heroSub: {
-    color: c.text.secondary,
-    fontSize: 12,
-    marginTop: spacing.xs,
-  },
-  heroRow: { marginTop: spacing.md },
-  sumPill: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
+  sectionLabel: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', color: c.text.muted },
+  labelGap: { marginBottom: 8 },
+  link: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
+  name: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  small: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  note: { marginTop: 8 },
+  amount: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
+
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: radii.pill,
-  },
-  sumPillOk: { backgroundColor: c.bg.surfaceAlt },
-  sumPillWarn: { backgroundColor: c.banner.recurringBg },
-  sumPillText: { fontSize: 12, fontWeight: '700' },
-  sumPillTextOk: { color: c.text.secondary },
-  sumPillTextWarn: { color: c.banner.recurringTitle },
-
-  section: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.lg,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    gap: spacing.sm,
+    backgroundColor: c.bg.surface,
   },
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  sectionTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: c.text.primary,
-  },
-  sectionHint: {
-    fontSize: 12,
-    color: c.text.secondary,
-    lineHeight: 17,
-    marginBottom: spacing.xs,
-  },
-  linkBtn: { paddingVertical: 4, paddingHorizontal: 6 },
-  linkBtnText: { fontSize: 12, fontWeight: '700', color: c.accent.investment },
+  chipSelected: { borderColor: c.accent.primary, backgroundColor: c.accent.primarySoft },
+  chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
+  chipTextSelected: { fontWeight: '700', color: c.accent.primary },
+  presetDetail: { marginTop: 8 },
 
-  presetScroll: {
-    gap: spacing.sm,
-    paddingVertical: spacing.xs,
-  },
-  presetChip: {
-    alignItems: 'center',
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.lg,
+  summaryCard: {
+    backgroundColor: c.bg.surface,
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: c.border.strong,
-    backgroundColor: c.bg.surfaceAlt,
-    minWidth: 88,
+    borderColor: c.border.subtle,
+    padding: 16,
+    gap: 12,
   },
-  presetChipSelected: {
-    borderColor: c.accent.investment,
-    backgroundColor: `${c.accent.investment}18`,
-  },
-  presetEmoji: { fontSize: 20, marginBottom: 2 },
-  presetLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: c.text.secondary,
-    textAlign: 'center',
-  },
-  presetLabelSelected: {
-    color: c.accent.investment,
-  },
-  presetDetail: {
-    marginTop: spacing.sm,
-    padding: spacing.sm,
-    borderRadius: radii.md,
-    backgroundColor: c.bg.surfaceAlt,
-    gap: 4,
-  },
-  presetDetailHint: {
-    fontSize: 12,
-    color: c.text.secondary,
-    fontWeight: '600',
-  },
-  presetDetailMix: {
-    fontSize: 11,
-    color: c.text.muted,
-    lineHeight: 16,
-  },
+  pill: { borderRadius: radii.pill, paddingHorizontal: 9, paddingVertical: 3 },
+  pillText: { fontSize: 11.5, fontWeight: '700' },
+  bar: { flexDirection: 'row', height: 12, borderRadius: 6, overflow: 'hidden', gap: 2 },
 
-  targetRow: {
+  card: {
+    backgroundColor: c.bg.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14 },
+  rowDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  targetBox: {
+    width: 76,
+    height: 42,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.subtle,
-  },
-  targetLabel: {
-    flex: 1,
-    fontSize: 13,
-    fontWeight: '600',
-    color: c.text.primary,
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    borderRadius: 14,
+    backgroundColor: c.bg.surface,
   },
   targetInput: {
-    width: 52,
-    borderWidth: 1,
-    borderColor: c.border.strong,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 6,
-    fontSize: 14,
-    fontWeight: '700',
+    minWidth: 26,
+    padding: 0,
+    fontSize: 16,
+    fontWeight: '600',
     color: c.text.primary,
     textAlign: 'right',
-    backgroundColor: c.bg.surfaceAlt,
   },
-  targetSuffix: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.secondary,
-    width: 14,
-  },
-
-  driftCard: {
-    paddingVertical: spacing.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.subtle,
-    gap: 4,
-  },
-  driftHeader: {
-    flexDirection: 'row',
+  targetSuffix: { fontSize: 16, fontWeight: '600', color: c.text.primary },
+  driftPill: {
+    width: 44,
     alignItems: 'center',
-    justifyContent: 'space-between',
+    borderRadius: radii.pill,
+    paddingVertical: 3,
   },
-  driftLabel: {
-    flex: 1,
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.primary,
-  },
-  driftBadge: { fontSize: 13, fontWeight: '800' },
-  driftMeta: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  driftMetaText: { fontSize: 11, color: c.text.secondary, fontWeight: '600' },
-  driftTrack: {
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: c.border.subtle,
-    overflow: 'hidden',
-    marginTop: 2,
-    position: 'relative',
-  },
-  driftFill: { height: '100%', borderRadius: 4, opacity: 0.85 },
-  driftMarker: {
-    position: 'absolute',
-    top: -1,
-    width: 2,
-    height: 10,
-    marginLeft: -1,
-    backgroundColor: c.text.primary,
-    borderRadius: 1,
-  },
-  driftHint: { fontSize: 11, fontWeight: '600', marginTop: 2 },
-
-  suggestRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingVertical: spacing.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.subtle,
-  },
-  suggestDot: { width: 10, height: 10, borderRadius: 3 },
-  suggestBody: { flex: 1 },
-  suggestLabel: { fontSize: 13, fontWeight: '700', color: c.text.primary },
-  suggestAction: { fontSize: 12, color: c.text.secondary, marginTop: 2 },
+  driftPillText: { fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
 
   warnBanner: {
-    fontSize: 12,
-    color: c.state.warningBg,
-    backgroundColor: c.bg.surfaceAlt,
-    padding: spacing.sm,
-    borderRadius: radii.md,
-    fontWeight: '600',
-  },
-  emptyHint: {
-    fontSize: 13,
-    color: c.text.muted,
-    fontStyle: 'italic',
-  },
-  emptyCard: {
-    alignItems: 'center',
-    padding: spacing['2xl'],
-    gap: spacing.sm,
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: c.text.primary,
-  },
-  emptySub: {
-    fontSize: 13,
-    color: c.text.secondary,
-    textAlign: 'center',
-    lineHeight: 18,
+    marginTop: 8,
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: c.state.warningSurfaceText,
+    backgroundColor: c.state.warningSurface,
+    padding: 12,
+    borderRadius: 14,
+    overflow: 'hidden',
   },
 });

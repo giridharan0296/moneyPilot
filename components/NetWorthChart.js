@@ -8,7 +8,7 @@
 // Visual language:
 //   - Smooth-ish line (straight segments, no interpolation — the underlying
 //     data IS daily samples, so a curve would lie about between-day state).
-//   - Green above the zero baseline, red below (like CashFlowChart).
+//   - Green above the zero baseline, red below.
 //   - Faint fill under the line for depth.
 //   - Range picker chips above the chart: 30D / 90D / 1Y / All.
 //   - Small stats row below: change over range (amount + %), latest value,
@@ -36,11 +36,9 @@ export default function NetWorthChart({
   history,
   width = 320,
   height = DEFAULT_HEIGHT,
-  // Deliberately literal accent hues (emerald/red). Both read well on
-  // either theme, and passing runtime theme tokens as prop defaults would
-  // make this component unusable outside of a ThemeProvider.
-  positiveColor = '#059669',
-  negativeColor = '#dc2626',
+  // Optional overrides; the body falls back to the theme's income/expense.
+  positiveColor,
+  negativeColor,
   defaultRangeId = '90d',
   // Every amount below is rendered via lib/currency's formatMoneyDisplay
   // so the axis/stat labels honour the user's actual base currency (₹
@@ -50,6 +48,9 @@ export default function NetWorthChart({
   baseCurrency = DEFAULT_BASE_CURRENCY,
 }) {
   const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
+  const lineUp = positiveColor ?? themeColors.accent.income;
+  const lineDown = negativeColor ?? themeColors.accent.expense;
   const [rangeId, setRangeId] = useState(defaultRangeId);
 
   useEffect(() => {
@@ -95,8 +96,8 @@ export default function NetWorthChart({
         series={series}
         width={width}
         height={height}
-        positiveColor={positiveColor}
-        negativeColor={negativeColor}
+        positiveColor={lineUp}
+        negativeColor={lineDown}
         hasAnyHistory={(history ?? []).length > 0}
         activeRangeLabel={activeRange.label}
         baseCurrency={baseCurrency}
@@ -388,7 +389,7 @@ function uniqueSorted(arr) {
 // hand-rolled ₹/lakh/crore formatter here that ignored the user's actual
 // base currency entirely (a USD/EUR/etc. user would still see "₹1.2Cr").
 // lib/currency's formatMoneyDisplay is what the rest of the app already
-// uses for this (PositionCard, NetWorthScreen's hero card, ...); reusing
+// uses for this (NetWorthScreen's hero card, ...); reusing
 // it here keeps this chart's numbers correct AND visually consistent
 // with the totals shown just above it on the same screen.
 function money(n, code, withSign = false) {
@@ -411,16 +412,16 @@ const makeStyles = (c) => ({
     flexWrap: 'wrap',
   },
   rangeChip: {
-    paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999,
-    backgroundColor: c.bg.surfaceAlt,
+    paddingHorizontal: 14, paddingVertical: 8, borderRadius: radii.pill,
+    backgroundColor: c.bg.surface,
     borderWidth: 1, borderColor: c.border.subtle,
   },
   rangeChipActive: {
-    backgroundColor: c.accent.income,
-    borderColor: c.accent.income,
+    backgroundColor: c.accent.primarySoft,
+    borderColor: c.accent.primary,
   },
-  rangeChipText: { fontSize: 11, fontWeight: '700', color: c.text.secondary, letterSpacing: 0.3 },
-  rangeChipTextActive: { color: c.text.onHero },
+  rangeChipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
+  rangeChipTextActive: { color: c.accent.primary, fontWeight: '700' },
 
   empty: {
     justifyContent: 'center',
@@ -438,9 +439,8 @@ const makeStyles = (c) => ({
   },
   stat: { flex: 1 },
   statLabel: {
-    fontSize: 10, fontWeight: '700', color: c.text.muted,
-    letterSpacing: 0.4, textTransform: 'uppercase',
+    fontSize: 11, fontWeight: '600', color: c.text.muted,
   },
-  statValue: { fontSize: 14, fontWeight: '700', color: c.text.primary, marginTop: 2 },
-  statSub:   { fontSize: 10, color: c.text.muted, marginTop: 1 },
+  statValue: { fontSize: 14, fontWeight: '700', color: c.text.primary, marginTop: 2, fontVariant: ['tabular-nums'] },
+  statSub:   { fontSize: 11, color: c.text.secondary, marginTop: 1 },
 });

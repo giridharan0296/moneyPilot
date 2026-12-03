@@ -1,4 +1,4 @@
-import React, { Children, cloneElement, isValidElement, useEffect, useMemo, useState } from 'react';
+import { Children, cloneElement, isValidElement, useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Platform,
@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import AppIcon from './AppIcon';
 import { useThemeColors, useThemedStyles } from '../contexts/ThemeContext';
+import { useSheetPadding } from '../hooks/useSheetPadding';
 
 const OPS = ['/', '*', '-', '+'];
 const OP_LABEL = { '/': '÷', '*': '×', '-': '−', '+': '+' };
@@ -78,6 +79,7 @@ function withInputPadding(children) {
 
 function CalculatorKeypad({ visible, initialValue, onClose, onApply }) {
   const styles = useThemedStyles(makeStyles);
+  const sheetPad = useSheetPadding(26);
   const [expression, setExpression] = useState('');
   // True while the expression is the untouched prefilled field value, so the
   // first digit replaces it instead of appending ("500" then "7" -> "5007").
@@ -151,7 +153,7 @@ function CalculatorKeypad({ visible, initialValue, onClose, onApply }) {
     >
       <View style={styles.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, sheetPad]}>
           <View style={styles.handle} />
           <View style={styles.display}>
             <Text style={styles.expressionText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
@@ -194,7 +196,8 @@ function CalculatorKeypad({ visible, initialValue, onClose, onApply }) {
 }
 
 function CalcKey({ value, onPress, styles }) {
-  const isOp = OPS.includes(value) || value === 'EQUALS';
+  const isOp = OPS.includes(value);
+  const isEquals = value === 'EQUALS';
   const isUtil = value === 'AC' || value === 'BACK' || value === '%';
   let label = value;
   if (OPS.includes(value)) label = OP_LABEL[value];
@@ -209,10 +212,11 @@ function CalcKey({ value, onPress, styles }) {
         styles.key,
         isUtil && styles.keyUtil,
         isOp && styles.keyOp,
+        isEquals && styles.keyEquals,
         pressed && styles.keyPressed,
       ]}
     >
-      <Text style={[styles.keyText, isUtil && styles.keyUtilText, isOp && styles.keyOpText]}>
+      <Text style={[styles.keyText, isUtil && styles.keyUtilText, isOp && styles.keyOpText, isEquals && styles.keyEqualsText]}>
         {label}
       </Text>
     </Pressable>
@@ -275,7 +279,7 @@ const makeStyles = (c) => ({
   },
   trigger: {
     position: 'absolute',
-    right: 4,
+    right: 6,
     top: 0,
     bottom: 0,
     width: 42,
@@ -284,10 +288,10 @@ const makeStyles = (c) => ({
     zIndex: 2,
   },
   triggerChip: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: c.bg.surfaceAlt,
+    width: 38,
+    minHeight: 38,
+    borderRadius: 12,
+    backgroundColor: c.accent.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -300,16 +304,16 @@ const makeStyles = (c) => ({
 
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: c.bg.scrim,
     justifyContent: 'flex-end',
   },
   sheet: {
     backgroundColor: c.bg.surface,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     paddingHorizontal: 16,
     paddingTop: 10,
-    paddingBottom: Platform.OS === 'ios' ? 34 : 24,
+    paddingBottom: Platform.OS === 'ios' ? 34 : 26,
     gap: 12,
   },
   handle: {
@@ -317,15 +321,14 @@ const makeStyles = (c) => ({
     width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: c.border.strong,
-    marginBottom: 2,
+    backgroundColor: c.border.subtle,
   },
   display: {
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 16,
-    minHeight: 92,
-    paddingHorizontal: 18,
-    paddingVertical: 12,
+    backgroundColor: c.bg.canvas,
+    borderRadius: 20,
+    minHeight: 96,
+    paddingHorizontal: 20,
+    paddingVertical: 14,
     justifyContent: 'flex-end',
     alignItems: 'flex-end',
     gap: 2,
@@ -339,8 +342,9 @@ const makeStyles = (c) => ({
   },
   displayText: {
     color: c.text.primary,
-    fontSize: 36,
-    fontWeight: '700',
+    fontSize: 40,
+    fontWeight: '800',
+    letterSpacing: -1,
     textAlign: 'right',
     width: '100%',
   },
@@ -348,31 +352,32 @@ const makeStyles = (c) => ({
   row: { flexDirection: 'row', gap: 8 },
   key: {
     flex: 1,
-    height: 56,
-    borderRadius: 14,
+    height: 58,
+    borderRadius: 16,
     backgroundColor: c.bg.surfaceAlt,
     alignItems: 'center',
     justifyContent: 'center',
   },
   keyUtil: { backgroundColor: c.border.subtle },
-  keyOp: { backgroundColor: c.accent.primary },
+  keyOp: { backgroundColor: c.accent.primarySoft },
+  keyEquals: { backgroundColor: c.accent.primary },
   keyPressed: { opacity: 0.6 },
   keyText: {
     color: c.text.primary,
-    fontSize: 22,
+    fontSize: 24,
     fontWeight: '600',
   },
-  keyUtilText: { color: c.text.secondary },
-  keyOpText: { color: '#ffffff', fontSize: 24, fontWeight: '700' },
+  keyUtilText: { color: c.text.secondary, fontSize: 20 },
+  keyOpText: { color: c.accent.primary, fontSize: 26, fontWeight: '700' },
+  keyEqualsText: { color: c.text.inverse, fontSize: 26, fontWeight: '700' },
   applyBtn: {
-    height: 52,
-    borderRadius: 14,
+    minHeight: 56,
+    borderRadius: 18,
     backgroundColor: c.accent.income,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 2,
   },
   applyBtnPressed: { opacity: 0.8 },
   applyBtnDisabled: { backgroundColor: c.border.strong },
-  applyText: { color: '#ffffff', fontSize: 16, fontWeight: '800' },
+  applyText: { color: c.text.inverse, fontSize: 17, fontWeight: '800' },
 });

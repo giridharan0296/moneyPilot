@@ -4,8 +4,10 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
+import { useToday } from '../hooks/useToday';
 import {
   financialYearLabel,
   financialYearRange,
@@ -56,7 +58,7 @@ function isSameDay(a, b) {
 }
 
 // Canonical range as [start, end) so a simple `d >= start && d < end` works.
-export function getRange(filter) {
+function getRange(filter) {
   if (filter.kind === 'all') return null;
 
   if (filter.kind === 'month') {
@@ -140,8 +142,11 @@ function defaultsForKind(kind) {
   return { kind: 'all' };
 }
 
-export function DateFilterProvider({ children }) {
-  const [filter, setFilter] = useState(() => defaultsForKind('month'));
+// One provider at the app root is the period shared by Home, Money and the
+// account screens. A screen that wants its own period (Reports' Custom)
+// wraps itself in another provider, so changing it leaves the shared one alone.
+export function DateFilterProvider({ children, initialKind = 'month' }) {
+  const [filter, setFilter] = useState(() => defaultsForKind(initialKind));
   // Changing the week or month start re-anchors what is on screen.
   const prefs = usePeriodPrefs();
   useEffect(() => {
@@ -151,6 +156,32 @@ export function DateFilterProvider({ children }) {
       return prev;
     });
   }, [prefs.weekStartDay, prefs.monthStartDay]);
+
+  // A day change (midnight, or reopening the app days later) moves a
+  // "current" view along: if you were on this month and it is now next
+  // month, you see next month. A past period you picked stays put.
+  const today = useToday();
+  const lastDayRef = useRef(today);
+  useEffect(() => {
+    const prevDay = lastDayRef.current;
+    lastDayRef.current = today;
+    if (prevDay === today) return;
+    const [y, m, d] = prevDay.split('-').map(Number);
+    const was = new Date(y, m - 1, d, 12);
+    setFilter((prev) => {
+      if (prev.kind === 'month') {
+        const key = monthPeriodKeyContaining(was, getPeriodPrefs().monthStartDay);
+        return key.year === prev.year && key.month === prev.month ? defaultsForKind('month') : prev;
+      }
+      if (prev.kind === 'week') {
+        return isSameDay(new Date(prev.weekStart), startOfWeek(was)) ? defaultsForKind('week') : prev;
+      }
+      if (prev.kind === 'fy') {
+        return prev.startYear === financialYearStartYear(was) ? defaultsForKind('fy') : prev;
+      }
+      return prev;
+    });
+  }, [today]);
 
   const setKind = useCallback((kind) => setFilter(defaultsForKind(kind)), []);
 
@@ -223,7 +254,7 @@ export function DateFilterProvider({ children }) {
   );
 
   const range = useMemo(() => getRange(filter), [filter, prefs]);
-  const currentFyStartYear = useMemo(() => financialYearStartYear(), []);
+  const currentFyStartYear = useMemo(() => financialYearStartYear(), [today]);
   const isAtCurrentFy = filter.kind === 'fy' && filter.startYear >= currentFyStartYear;
 
   const value = useMemo(

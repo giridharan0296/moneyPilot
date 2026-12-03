@@ -13,7 +13,7 @@ the format, test the importer, or as a starting template for your own data.
 
 ## How to import
 
-1. Open the app → **Tools** → **Import Transactions**
+1. Open the app → **Tools** → **Import transactions**
 2. Pick which type (Expense / Income / Investment) — the importer scopes to
    that list, so **use the matching sample file**
 3. Tap **Pick file** and choose one of the CSVs

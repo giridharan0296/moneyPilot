@@ -13,9 +13,16 @@
 // 'dismissed', so this wrapper translates the new handlers back into that
 // shape. That keeps every call site unchanged and avoids the deprecation
 // warning. The new handlers can also be passed directly and take precedence.
+//
+// On Android, picking a date opens CalendarSheet; call sites mount this only
+// while picking and unmount it from onChange, just as they did for the system
+// dialog. Picking a time still uses the system dialog.
 // ----------------------------------------------------------------------------
 
 import RNDateTimePicker from '@react-native-community/datetimepicker';
+import { Platform } from 'react-native';
+
+import CalendarSheet from './CalendarSheet';
 
 function eventFor(type, value, source) {
   return {
@@ -35,6 +42,18 @@ export default function DatePicker({
   value,
   ...rest
 }) {
+  if (Platform.OS === 'android' && (rest.mode ?? 'date') === 'date') {
+    return (
+      <CalendarSheet
+        value={value}
+        minimumDate={rest.minimumDate}
+        maximumDate={rest.maximumDate}
+        onDone={(date) => (onValueChange ?? onChange)?.(eventFor('set', date), date)}
+        onCancel={() => (onDismiss ? onDismiss() : onChange?.(eventFor('dismissed', value), value))}
+      />
+    );
+  }
+
   return (
     <RNDateTimePicker
       {...rest}

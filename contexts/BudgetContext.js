@@ -33,14 +33,23 @@ import {
 import { blockWrites, readStoredJson, writeStored } from '../lib/safeStorage';
 import { STORAGE_KEYS } from '../constants';
 import { prefixedId } from '../lib/ids';
-import { applyBudgetUpdate } from '../lib/budget';
+import { applyBudgetUpdate, withLimitChange } from '../lib/budget';
 
 const BudgetContext = createContext(null);
 
 const VALID_PERIODS = new Set(['monthly', 'weekly', 'yearly']);
 
+function normalizeHistory(history) {
+  if (!Array.isArray(history)) return undefined;
+  const clean = history
+    .filter((h) => Number(h?.amount) > 0 && Number.isFinite(Date.parse(h?.from)))
+    .map((h) => ({ amount: Number(h.amount), from: h.from }));
+  return clean.length ? clean : undefined;
+}
+
 function normalize(budget) {
   const amount = Number(budget.amount);
+  const amountHistory = normalizeHistory(budget.amountHistory);
   return {
     id:         budget.id ?? prefixedId('bud'),
     categoryId: budget.categoryId ?? null,
@@ -49,6 +58,8 @@ function normalize(budget) {
     period:     VALID_PERIODS.has(budget.period) ? budget.period : 'monthly',
     createdAt:  budget.createdAt ?? new Date().toISOString(),
     active:     budget.active !== false,
+    // Each limit and when it began, so budget history uses the right limit.
+    ...(amountHistory ? { amountHistory } : {}),
   };
 }
 
@@ -133,13 +144,17 @@ export function BudgetProvider({ children }) {
         // switched back on: the user just asked for this limit.
         commit(
           budgetsRef.current.map((b) =>
-            b.id === dupId ? { ...b, amount: amt, active: true } : b,
+            b.id === dupId ? { ...withLimitChange(b, amt), active: true } : b,
           ),
         );
         return { ok: true, id: dupId, replaced: true };
       }
 
-      const item = normalize({ categoryId: cid, subCategoryId: sid, amount: amt, period });
+      const createdAt = new Date().toISOString();
+      const item = normalize({
+        categoryId: cid, subCategoryId: sid, amount: amt, period, createdAt,
+        amountHistory: [{ amount: amt, from: createdAt }],
+      });
       commit([item, ...budgetsRef.current]);
       return { ok: true, id: item.id, replaced: false };
     },

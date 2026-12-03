@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import Svg, { G, Path, Rect } from 'react-native-svg';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
-import { formatMoney as formatMoneyCurrency, formatMoneyDisplay } from '../lib/currency';
+import { formatMoneyDisplay } from '../lib/currency';
 import { radii, spacing } from '../lib/theme';
 
 // Interactive donut chart — tap a slice (or legend row) to pop it out and
@@ -84,7 +84,7 @@ function buildSegments(data, cx, cy, innerR, outerR, gapDeg = SEGMENT_GAP) {
   return { total, segments };
 }
 
-export default function CategoryPieChart({
+function CategoryPieChart({
   data,
   size = 188,
   thickness = 30,
@@ -287,7 +287,7 @@ export default function CategoryPieChart({
 }
 
 /** Shared legend with proportion bars — syncs with chart selection. */
-export function PieLegendList({
+function PieLegendList({
   rows,
   total: totalProp,
   baseCurrency,
@@ -330,7 +330,7 @@ export function PieLegendList({
                 <Text
                   style={[styles.legendLabel, selected && styles.legendLabelSelected]}
                 >
-                  {r.emoji ? `${r.emoji} ` : ''}{r.label}
+                  {r.label}
                 </Text>
                 <Text
                   style={[styles.legendAmount, selected && styles.legendAmountSelected]}

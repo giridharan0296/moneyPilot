@@ -1,7 +1,10 @@
-import { useMemo } from 'react';
-import { ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { useMemo, useState } from 'react';
+import { Modal, Pressable, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import AppButton from '../components/AppButton';
 import AppIcon from '../components/AppIcon';
+import HelpSheet from '../components/HelpSheet';
 import { EmptyState } from '../components/UiPrimitives';
 import { useLoans } from '../contexts/LoansContext';
 import { usePortfolio } from '../contexts/PortfolioContext';
@@ -9,14 +12,19 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useTransfers } from '../contexts/TransfersContext';
+import { withAlpha } from '../lib/colorAlpha';
 import { buildDataHealthReport } from '../lib/dataHealth';
-import { elevation, radii, spacing } from '../lib/theme';
 
-const SEVERITY_META = {
-  error: { label: 'Fix first', tint: '#dc2626' },
-  warning: { label: 'Worth checking', tint: '#f59e0b' },
-  tip: { label: 'Good habit', tint: '#0891b2' },
-};
+const HELP_SUMMARY = 'Scans accounts, transactions, loans and portfolio for broken links, bad imports and double-counting: the things that silently skew Home and Reports.';
+const HELP_ITEMS = [
+  'Red items are errors. Fix these first so your totals stay accurate.',
+  'Amber items are warnings and good habits. They are optional but helpful.',
+];
+
+function severityTone(colors, severity) {
+  if (severity === 'error') return { foreground: colors.accent.expense, background: colors.state.errorSurface };
+  return { foreground: colors.state.warningSurfaceText, background: colors.state.warningSurface };
+}
 
 export default function DataHealthScreen({ navigation }) {
   const styles = useThemedStyles(makeStyles);
@@ -26,6 +34,8 @@ export default function DataHealthScreen({ navigation }) {
   const { accounts, categories, baseCurrency } = useSettings();
   const { holdings } = usePortfolio();
   const { loans } = useLoans();
+  // The check whose advice sheet is open.
+  const [selected, setSelected] = useState(null);
 
   const report = useMemo(() => buildDataHealthReport({
     expenses, income, investments, transfers, accounts, categories,
@@ -36,20 +46,17 @@ export default function DataHealthScreen({ navigation }) {
   ]);
 
   const openFix = (check) => {
-    if (check.tab) {
-      navigation.getParent()?.navigate(check.tab, { screen: check.route });
-      return;
-    }
+    setSelected(null);
     navigation.navigate(check.route, check.routeParams);
   };
 
   if (!report.hasUserData) {
     return (
       <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
-        <IntroCard styles={styles} />
         <EmptyState
           hero
-          icon="sparkles"
+          illustration="health"
+          icon="clipboard-check"
           title="Nothing to review yet"
           body="Add accounts and transactions, or import a statement. This screen then flags problems."
           tint={colors.accent.primary}
@@ -59,251 +66,167 @@ export default function DataHealthScreen({ navigation }) {
   }
 
   const allClear = report.open.length === 0;
-  const statusTint = allClear ? colors.accent.income : report.errorCount > 0 ? colors.accent.expense : colors.accent.warning;
+  const clearCount = report.clear.length;
+  const clearLine = `${clearCount} ${clearCount === 1 ? 'check is' : 'checks are'} clear.`;
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
-      <IntroCard styles={styles} />
-
-      <View style={[styles.statusCard, { borderColor: `${statusTint}40` }]}>
-        <View style={[styles.statusIcon, { backgroundColor: `${statusTint}18` }]}>
-          <AppIcon
-            name={allClear ? 'check' : 'alert-triangle'}
-            size={26}
-            color={statusTint}
-            strokeWidth={2.2}
-          />
+      <View style={styles.statusCard}>
+        <View style={styles.statusHead}>
+          <Text style={styles.sectionLabel}>Status</Text>
+          <HelpSheet title="Health check" summary={HELP_SUMMARY} items={HELP_ITEMS} />
         </View>
-        <View style={styles.statusCopy}>
-          <Text style={styles.statusTitle}>
-            {allClear
-              ? 'Your books look consistent'
-              : report.errorCount > 0
-                ? `${report.errorCount} ${report.errorCount === 1 ? 'issue needs' : 'issues need'} fixing`
-                : `${report.open.length} ${report.open.length === 1 ? 'suggestion' : 'suggestions'} for you`}
-          </Text>
-          <Text style={styles.statusSub}>
-            {allClear
-              ? `${report.totalChecks} checks passed — balances, reports, and portfolio should be trustworthy.`
-              : 'Fix errors first so Dashboard and Reports stay accurate. Warnings and tips are optional but helpful.'}
-          </Text>
-        </View>
+        <Text style={styles.statusBig}>{allClear ? 'All clear' : `${report.open.length} to review`}</Text>
+        <Text style={styles.small}>
+          {allClear
+            ? `${report.totalChecks} checks passed. Balances, reports and portfolio should be trustworthy.`
+            : `${clearCount > 0 ? `${clearLine} ` : ''}Fixing these keeps your totals right.`}
+        </Text>
       </View>
 
-      {allClear ? (
-        <EmptyState
-          icon="check"
-          title="All clear"
-          body="Everything looks consistent."
-          tint={colors.accent.income}
-        />
-      ) : (
-        <>
-          {(['error', 'warning', 'tip']).map((severity) => {
-            const items = report.open.filter((check) => check.severity === severity);
-            if (items.length === 0) return null;
-            const meta = SEVERITY_META[severity];
-            return (
-              <View key={severity} style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: meta.tint }]}>{meta.label}</Text>
-                {items.map((check) => (
-                  <HealthRow key={check.id} check={check} onPress={() => openFix(check)} />
-                ))}
-              </View>
-            );
-          })}
-        </>
-      )}
-
-      {report.clear.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Looks good</Text>
-          <Text style={styles.sectionSub}>{report.clear.length} checks passed with your current data.</Text>
-          {report.clear.map((check) => (
-            <HealthRow key={check.id} check={check} compact />
-          ))}
+      {!allClear && (
+        <View>
+          <Text style={[styles.sectionLabel, styles.sectionHead]}>Needs a look</Text>
+          <View style={styles.card}>
+            {report.open.map((check, i) => {
+              const tone = severityTone(colors, check.severity);
+              return (
+                <TouchableOpacity
+                  key={check.id}
+                  onPress={() => setSelected(check)}
+                  activeOpacity={0.75}
+                  style={[styles.row, i > 0 && styles.divider]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${check.title}. ${check.issue}`}
+                >
+                  <View style={[styles.tile, { backgroundColor: tone.background }]}>
+                    <AppIcon name={check.icon} size={20} color={tone.foreground} strokeWidth={2} />
+                  </View>
+                  <View style={styles.rowCopy}>
+                    <Text style={styles.name}>{check.title}</Text>
+                    <Text style={styles.small}>{check.issue}</Text>
+                  </View>
+                  <View style={[styles.pill, { backgroundColor: tone.background }]}>
+                    <Text style={[styles.pillText, { color: tone.foreground }]}>{check.count}</Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
         </View>
       )}
+
+      {clearCount > 0 && (
+        <View>
+          <Text style={[styles.sectionLabel, styles.sectionHead]}>All clear</Text>
+          <View style={styles.card}>
+            {report.clear.map((check, i) => (
+              <View
+                key={check.id}
+                style={[styles.row, i > 0 && styles.divider]}
+                accessible
+                accessibilityLabel={`${check.title}. ${check.healthy}`}
+              >
+                <AppIcon name="check" size={20} color={colors.accent.income} strokeWidth={2} />
+                <Text style={[styles.name, styles.rowCopy]}>{check.title}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
+
+      <CheckSheet check={selected} onClose={() => setSelected(null)} onFix={openFix} />
     </ScrollView>
   );
 }
 
-function IntroCard({ styles }) {
-  return (
-    <View style={styles.intro}>
-      <Text style={styles.introEyebrow}>DATA CHECK</Text>
-      <Text style={styles.introTitle}>Keep your numbers trustworthy</Text>
-      <Text style={styles.introBody}>
-        Scans accounts, transactions, loans, and portfolio for broken links, bad imports,
-        and double-counting — the things that silently skew Dashboard and Reports.
-      </Text>
-    </View>
-  );
-}
-
-function HealthRow({ check, onPress, compact = false }) {
+// What the issue means and the way to fix it, one tap from its row.
+function CheckSheet({ check, onClose, onFix }) {
   const styles = useThemedStyles(makeStyles);
-  const colors = useThemeColors();
-  const hasIssue = check.count > 0;
-
-  const content = (
-    <View style={[styles.card, hasIssue && styles.cardIssue, compact && styles.cardCompact]}>
-      <View style={[styles.iconBox, { backgroundColor: `${check.tint}18` }]}>
-        <AppIcon name={check.icon} size={compact ? 18 : 21} color={check.tint} strokeWidth={2.1} />
-      </View>
-      <View style={styles.cardCopy}>
-        <Text style={styles.cardTitle}>{check.title}</Text>
-        <Text style={styles.cardBody}>{hasIssue ? check.issue : check.healthy}</Text>
-        {hasIssue && !compact ? (
-          <View style={styles.actionBox}>
-            <Text style={styles.actionText}>{check.action}</Text>
-            {onPress ? (
-              <Text style={[styles.actionLink, { color: check.tint }]}>{check.actionLabel} →</Text>
-            ) : null}
-          </View>
-        ) : null}
-      </View>
-      {onPress && hasIssue ? (
-        <AppIcon name="chevron-right" size={18} color={colors.text.muted} strokeWidth={2} />
-      ) : hasIssue ? null : (
-        <AppIcon name="check" size={16} color={colors.accent.income} strokeWidth={2.4} />
-      )}
-    </View>
-  );
-
-  if (!onPress || !hasIssue) return content;
+  const insets = useSafeAreaInsets();
+  if (!check) return null;
   return (
-    <TouchableOpacity onPress={onPress} activeOpacity={0.75} accessibilityRole="button">
-      {content}
-    </TouchableOpacity>
+    <Modal visible transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
+      <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close">
+        <Pressable style={[styles.sheet, { paddingBottom: Math.max(22, insets.bottom + 10) }]} onPress={() => {}}>
+          <View style={styles.handle} />
+          <Text style={styles.sheetTitle}>{check.title}</Text>
+          <Text style={styles.sheetIssue}>{check.issue}</Text>
+          <Text style={styles.small}>{check.action}</Text>
+          <AppButton label={check.actionLabel} onPress={() => onFix(check)} />
+        </Pressable>
+      </Pressable>
+    </Modal>
   );
 }
 
 const makeStyles = (c) => ({
   screen: { flex: 1, backgroundColor: c.bg.canvas },
-  container: { padding: spacing.lg, paddingBottom: 48, width: '100%', maxWidth: 760, alignSelf: 'center' },
-  intro: {
-    marginBottom: spacing.lg,
-    padding: spacing.lg,
-    borderRadius: radii.xl,
+  container: { padding: 16, paddingBottom: 32, gap: 16, width: '100%', maxWidth: 760, alignSelf: 'center' },
+  card: {
     backgroundColor: c.bg.surface,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    ...elevation.card,
-  },
-  introEyebrow: {
-    color: c.accent.primary,
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 1.2,
-  },
-  introTitle: {
-    color: c.text.primary,
-    fontSize: 20,
-    fontWeight: '900',
-    marginTop: 4,
-    lineHeight: 25,
-  },
-  introBody: {
-    color: c.text.secondary,
-    fontSize: 13,
-    lineHeight: 19,
-    marginTop: spacing.sm,
   },
   statusCard: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing.md,
-    padding: spacing.lg,
-    borderRadius: radii.xl,
     backgroundColor: c.bg.surface,
-    borderWidth: 1,
-    marginBottom: spacing.lg,
-    ...elevation.card,
-  },
-  statusIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  statusCopy: { flex: 1, minWidth: 0 },
-  statusTitle: {
-    color: c.text.primary,
-    fontSize: 16,
-    fontWeight: '800',
-    lineHeight: 21,
-  },
-  statusSub: {
-    color: c.text.secondary,
-    fontSize: 12,
-    lineHeight: 17,
-    marginTop: 4,
-  },
-  section: { marginTop: spacing.lg },
-  sectionTitle: {
-    color: c.text.primary,
-    fontSize: 15,
-    fontWeight: '900',
-    marginBottom: spacing.sm,
-  },
-  sectionSub: {
-    color: c.text.secondary,
-    fontSize: 12,
-    marginTop: -4,
-    marginBottom: spacing.sm,
-  },
-  card: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing.md,
-    padding: spacing.md,
-    marginTop: spacing.sm,
-    borderRadius: radii.xl,
-    backgroundColor: c.bg.surface,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
+    padding: 16,
+    gap: 6,
   },
-  cardIssue: { borderColor: c.accent.warning + '35' },
-  cardCompact: {
-    paddingVertical: spacing.sm,
-    marginTop: spacing.xs,
+  statusHead: { flexDirection: 'row', alignItems: 'center' },
+  statusBig: {
+    fontSize: 34,
+    fontWeight: '800',
+    letterSpacing: -1,
+    lineHeight: 38,
+    color: c.text.primary,
   },
-  iconBox: {
+  sectionHead: { marginBottom: 8 },
+  sectionLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 1,
+    textTransform: 'uppercase',
+    color: c.text.muted,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  divider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  tile: {
     width: 40,
     height: 40,
-    borderRadius: 12,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 1,
   },
-  cardCopy: { flex: 1, minWidth: 0 },
-  cardTitle: {
-    color: c.text.primary,
-    fontSize: 14,
-    fontWeight: '800',
+  rowCopy: { flex: 1, minWidth: 0 },
+  name: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  small: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  pill: { borderRadius: 999, paddingVertical: 3, paddingHorizontal: 9 },
+  pillText: { fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+
+  backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: withAlpha(c.bg.hero, 0.55) },
+  sheet: {
+    width: '100%',
+    maxWidth: 620,
+    alignSelf: 'center',
+    backgroundColor: c.bg.surface,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    gap: 12,
   },
-  cardBody: {
-    color: c.text.secondary,
-    fontSize: 12,
-    lineHeight: 17,
-    marginTop: 3,
-  },
-  actionBox: {
-    marginTop: spacing.sm,
-    paddingTop: spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: c.border.subtle,
-  },
-  actionText: {
-    color: c.text.secondary,
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  actionLink: {
-    fontSize: 12,
-    fontWeight: '900',
-    marginTop: 6,
-  },
+  handle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: c.border.subtle },
+  sheetTitle: { fontSize: 22, fontWeight: '800', letterSpacing: -0.4, color: c.text.primary },
+  sheetIssue: { fontSize: 15, fontWeight: '600', lineHeight: 21, color: c.text.primary },
 });

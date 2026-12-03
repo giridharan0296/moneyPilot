@@ -151,8 +151,9 @@ describe('searchTransactions — mixed types and ranges', () => {
   it('date range filtering works across all included types', () => {
     const results = searchTransactions({
       types: ['expense', 'transfer', 'loan'],
-      dateFrom: new Date('2026-02-02T00:00:00.000Z'),
-      dateTo: new Date('2026-02-02T23:59:59.999Z'),
+      // Filters are whole local days (a picker's clock time is ignored).
+      dateFrom: new Date(2026, 1, 2, 15, 0),
+      dateTo: new Date(2026, 1, 2, 9, 0),
       items: mixedItems,
     });
     assert.equal(results.length, 1);

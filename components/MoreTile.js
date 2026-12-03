@@ -1,20 +1,24 @@
-import { Text, View } from 'react-native';
+import { Text, View, useWindowDimensions } from 'react-native';
 
 import AppIcon from './AppIcon';
 import PressableScale from './PressableScale';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { withAlpha } from '../lib/colorAlpha';
-import { radii, spacing } from '../lib/theme';
+
+// Must match the Menu screen's container padding and grid gap.
+const SCREEN_PADDING = 16;
+const GRID_GAP = 10;
 
 /**
- * Small square card for the More menu grid: icon on top, short name below.
+ * Card for the Menu grid, two to a row: icon and name, with a short line below.
  * `badge` shows a count in the corner when > 0 (things that need attention);
  * `badgeTone` is 'warning' (amber) or 'danger' (red). Long-press for the
- * item's description.
+ * item's full description.
  */
-export default function MoreTile({ icon, title, tint, badge, badgeTone = 'warning', onPress, onLongPress }) {
+export default function MoreTile({ icon, title, description, tint, badge, badgeTone = 'warning', onPress, onLongPress }) {
   const styles = useThemedStyles(makeStyles);
   const colors = useThemeColors();
+  const { width } = useWindowDimensions();
   const accent = tint ?? colors.accent.primary;
   const badgeLabel = Number.isFinite(badge) && badge > 0 ? (badge > 99 ? '99+' : String(badge)) : null;
 
@@ -23,17 +27,20 @@ export default function MoreTile({ icon, title, tint, badge, badgeTone = 'warnin
       onPress={onPress}
       onLongPress={onLongPress}
       scaleTo={0.96}
-      style={styles.slot}
+      style={{ width: Math.floor((width - SCREEN_PADDING * 2 - GRID_GAP) / 2) }}
       contentStyle={styles.tile}
       accessibilityRole="button"
       accessibilityLabel={badgeLabel ? `${title}, ${badgeLabel} need attention` : title}
     >
-      <View style={[styles.iconBadge, { backgroundColor: withAlpha(accent, 0.12) }]}>
-        <AppIcon name={icon} size={22} color={accent} strokeWidth={2.1} />
+      <View style={styles.top}>
+        <View style={[styles.iconBadge, { backgroundColor: withAlpha(accent, 0.12) }]}>
+          <AppIcon name={icon} size={19} color={accent} />
+        </View>
+        <Text style={styles.title} numberOfLines={2} maxFontSizeMultiplier={1.15}>{title}</Text>
       </View>
-      <Text style={styles.title} numberOfLines={2}>{title}</Text>
+      {description ? <Text style={styles.description} numberOfLines={2} maxFontSizeMultiplier={1.15}>{description}</Text> : null}
       {badgeLabel ? (
-        <View style={[styles.badge, { backgroundColor: badgeTone === 'danger' ? colors.state.errorText : colors.accent.warning }]}>
+        <View style={[styles.badge, { backgroundColor: badgeTone === 'danger' ? colors.accent.expense : colors.accent.warning }]}>
           <Text style={styles.badgeText}>{badgeLabel}</Text>
         </View>
       ) : null}
@@ -42,24 +49,22 @@ export default function MoreTile({ icon, title, tint, badge, badgeTone = 'warnin
 }
 
 const makeStyles = (c) => ({
-  slot: { width: '31.5%' },
   tile: {
-    minHeight: 92,
-    paddingHorizontal: spacing.xs,
-    paddingVertical: spacing.md,
-    alignItems: 'center',
-    justifyContent: 'flex-start',
+    height: 92,
+    padding: 13,
     gap: 8,
-    borderRadius: radii.lg,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
     backgroundColor: c.bg.surface,
   },
-  iconBadge: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  title: { fontSize: 12, fontWeight: '700', color: c.text.primary, textAlign: 'center', lineHeight: 15 },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  iconBadge: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  title: { flex: 1, fontSize: 14.5, fontWeight: '700', color: c.text.primary, lineHeight: 17.4 },
+  description: { fontSize: 12, lineHeight: 15.6, color: c.text.secondary },
   badge: {
-    position: 'absolute', top: 6, right: 6, minWidth: 18, height: 18, borderRadius: 9,
+    position: 'absolute', top: 6, right: 6, minWidth: 18, minHeight: 18, borderRadius: 9,
     paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center',
   },
-  badgeText: { fontSize: 10, fontWeight: '800', color: c.text.onHero },
+  badgeText: { fontSize: 10, fontWeight: '800', color: c.text.inverse },
 });

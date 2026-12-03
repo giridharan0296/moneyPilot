@@ -2,7 +2,7 @@ import { Text } from 'react-native';
 
 import PressableScale from './PressableScale';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
-import { radii, spacing } from '../lib/theme';
+import { spacing } from '../lib/theme';
 
 /**
  * Shared CTA — primary / secondary / ghost / destructive with spring press.
@@ -27,13 +27,13 @@ export default function AppButton({
       backgroundColor: accent,
       borderColor: accent,
       borderWidth: 0,
-      labelColor: c.text.onHero,
+      labelColor: c.text.inverse,
     },
     secondary: {
-      backgroundColor: c.bg.surface,
-      borderColor: c.border.subtle,
-      borderWidth: 1,
-      labelColor: c.text.primary,
+      backgroundColor: c.bg.surfaceAlt,
+      borderColor: 'transparent',
+      borderWidth: 0,
+      labelColor: c.text.secondary,
     },
     ghost: {
       backgroundColor: 'transparent',
@@ -42,10 +42,16 @@ export default function AppButton({
       labelColor: c.text.primary,
     },
     destructive: {
-      backgroundColor: c.state.errorBg,
-      borderColor: c.accent.expense + '44',
-      borderWidth: 1,
-      labelColor: c.accent.expense,
+      backgroundColor: c.accent.expense,
+      borderColor: c.accent.expense,
+      borderWidth: 0,
+      labelColor: c.text.inverse,
+    },
+    destructiveSoft: {
+      backgroundColor: c.state.errorSurface,
+      borderColor: 'transparent',
+      borderWidth: 0,
+      labelColor: c.state.errorSurfaceText,
     },
   };
 
@@ -84,15 +90,15 @@ export default function AppButton({
 const makeStyles = () => ({
   fullWidth: { alignSelf: 'stretch' },
   base: {
+    minHeight: 54,
     paddingVertical: 14,
-    paddingHorizontal: spacing.lg,
-    borderRadius: radii.lg,
+    paddingHorizontal: spacing.xl,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
   label: {
-    fontSize: 15,
+    fontSize: 15.5,
     fontWeight: '800',
-    letterSpacing: 0.2,
   },
 });

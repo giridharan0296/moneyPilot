@@ -10,7 +10,7 @@ const SECTIONS = [
   ] },
   { title: 'Settings', items: [
     { route: 'SettingsAdvanced', name: 'Advanced', desc: 'Export, restore and reset.', keywords: 'backup drive google' },
-    { route: 'SettingsReminders', name: 'Alarm setting', desc: 'Daily reminder.', keywords: 'notification' },
+    { route: 'SettingsReminders', name: 'Reminders', desc: 'Daily reminder.', keywords: 'notification' },
   ] },
 ];
 

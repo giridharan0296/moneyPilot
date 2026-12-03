@@ -19,14 +19,20 @@ import { useBudgets } from '../contexts/BudgetContext';
 import { useTransfers } from '../contexts/TransfersContext';
 import { useLoans } from '../contexts/LoansContext';
 import { useGoals } from '../contexts/GoalsContext';
-import { budgetDisplayLabel, computeProgress } from '../lib/budget';
-import { computeGoalProgress, goalInputsInBase, goalsSummary } from '../lib/goals';
+import { usePlannedPayments } from '../contexts/PlannedPaymentsContext';
+import { useInsurancePolicies } from '../contexts/InsurancePoliciesContext';
+import { budgetDisplayLabel, computeProgress, expensesInBase } from '../lib/budget';
+import { computeGoalProgress, goalIconName, goalInputsInBase, goalsSummary } from '../lib/goals';
 import { buildMonthClose } from '../lib/monthClose';
-import { daysUntil, spendPace, upcomingBills } from '../lib/homeSummary';
+import { daysUntil, spendPace, upcomingBills, upcomingOtherDues } from '../lib/homeSummary';
 import { buildNextActions } from '../lib/nextActions';
+import { buildSafeToSpend } from '../lib/safeToSpend';
+import { priceForProjection } from '../lib/plannedPayments';
 import { prepareRuleForGeneration } from '../lib/recurring';
 import { baseAmountOf, formatMoneyDisplay } from '../lib/currency';
 import { computeLoansLendingSummary } from '../lib/loansLendingSummary';
+
+const MAX_BILLS = 8;
 
 export default function useHomeSignals() {
   const isFocused = useIsFocused();
@@ -37,6 +43,8 @@ export default function useHomeSignals() {
   const { budgets } = useBudgets();
   const { goals } = useGoals();
   const { loans } = useLoans();
+  const { items: plannedItems } = usePlannedPayments();
+  const { policies } = useInsurancePolicies();
   const { transfers } = useTransfers();
 
   // `isFocused` is a dependency on purpose: it re-runs the memo when the
@@ -68,19 +76,30 @@ export default function useHomeSignals() {
   // A rule's amount is in ITS currency (a $10 subscription is not ₹10), so
   // each bill carries its amount in base currency. `baseAmount` is null when
   // there is no exchange rate; callers then show the native amount.
-  const bills = useMemo(() => {
+  const allBills = useMemo(() => {
     const now = new Date();
-    return upcomingBills(recurringRules, now).map((b) => {
+    const recurring = upcomingBills(recurringRules, now, 14, Infinity).map((b) => {
       const account = accounts.find((item) => item.id === b.rule.accountId);
       const prepared = prepareRuleForGeneration(b.rule, account, fxRates, baseCurrency);
       return {
         ...b,
+        source: 'recurring',
         days: daysUntil(b.date, now),
         currency: prepared.ok ? prepared.rule.currency : String(b.rule.currency ?? account?.currency ?? baseCurrency).toUpperCase(),
         baseAmount: prepared.ok ? prepared.rule.amountInBase : null,
       };
     });
-  }, [recurringRules, accounts, fxRates, baseCurrency, isFocused]);
+    const planned = priceForProjection(plannedItems, { accounts, fxRates, baseCurrency });
+    const others = upcomingOtherDues({ planned, loans, policies, rules: recurringRules }, now).map((b) => ({
+      ...b,
+      days: daysUntil(b.date, now),
+      currency: baseCurrency,
+    }));
+    return [...recurring, ...others].sort((a, b) => a.date - b.date);
+  }, [recurringRules, plannedItems, loans, policies, accounts, fxRates, baseCurrency, isFocused]);
+
+  // "Coming up" lists the soonest few; "Do this next" counts them all.
+  const bills = useMemo(() => allBills.slice(0, MAX_BILLS), [allBills]);
 
   const budgetSummary = useMemo(() => {
     const active = budgets.filter((b) => b.active);
@@ -120,6 +139,49 @@ export default function useHomeSignals() {
       },
     };
   }, [budgets, expenses, fxRates, baseCurrency, findCategory, isFocused]);
+
+  // Most-used first, for the Plan tab.
+  const budgetRows = useMemo(() => {
+    const inBase = expensesInBase(expenses, fxRates, baseCurrency);
+    return budgets
+      .filter((b) => b.active)
+      .map((budget) => {
+        const progress = computeProgress(budget, inBase);
+        return {
+          id: budget.id,
+          label: budgetDisplayLabel(budget, [], findCategory),
+          amount: Number(budget.amount) || 0,
+          spent: progress.spent,
+          percent: progress.percent,
+          status: progress.status,
+        };
+      })
+      .sort((a, b) => b.percent - a.percent);
+  }, [budgets, expenses, fxRates, baseCurrency, findCategory, isFocused, periodPrefs]);
+
+  const goalRows = useMemo(() => {
+    const inputs = goalInputsInBase({ assets: netWorth.assets, expenses }, fxRates, baseCurrency);
+    return goals
+      .filter((goal) => goal.active !== false && goal.kind === 'save')
+      .map((goal) => {
+        const progress = computeGoalProgress(goal, inputs);
+        return {
+          id: goal.id,
+          name: goal.name,
+          icon: goalIconName(goal),
+          target: Number(goal.targetAmount) || 0,
+          current: progress.current,
+          percent: progress.percent,
+          status: progress.status,
+        };
+      })
+      .sort((a, b) => a.percent - b.percent);
+  }, [goals, netWorth.assets, expenses, fxRates, baseCurrency, isFocused]);
+
+  const safeToSpend = useMemo(
+    () => buildSafeToSpend({ budgets, expenses: expensesInBase(expenses, fxRates, baseCurrency) }),
+    [budgets, expenses, fxRates, baseCurrency, isFocused, periodPrefs],
+  );
 
   // Goal shown in summaries: an at-risk spend cap if one is close to its
   // limit, otherwise the save goal closest to done. Separately, the
@@ -166,7 +228,7 @@ export default function useHomeSignals() {
     () => buildNextActions({
       money: (n) => formatMoneyDisplay(n, baseCurrency),
       budgetSummary,
-      bills,
+      bills: allBills,
       pace,
       month: monthClose,
       goal: behindGoal,
@@ -175,7 +237,7 @@ export default function useHomeSignals() {
       hasTransactions: expenses.length + income.length + investments.length > 0,
     }),
     [
-      baseCurrency, budgetSummary, bills, pace, monthClose, behindGoal, hasNetWorthData,
+      baseCurrency, budgetSummary, allBills, pace, monthClose, behindGoal, hasNetWorthData,
       expenses.length, income.length, investments.length,
     ],
   );
@@ -186,6 +248,9 @@ export default function useHomeSignals() {
     pace,
     bills,
     budgetSummary,
+    budgetRows,
+    goalRows,
+    safeToSpend,
     heroGoal,
     behindGoal,
     lending,

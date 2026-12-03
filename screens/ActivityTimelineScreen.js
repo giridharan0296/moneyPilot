@@ -1,19 +1,16 @@
+// Activity and search: one screen. The list is the timeline of everything;
+// the search box and type chips on top narrow it (ActivitySearchPane).
 import { useEffect, useMemo, useState } from 'react';
-import { ScrollView, SectionList, Text, TouchableOpacity, View } from 'react-native';
+import { Text, TouchableOpacity, View } from 'react-native';
 
 import ActivitySearchPane from '../components/ActivitySearchPane';
-import AppIcon from '../components/AppIcon';
 import EditTransactionModal from '../components/EditTransactionModal';
-import { EmptyState, StatusBadge } from '../components/UiPrimitives';
-import { useLoans } from '../contexts/LoansContext';
 import { useNetWorth } from '../contexts/NetWorthContext';
 import { usePortfolio } from '../contexts/PortfolioContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { useTransactions } from '../contexts/TransactionsContext';
-import { useTransfers } from '../contexts/TransfersContext';
-import { buildActivityTimeline, groupTimelineByDate } from '../lib/activityTimeline';
 import { formatMoney } from '../lib/currency';
 import {
   buildOpeningPositionPayload,
@@ -27,14 +24,7 @@ import {
   investmentSymbolKey,
 } from '../lib/portfolioHoldings';
 import { deleteVoiceNote } from '../lib/voiceNotes';
-import { radii, spacing } from '../lib/theme';
-import { openTransactionsTab } from '../lib/navigationTabReset';
-import { withAlpha } from '../lib/colorAlpha';
-
-const FILTERS = [
-  ['all', 'All'], ['income', 'Income'], ['expense', 'Expenses'],
-  ['transfer', 'Transfers'], ['investment', 'Investments'], ['loan', 'Loans'],
-];
+import { spacing } from '../lib/theme';
 
 export default function ActivityTimelineScreen({ navigation, route }) {
   const styles = useThemedStyles(makeStyles);
@@ -43,64 +33,34 @@ export default function ActivityTimelineScreen({ navigation, route }) {
     expenses, income, investments,
     addTransaction, updateTransaction, deleteTransaction,
   } = useTransactions();
-  const { transfers } = useTransfers();
-  const { loans } = useLoans();
   const { accounts, accountGroups, categories, baseCurrency, setBrokerDefaultForSubCategory } = useSettings();
   const { addOpeningPosition, removeOpeningPosition, removeOpeningPositionsForInstrument } = usePortfolio();
   const { unhidePortfolioSymbol } = useNetWorth();
   const { showToast, showUndoableToast } = useToast();
-  const [viewMode, setViewMode] = useState(route?.params?.mode === 'search' ? 'search' : 'timeline');
-  const [filter, setFilter] = useState('all');
+  // Opened from a search button: put the cursor in the search box.
+  const autoFocusSearch = route?.params?.mode === 'search';
   // The transaction (income/expense/investment) currently open for editing,
   // opened directly from a Timeline/Find tap instead of navigating to the
   // Transactions tab and leaving the user stranded there after closing —
   // see the note above `openItem` for why transfers/loans still navigate.
   const [editingTx, setEditingTx] = useState(null); // { item, type } | null
 
+  // A narrowed list another screen asked for (Health → Possible duplicates):
+  // { title, keys: ['expense:<id>', …] }. Cleared with "Show all".
+  const [focus, setFocus] = useState(route?.params?.focus ?? null);
+
   useEffect(() => {
-    if (route?.params?.mode === 'search' || route?.params?.mode === 'timeline') {
-      setViewMode(route.params.mode);
-    }
-  }, [route?.params?.mode]);
+    setFocus(route?.params?.focus ?? null);
+  }, [route?.params?.focus]);
 
-  const items = useMemo(() => buildActivityTimeline({
-    expenses, income, investments, transfers, loans, accounts, categories, baseCurrency,
-  }), [expenses, income, investments, transfers, loans, accounts, categories, baseCurrency]);
+  const clearFocus = () => {
+    setFocus(null);
+    navigation.setParams({ focus: undefined });
+  };
 
-  const sections = useMemo(() => {
-    const visible = items.filter((item) =>
-      filter === 'all' || item.type === filter,
-    );
-    return groupTimelineByDate(visible);
-  }, [items, filter]);
+  const focusKeys = useMemo(() => (focus?.keys ? new Set(focus.keys) : null), [focus]);
 
   const typeList = (type) => (type === 'income' ? income : type === 'investment' ? investments : expenses);
-
-  // Tapping a result used to navigate to the Transactions tab and just
-  // scroll-to + highlight the matching row, requiring a second tap to
-  // actually open it — and closing that editor left you stranded on the
-  // Transactions tab instead of back here. income/expense/investment now
-  // open inline via EditTransactionModal below, no navigation at all.
-  // Loans and transfers keep navigating — loans open their own detail/
-  // timeline screen (never was an edit-modal case), and transfers carry
-  // enough linked-NetWorth/loan-repayment edge cases (see TransfersScreen's
-  // handleSaveEdit/handleDelete) that duplicating them here isn't worth
-  // the risk for what the report was actually about.
-  const openItem = (item) => {
-    if (item.source === 'loan') {
-      navigation.navigate('LoanDetail', { loanId: item.sourceId });
-      return;
-    }
-    if (item.source === 'transaction') {
-      const raw = typeList(item.type).find((tx) => tx.id === item.sourceId);
-      if (raw) setEditingTx({ item: raw, type: item.type });
-      return;
-    }
-    openTransactionsTab(navigation.getParent() ?? navigation, {
-      initialTab: 'transfer',
-      focusId: item.sourceId,
-    });
-  };
 
   // Mirrors TransactionsList.js's handleSaveEdit — investment edits that
   // change instrument/broker or touch an opening position need the same
@@ -221,8 +181,8 @@ export default function ActivityTimelineScreen({ navigation, route }) {
 
     const cat = (categories[type] ?? []).find((c) => c.id === item.categoryId);
     const label = cat
-      ? `${cat.emoji} ${cat.label} ₹${formatMoney(item.amount)}`
-      : `₹${formatMoney(item.amount)}`;
+      ? `${cat.label} ${formatMoney(item.amount, item.currency ?? baseCurrency)}`
+      : formatMoney(item.amount, item.currency ?? baseCurrency);
 
     showUndoableToast({
       message: `Deleted ${label}`,
@@ -263,69 +223,29 @@ export default function ActivityTimelineScreen({ navigation, route }) {
 
   return (
     <View style={styles.screen}>
-      {viewMode === 'search' ? (
-        <>
+      {focus && (
+        <View style={styles.focusBanner}>
+          <View style={styles.focusCopy}>
+            <Text style={styles.focusTitle}>{focus.title}</Text>
+            <Text style={styles.focusHint}>Tap an entry to open it, then delete the extra copy.</Text>
+          </View>
           <TouchableOpacity
-            style={styles.backToTimeline}
-            onPress={() => setViewMode('timeline')}
+            onPress={clearFocus}
             hitSlop={8}
             accessibilityRole="button"
-            accessibilityLabel="Back to the timeline"
+            accessibilityLabel="Show all activity"
           >
-            <AppIcon name="chevron-left" size={16} color={colors.text.secondary} strokeWidth={2.2} />
-            <Text style={styles.backToTimelineText}>Timeline</Text>
+            <Text style={styles.focusClear}>Show all</Text>
           </TouchableOpacity>
-          <ActivitySearchPane
-            navigation={navigation}
-            autoFocusSearch
-            onOpenItem={(tx, type) => setEditingTx({ item: tx, type })}
-          />
-        </>
-      ) : (
-        <>
-          <View style={styles.controls}>
-            <TouchableOpacity
-              style={styles.searchBar}
-              onPress={() => setViewMode('search')}
-              activeOpacity={0.75}
-              accessibilityRole="search"
-              accessibilityLabel="Search all activity"
-            >
-              <AppIcon name="search" size={17} color={colors.text.secondary} strokeWidth={2} />
-              <Text style={styles.searchPlaceholder}>Search income, expenses, transfers, loans…</Text>
-              <Text style={styles.searchFilters}>Filters</Text>
-            </TouchableOpacity>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
-              {FILTERS.map(([id, label]) => (
-                <TouchableOpacity
-                  key={id}
-                  onPress={() => setFilter(id)}
-                  style={[styles.filter, filter === id && styles.filterActive]}
-                >
-                  <Text style={[styles.filterText, filter === id && styles.filterTextActive]}>{label}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-
-          <SectionList
-            sections={sections}
-            keyExtractor={(item) => item.id}
-            contentContainerStyle={[styles.list, sections.length === 0 && styles.emptyList]}
-            stickySectionHeadersEnabled={false}
-            renderSectionHeader={({ section }) => <Text style={styles.dayTitle}>{section.title}</Text>}
-            renderItem={({ item }) => <ActivityRow item={item} onPress={() => openItem(item)} />}
-            ListEmptyComponent={(
-              <EmptyState
-                icon="activity"
-                title="No matching activity"
-                body="Try another type or clear the filter."
-                tint={colors.accent.primary}
-              />
-            )}
-          />
-        </>
+        </View>
       )}
+      <ActivitySearchPane
+        key={autoFocusSearch ? 'search' : 'list'}
+        navigation={navigation}
+        autoFocusSearch={autoFocusSearch}
+        focusKeys={focusKeys}
+        onOpenItem={(tx, type) => setEditingTx({ item: tx, type })}
+      />
 
       {editingTx && (
         <EditTransactionModal
@@ -349,87 +269,11 @@ export default function ActivityTimelineScreen({ navigation, route }) {
   );
 }
 
-function ActivityRow({ item, onPress }) {
-  const styles = useThemedStyles(makeStyles);
-  const colors = useThemeColors();
-  const sign = item.direction > 0 ? '+' : item.direction < 0 ? '−' : '';
-  return (
-    <TouchableOpacity style={styles.row} onPress={onPress} activeOpacity={0.72}>
-      <View style={[styles.rowIcon, { backgroundColor: withAlpha(item.color, 0.1) }]}>
-        <AppIcon name={item.icon} size={19} color={item.color} strokeWidth={2.1} />
-      </View>
-      <View style={styles.rowCopy}>
-        <Text style={styles.rowTitle} numberOfLines={1}>{item.title}</Text>
-        <Text style={styles.rowSub} numberOfLines={1}>{item.subtitle}</Text>
-        <View style={styles.rowMeta}>
-          <StatusBadge label={item.type === 'loan' ? 'Loan' : item.type.charAt(0).toUpperCase() + item.type.slice(1)} />
-          <Text style={styles.time}>{new Date(item.date).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</Text>
-        </View>
-      </View>
-      {item.amount > 0 ? (
-        <Text style={[styles.amount, { color: item.direction === 0 ? item.color : item.direction > 0 ? colors.accent.income : colors.accent.expense }]}>
-          {sign}{formatMoney(item.amount, item.currency)}
-        </Text>
-      ) : null}
-    </TouchableOpacity>
-  );
-}
-
 const makeStyles = (c) => ({
   screen: { flex: 1, backgroundColor: c.bg.canvas },
-  backToTimeline: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', paddingHorizontal: spacing.md, paddingTop: spacing.sm },
-  backToTimelineText: { fontSize: 13, fontWeight: '700', color: c.text.secondary },
-  searchPlaceholder: { flex: 1, fontSize: 14, color: c.text.muted },
-  searchFilters: { fontSize: 12, fontWeight: '800', color: c.accent.primary },
-  modeSwitchWrap: {
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.xs,
-  },
-  modeSwitch: {
-    flexDirection: 'row',
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: radii.pill,
-    padding: 3,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  modeSegment: {
-    flex: 1,
-    paddingVertical: 9,
-    borderRadius: radii.pill,
-    alignItems: 'center',
-  },
-  modeSegmentActive: {
-    backgroundColor: c.bg.surface,
-    boxShadow: [{ offsetX: 0, offsetY: 1, blurRadius: 4, color: 'rgba(0, 0, 0, 0.06)' }],
-    elevation: 1,
-  },
-  modeSegmentText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.secondary,
-  },
-  modeSegmentTextActive: {
-    color: c.text.primary,
-  },
-  controls: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, backgroundColor: c.bg.canvas },
-  searchBar: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 46, paddingHorizontal: spacing.md, backgroundColor: c.bg.surface, borderRadius: radii.lg, borderWidth: 1, borderColor: c.border.subtle },
-  searchInput: { flex: 1, color: c.text.primary, fontSize: 14 },
-  filters: { gap: spacing.sm, paddingVertical: spacing.md },
-  filter: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: radii.pill, backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle },
-  filterActive: { backgroundColor: c.accent.primary, borderColor: c.accent.primary },
-  filterText: { color: c.text.secondary, fontSize: 12, fontWeight: '700' },
-  filterTextActive: { color: c.text.inverse },
-  list: { paddingHorizontal: spacing.lg, paddingBottom: 48 },
-  emptyList: { flexGrow: 1, justifyContent: 'center' },
-  dayTitle: { color: c.text.secondary, fontSize: 12, fontWeight: '900', marginTop: spacing.md, marginBottom: spacing.xs, textTransform: 'uppercase', letterSpacing: 0.5 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.md, borderBottomWidth: 1, borderBottomColor: c.border.subtle },
-  rowIcon: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-  rowCopy: { flex: 1, minWidth: 0 },
-  rowTitle: { color: c.text.primary, fontSize: 14, fontWeight: '800' },
-  rowSub: { color: c.text.secondary, fontSize: 11, marginTop: 3 },
-  rowMeta: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 6 },
-  time: { color: c.text.muted, fontSize: 10 },
-  amount: { fontSize: 13, fontWeight: '900', maxWidth: 130, textAlign: 'right' },
+  focusBanner: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.sm, marginHorizontal: spacing.lg, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 14, backgroundColor: c.state.warningSurface },
+  focusCopy: { flex: 1, minWidth: 0 },
+  focusTitle: { fontSize: 14, fontWeight: '700', color: c.state.warningSurfaceText },
+  focusHint: { fontSize: 12.5, lineHeight: 17, color: c.state.warningSurfaceText },
+  focusClear: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
 });

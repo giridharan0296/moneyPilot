@@ -230,7 +230,7 @@ describe('buildNextActions', () => {
       ],
     });
     assert.equal(a[0].id, 'bills-soon');
-    assert.match(a[0].title, /1 bill due in the next 3 days/);
+    assert.match(a[0].title, /1 bill due in the next 7 days/);
   });
 
   it('only nags about low savings once the month is well underway', () => {

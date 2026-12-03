@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  coverLabel,
+  policyPremiumPayments,
+  premiumFrequencyLabel,
+  premiumFrequencySuffix,
+  premiumHistorySummary,
+  renewalAfterPremiums,
   defaultExpenseCategoriesForType,
   expensePrefillFromPolicy,
   normalizePolicy,
@@ -147,8 +153,9 @@ describe('recurring template', () => {
   it('maps frequencies onto the cadences recurring rules support', () => {
     assert.equal(premiumFrequencyToRecurring('yearly'), 'yearly');
     assert.equal(premiumFrequencyToRecurring('monthly'), 'monthly');
-    assert.equal(premiumFrequencyToRecurring('quarterly'), 'monthly');
-    assert.equal(premiumFrequencyToRecurring('bogus'), 'monthly');
+    assert.equal(premiumFrequencyToRecurring('quarterly'), 'quarterly');
+    assert.equal(premiumFrequencyToRecurring('half_yearly'), 'half_yearly');
+    assert.equal(premiumFrequencyToRecurring('bogus'), 'yearly');
   });
 
   it('yearly and monthly premiums keep the full amount', () => {
@@ -158,14 +165,11 @@ describe('recurring template', () => {
     assert.deepEqual([m.frequency, m.amount], ['monthly', 999]);
   });
 
-  it('a quarterly premium is spread over three monthly instalments instead of tripling', () => {
+  it('quarterly and half-yearly premiums repeat every 3 or 6 months with the full amount', () => {
     const q = recurringTemplateFromPolicy(policy({ premiumFrequency: 'quarterly', premiumAmount: 3000 }));
-    assert.equal(q.frequency, 'monthly');
-    assert.equal(q.amount, 1000);
-    assert.match(q.note, /quarterly/);
-    // Rounded to paise: 3 x 333.33 is a paisa short of 1000, not float noise.
-    const odd = recurringTemplateFromPolicy(policy({ premiumFrequency: 'quarterly', premiumAmount: 1000 }));
-    assert.equal(odd.amount, 333.33);
+    assert.deepEqual([q.frequency, q.amount], ['quarterly', 3000]);
+    const h = recurringTemplateFromPolicy(policy({ premiumFrequency: 'half_yearly', premiumAmount: 7000 }));
+    assert.deepEqual([h.frequency, h.amount], ['half_yearly', 7000]);
   });
 
   it('carries type, categories, note and start date; ULIP recurs as an investment', () => {
@@ -173,7 +177,7 @@ describe('recurring template', () => {
     assert.equal(t.categoryId, 'insurance');
     assert.equal(t.subCategoryId, 'ins_health');
     assert.equal(t.note, 'Star Health (Star)');
-    assert.equal(t.startDate, day(40).toISOString());
+    assert.equal(t.startDate, '2026-11-01');
     assert.equal(t.active, true);
     const u = recurringTemplateFromPolicy(policy({ type: 'ulip' }));
     assert.equal(u.type, 'investment');
@@ -238,5 +242,68 @@ describe('storage', () => {
   it('has a persistence key for policies, budgets and goals', () => {
     for (const k of ['insurance_policies', 'budgets', 'goals']) assert.ok(STORAGE_KEYS[k], k);
     assert.equal(new Set([STORAGE_KEYS.insurance_policies, STORAGE_KEYS.budgets, STORAGE_KEYS.goals]).size, 3);
+  });
+});
+
+describe('insurance: renewal moves on when a premium is paid', () => {
+  const pay = (id, y, m, d) => ({ id, date: new Date(y, m - 1, d, 10).toISOString(), amount: 12000 });
+  const base = (over = {}) => policy({ renewalDate: '2026-03-15', ...over });
+
+  it('stores renewal dates as the plain calendar day', () => {
+    assert.equal(policy({ renewalDate: new Date(2026, 2, 12).toISOString() }).renewalDate, '2026-03-12');
+    assert.equal(policy({ renewalDate: '2026-03-12' }).renewalDate, '2026-03-12');
+    assert.equal(policy({ renewalDate: 'garbage' }).renewalDate, null);
+  });
+
+  it('a yearly premium paid on time, early or late moves it one year on', () => {
+    assert.equal(renewalAfterPremiums(base(), [pay('a', 2026, 3, 15)]).renewalDate, '2027-03-15');
+    assert.equal(renewalAfterPremiums(base(), [pay('a', 2026, 2, 10)]).renewalDate, '2027-03-15');
+    assert.equal(renewalAfterPremiums(base(), [pay('a', 2026, 4, 2)]).renewalDate, '2027-03-15');
+  });
+
+  it('an old premium is only marked as seen, and a seen one never counts twice', () => {
+    const old = renewalAfterPremiums(base(), [pay('a', 2025, 3, 15)]);
+    assert.equal(old.renewalDate, undefined);
+    assert.deepEqual(old.countedPremiumIds, ['a']);
+    assert.equal(renewalAfterPremiums(base({ countedPremiumIds: ['a'] }), [pay('a', 2026, 3, 15)]), null);
+  });
+
+  it('steps by the premium period and keeps the day of the month', () => {
+    const q = base({ premiumFrequency: 'quarterly', renewalDate: '2026-01-31' });
+    assert.equal(renewalAfterPremiums(q, [pay('a', 2026, 1, 31)]).renewalDate, '2026-04-30');
+    const two = renewalAfterPremiums(q, [pay('a', 2026, 1, 31), pay('b', 2026, 4, 29)]);
+    assert.equal(two.renewalDate, '2026-07-31');
+    const h = base({ premiumFrequency: 'half_yearly' });
+    assert.equal(renewalAfterPremiums(h, [pay('a', 2026, 3, 15)]).renewalDate, '2026-09-15');
+  });
+
+  it('a lapsed policy paid years late renews to the first date after the payment', () => {
+    assert.equal(renewalAfterPremiums(base(), [pay('a', 2028, 6, 1)]).renewalDate, '2029-03-15');
+  });
+
+  it('a paused policy is left alone', () => {
+    assert.equal(renewalAfterPremiums(base({ active: false }), [pay('a', 2026, 3, 15)]), null);
+  });
+
+  it('finds premiums logged from the policy or added by its rule, newest first', () => {
+    const p = base({ recurringRuleId: 'r1' });
+    const txs = [
+      { id: 't1', policyId: 'p1', amount: 12000, createdAt: new Date(2025, 2, 15).toISOString() },
+      { id: 't2', recurringRuleId: 'r1', amount: 12000, amountInBase: 12000, createdAt: new Date(2026, 2, 15).toISOString() },
+      { id: 't3', policyId: 'other', amount: 500, createdAt: new Date(2026, 2, 15).toISOString() },
+    ];
+    const list = policyPremiumPayments(p, txs);
+    assert.deepEqual(list.map((x) => x.id), ['t2', 't1']);
+    assert.deepEqual(premiumHistorySummary(list), { count: 2, total: 24000, lastPaidAt: txs[1].createdAt });
+    assert.equal(premiumHistorySummary([]), null);
+  });
+
+  it('labels cover and frequency the usual way', () => {
+    assert.equal(coverLabel('term'), 'Sum assured');
+    assert.equal(coverLabel('health'), 'Sum insured');
+    assert.equal(premiumFrequencySuffix('half_yearly'), '/6 mo');
+    assert.equal(premiumFrequencyLabel('half_yearly'), 'Half-yearly');
+    assert.equal(policy({ premiumFrequency: 'half_yearly' }).premiumFrequency, 'half_yearly');
+    assert.equal(expensePrefillFromPolicy(policy()).prefill.policyId, 'p1');
   });
 });

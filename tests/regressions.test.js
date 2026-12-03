@@ -24,6 +24,29 @@ describe('icon registry', () => {
     }
   });
 
+  it('has the custom Plan icons (budget, goal, repeating, one-off)', () => {
+    for (const n of ['budget', 'goal', 'calendar-repeat', 'calendar-pin', 'loan']) {
+      assert.ok(names.has(n), `missing icon: ${n}`);
+    }
+  });
+
+  it('every icon named by a Needs-you action exists', () => {
+    const src = fs.readFileSync(path.join(root, 'lib/nextActions.js'), 'utf8');
+    for (const [, n] of src.matchAll(/icon: '([a-z0-9-]+)'/g)) {
+      assert.ok(names.has(n), `missing icon: ${n}`);
+    }
+  });
+
+  it('every empty-state illustration named by a screen is drawn', () => {
+    const ill = fs.readFileSync(path.join(root, 'components/EmptyIllustration.js'), 'utf8');
+    const kinds = new Set(JSON.parse(ill.match(/ILLUSTRATIONS = (\[[^\]]*\])/)[1].replace(/'/g, '"')));
+    for (const file of [...sourceFiles('screens'), ...sourceFiles('components')]) {
+      const src = fs.readFileSync(file, 'utf8');
+      for (const [, k] of src.matchAll(/<EmptyIllustration kind="([a-z]+)"/g)) assert.ok(kinds.has(k), `${path.basename(file)}: no drawing for ${k}`);
+      for (const [, k] of src.matchAll(/illustration="([a-z]+)"/g)) assert.ok(kinds.has(k), `${path.basename(file)}: no drawing for ${k}`);
+    }
+  });
+
   it('has no duplicate icon names', () => {
     const all = [...registry.matchAll(/^  ['"]?([a-z0-9-]+)['"]?: \(p\)/gm)].map((m) => m[1]);
     assert.equal(all.length, new Set(all).size);
@@ -78,5 +101,15 @@ describe('onboarding storage keys', () => {
     assert.ok(STORAGE_KEYS.setup_wizard_done);
     const values = Object.values(STORAGE_KEYS);
     assert.equal(values.length, new Set(values).size);
+  });
+});
+
+describe('import screen render loop', () => {
+  it('headers and rows fall back to one shared empty array, not a new [] each render', () => {
+    // A fresh [] changed the deps of the effect that clears edits on every
+    // render, so opening Import transactions crashed with "Maximum update depth".
+    const src = fs.readFileSync(path.join(root, 'screens/ImportTransactionsScreen.js'), 'utf8');
+    assert.match(src, /const headers = currentSheet\?\.headers \?\? NO_ITEMS;/);
+    assert.match(src, /const rows\s+= currentSheet\?\.rows \?\? NO_ITEMS;/);
   });
 });

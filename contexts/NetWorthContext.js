@@ -34,7 +34,7 @@ import {
   shouldSnapshot,
 } from '../lib/netWorthHistory';
 import { prefixedId } from '../lib/ids';
-import { DEFAULT_BASE_CURRENCY, isKnownCurrency } from '../lib/currency';
+import { isKnownCurrency } from '../lib/currency';
 import { portfolioSymbolKey } from '../lib/portfolioNetWorthSync';
 import { normalizeUan } from '../lib/epfAssets';
 
@@ -268,7 +268,7 @@ export function NetWorthProvider({ children }) {
     setAssets((prev) =>
       prev.map((a) =>
         a.id === id
-          ? { ...a, ...patch, updatedAt: new Date().toISOString() }
+          ? { ...a, ...patch, ...rebasedPatch(a, patch, 'value'), updatedAt: new Date().toISOString() }
           : a,
       ),
     );
@@ -317,7 +317,7 @@ export function NetWorthProvider({ children }) {
     setLiabilities((prev) =>
       prev.map((l) =>
         l.id === id
-          ? { ...l, ...patch, updatedAt: new Date().toISOString() }
+          ? { ...l, ...patch, ...rebasedPatch(l, patch, 'outstanding'), updatedAt: new Date().toISOString() }
           : l,
       ),
     );
@@ -548,6 +548,19 @@ export function NetWorthProvider({ children }) {
 // Base-currency accessor for balance-sheet rows. Prefers the frozen
 // `<field>InBase` snapshot; falls back to the raw face value when a row
 // pre-dates F9 or is already in base currency.
+// A patch that moves the face value (EMIs, repayments, EPF top-ups) but not
+// its base-currency copy would leave totals frozen at the stale copy, since
+// totals read *InBase first. Re-derive it from the stored rate, or drop it so
+// the face value is used.
+function rebasedPatch(row, patch, faceField) {
+  const inBaseField = `${faceField}InBase`;
+  if (!patch || patch[faceField] === undefined || patch[inBaseField] !== undefined) return {};
+  const face = Number(patch[faceField]);
+  const rate = Number(patch.fxRate ?? row.fxRate);
+  if (!isFinite(face)) return { [inBaseField]: null };
+  return { [inBaseField]: rate > 0 && isFinite(rate) ? face * rate : null };
+}
+
 function baseValueOf(row, faceField) {
   if (!row) return 0;
   const inBaseField = `${faceField}InBase`;

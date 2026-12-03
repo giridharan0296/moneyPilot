@@ -14,13 +14,13 @@ export default function FormScreen({
 }) {
   const insets = useSafeAreaInsets();
   const offset = keyboardVerticalOffset ?? (
-    Platform.OS === 'ios' ? insets.top + 56 : 0
+    insets.top + 56
   );
 
   return (
     <KeyboardAvoidingView
       style={[{ flex: 1 }, style]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
       keyboardVerticalOffset={offset}
     >
       <ScrollView

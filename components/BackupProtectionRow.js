@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Switch, Text, View } from 'react-native';
+import { Switch, Text, View } from 'react-native';
 
 import PassphraseModal from './PassphraseModal';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
@@ -9,6 +9,7 @@ import {
   enableBackupProtection,
   useBackupProtection,
 } from '../lib/backupProtection';
+import { showDialog } from '../lib/dialog';
 
 // "Protect backups with a passphrase": a switch in Settings → Advanced.
 export default function BackupProtectionRow() {
@@ -20,7 +21,7 @@ export default function BackupProtectionRow() {
   const [busy, setBusy] = useState(false);
 
   const turnOff = () => {
-    Alert.alert(
+    showDialog(
       'Stop protecting backups?',
       'New backups will be saved as readable files. Backups you already made stay protected and still need the passphrase.',
       [

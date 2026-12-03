@@ -13,6 +13,7 @@ import {
 } from '../lib/nature.js';
 import { normalizePlanned, transactionFromPlanned } from '../lib/plannedPayments.js';
 import { transactionFromRule } from '../lib/recurring.js';
+import { DEFAULT_EXPENSE_CATEGORIES } from '../constants.js';
 
 const cats = [
   { id: 'food', subCategories: [{ id: 'food_groceries' }, { id: 'food_restaurant' }, { id: 'food_custom', nature: 'must' }] },
@@ -151,5 +152,43 @@ describe('forecast breakdown', () => {
     });
     assert.equal(typical.expenseNatureShare.must, 0.75);
     assert.equal(typical.expenseNatureShare.want, 0.25);
+  });
+});
+
+describe('default category natures', () => {
+  const nat = (cat, sub = null) => natureOfCategory(DEFAULT_EXPENSE_CATEGORIES, cat, sub);
+
+  it('insurance premiums are must-pay wherever they are filed', () => {
+    for (const sub of ['ins_health', 'ins_term', 'ins_motor', 'ins_home', 'ins_accident']) {
+      assert.equal(nat('insurance', sub), 'must', sub);
+    }
+    assert.equal(nat('bills', 'bills_insurance'), 'must');
+    assert.equal(nat('health', 'health_insurance'), 'must');
+    assert.equal(nat('transport', 'transport_insurance'), 'must');
+    // Travel cover follows the (optional) trip, in both places.
+    assert.equal(nat('insurance', 'ins_travel'), 'want');
+    assert.equal(nat('travel', 'travel_insurance'), 'want');
+  });
+
+  it('gym and fitness classes are the same kind of spend', () => {
+    assert.equal(nat('health', 'health_gym'), nat('health', 'health_fitness'));
+  });
+
+  it('education: fees must-pay, materials need, optional courses want', () => {
+    for (const sub of ['education_school', 'education_college', 'education_tuition', 'education_exam', 'education_loan']) {
+      assert.equal(nat('education', sub), 'must', sub);
+    }
+    for (const sub of ['education_books', 'education_stationery', 'education_supplies', 'education_uniform']) {
+      assert.equal(nat('education', sub), 'need', sub);
+    }
+    for (const sub of ['education_courses', 'education_certification', 'education_software']) {
+      assert.equal(nat('education', sub), 'want', sub);
+    }
+  });
+
+  it('every default category resolves from a built-in default, not the fallback', () => {
+    for (const c of DEFAULT_EXPENSE_CATEGORIES) {
+      assert.ok(seedNature(c.id), `${c.id} has no built-in nature`);
+    }
   });
 });

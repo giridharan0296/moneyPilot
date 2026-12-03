@@ -331,3 +331,28 @@ describe('computeMaxPayableAtDate', () => {
     assert.ok(computeMaxPayableAtDate(later, '2025-03-05T12:00:00.000Z') < computeMaxPayableAtDate(loan, '2025-03-05T12:00:00.000Z'));
   });
 });
+
+describe('imported principal-only repayments (statement interest 0)', () => {
+  // A file books the EMI interest as its own expense row and the principal as
+  // a transfer to the loan. The import records the transfer as an EMI with
+  // statementInterest 0, so the loan balance drops by exactly that amount and
+  // no second interest expense is created.
+  const loan = {
+    method: 'reducing', principal: 100_000, ratePct: 12, tenureMonths: 12, emiAmount: 8_885, lenderName: 'HDFC',
+    disburseDate: '2025-01-05T12:00:00.000Z', emiDayOfMonth: 5, firstInterestPeriod: 'month_end', firstInterestBasis: 365,
+  };
+  const disburse = { id: 'd', kind: 'disburse', date: '2025-01-05T12:00:00.000Z', principal: 100_000, initialRatePct: 12, initialEmi: 8_885, initialTenureMonths: 12 };
+  const pay = (id, date, amount) => ({ id, kind: 'emi', date, amount, principal: amount, interest: 0, statementInterest: 0 });
+
+  it('each payment is all principal, through both rebuild steps', () => {
+    const events = [disburse, pay('p1', '2025-02-05T12:00:00.000Z', 7_885), pay('p2', '2025-03-05T12:00:00.000Z', 7_964.85)];
+    const ledger = rebuildLoanLedger({ ...loan, events }, events);
+    close(ledger.currentOutstanding, 100_000 - 7_885 - 7_964.85, 0.005);
+    const rebuilt = rebuildReducingBalanceSplits({ ...loan, events: ledger.events, currentOutstanding: ledger.currentOutstanding });
+    close(rebuilt.currentOutstanding, 84_150.15, 0.005);
+    for (const e of rebuilt.events.filter((x) => x.kind === 'emi')) {
+      assert.equal(e.interest, 0);
+      close(e.principal, e.amount, 0.005);
+    }
+  });
+});

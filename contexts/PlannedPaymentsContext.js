@@ -196,6 +196,16 @@ export function PlannedPaymentsProvider({ children }) {
     return true;
   }, [deleteTransaction]);
 
+  // The entry a done plan booked was deleted elsewhere (Delete by period):
+  // reopen the plan so it shows as due again instead of "done" with nothing.
+  const reopenForDeletedTransactions = useCallback((ids) => {
+    const gone = new Set(ids ?? []);
+    if (gone.size === 0) return;
+    setItems((prev) => prev.map((p) => (p.status === 'done' && p.transactionId && gone.has(p.transactionId)
+      ? { ...p, status: 'pending', transactionId: null, completedAt: null }
+      : p)));
+  }, []);
+
   const skip = useCallback((id) => {
     setItems((prev) => prev.map((p) => (p.id === id && p.status === 'pending'
       ? { ...p, status: 'skipped', completedAt: new Date().toISOString() }
@@ -221,10 +231,11 @@ export function PlannedPaymentsProvider({ children }) {
       restorePlanned,
       markDone,
       reopen,
+      reopenForDeletedTransactions,
       skip,
       restoreState,
     }),
-    [ready, items, addPlanned, updatePlanned, deletePlanned, restorePlanned, markDone, reopen, skip, restoreState],
+    [ready, items, addPlanned, updatePlanned, deletePlanned, restorePlanned, markDone, reopen, reopenForDeletedTransactions, skip, restoreState],
   );
 
   return (

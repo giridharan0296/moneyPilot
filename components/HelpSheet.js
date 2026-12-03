@@ -13,7 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useThemedStyles } from '../contexts/ThemeContext';
 import { motion } from '../lib/motion';
-import { elevation, radii, spacing } from '../lib/theme';
+import { elevation, spacing } from '../lib/theme';
 import AppIcon from './AppIcon';
 
 export default function HelpSheet({ title = 'How it works', summary, items = [], accessibilityLabel }) {
@@ -124,26 +124,25 @@ const makeStyles = (c) => ({
   root: { flex: 1, justifyContent: 'flex-end' },
   backdropFill: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.52)',
+    backgroundColor: c.bg.scrim,
   },
   sheet: {
     maxHeight: '72%',
     paddingHorizontal: spacing.xl,
     paddingBottom: spacing.xl,
-    borderTopLeftRadius: radii['2xl'],
-    borderTopRightRadius: radii['2xl'],
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     backgroundColor: c.bg.surface,
     ...elevation.floating,
   },
   handle: {
     alignSelf: 'center',
-    width: 36,
+    width: 40,
     height: 4,
-    borderRadius: 99,
+    borderRadius: 2,
     marginTop: 10,
     marginBottom: spacing.lg,
-    backgroundColor: c.border.strong,
-    opacity: 0.7,
+    backgroundColor: c.border.subtle,
   },
   header: {
     flexDirection: 'row',

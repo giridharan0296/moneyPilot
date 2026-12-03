@@ -268,7 +268,9 @@ describe('parseXLSX + parseTransactions — the actual generic-import pipeline',
       fallbackAccountId: 'hdfc',
     });
     assert.equal(result.summary.valid, 2);
-    assert.equal(result.transactions[0].amount, 1234.005);
+    // The cell is read at full precision (not Excel's rounded display text)
+    // and the saved amount is rounded ONCE to paise.
+    assert.equal(result.transactions[0].amount, 1234.01);
     assert.equal(new Date(result.transactions[0].createdAt).getFullYear(), 2025);
     assert.equal(new Date(result.transactions[0].createdAt).getMonth(), 0);
     assert.equal(new Date(result.transactions[0].createdAt).getDate(), 15);

@@ -39,7 +39,7 @@ export default function CalculatorScenarioManager({ storageKey, inputs, metrics,
 
   return (
     <View style={styles.section}>
-      <Text style={styles.title}>SAVE & COMPARE</Text>
+      <Text style={styles.title}>Save and compare</Text>
       <View style={styles.saveRow}>
         <TextInput
           style={styles.input}
@@ -49,7 +49,7 @@ export default function CalculatorScenarioManager({ storageKey, inputs, metrics,
           placeholderTextColor={colors.text.muted}
         />
         <TouchableOpacity style={styles.saveButton} onPress={save} accessibilityRole="button">
-          <AppIcon name="plus" size={16} color={colors.text.onHero} strokeWidth={2.4} />
+          <AppIcon name="plus" size={16} color={colors.text.inverse} strokeWidth={2.4} />
           <Text style={styles.saveText}>Save</Text>
         </TouchableOpacity>
       </View>
@@ -82,20 +82,20 @@ export default function CalculatorScenarioManager({ storageKey, inputs, metrics,
 }
 
 const makeStyles = (c) => ({
-  section: { marginTop: 22 },
-  title: { fontSize: 11, fontWeight: '800', letterSpacing: 0.7, color: c.text.muted, marginBottom: 8 },
-  saveRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
-  input: { flex: 1, backgroundColor: c.bg.surface, color: c.text.primary, borderWidth: 1, borderColor: c.border.subtle, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
-  saveButton: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: c.accent.primary, borderRadius: 10, paddingHorizontal: 14 },
-  saveText: { color: c.text.onHero, fontSize: 13, fontWeight: '800' },
-  empty: { color: c.text.muted, fontSize: 12, lineHeight: 17 },
-  card: { backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle, borderRadius: 12, padding: 12, marginBottom: 8 },
+  section: { gap: 8 },
+  title: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', color: c.text.muted },
+  saveRow: { flexDirection: 'row', gap: 8 },
+  input: { flex: 1, minWidth: 0, minHeight: 50, backgroundColor: c.bg.surface, color: c.text.primary, borderWidth: 1, borderColor: c.border.subtle, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 0, fontSize: 15 },
+  saveButton: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 50, backgroundColor: c.accent.primary, borderRadius: 14, paddingHorizontal: 16 },
+  saveText: { color: c.text.inverse, fontSize: 14, fontWeight: '800' },
+  empty: { color: c.text.secondary, fontSize: 12.5, lineHeight: 17 },
+  card: { backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle, borderRadius: 18, paddingVertical: 12, paddingHorizontal: 14 },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  cardName: { flex: 1, color: c.text.primary, fontSize: 14, fontWeight: '800' },
+  cardName: { flex: 1, color: c.text.primary, fontSize: 15, fontWeight: '600' },
   action: { padding: 5 },
-  loadText: { color: c.accent.primary, fontSize: 12, fontWeight: '800' },
+  loadText: { color: c.accent.primary, fontSize: 13, fontWeight: '700' },
   metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 8 },
   metric: { minWidth: '28%', flexGrow: 1 },
-  metricLabel: { color: c.text.muted, fontSize: 10 },
-  metricValue: { color: c.text.primary, fontSize: 13, fontWeight: '700', marginTop: 2 },
+  metricLabel: { color: c.text.secondary, fontSize: 12.5, lineHeight: 17 },
+  metricValue: { color: c.text.primary, fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'], marginTop: 2 },
 });

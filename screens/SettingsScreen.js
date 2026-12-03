@@ -1,10 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
-  Alert,
-  KeyboardAvoidingView,
   Platform,
   ScrollView,
-  StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -26,6 +24,7 @@ import { useGoals } from '../contexts/GoalsContext';
 import { useInsurancePolicies } from '../contexts/InsurancePoliciesContext';
 import { usePlannedPayments } from '../contexts/PlannedPaymentsContext';
 import { useLoans } from '../contexts/LoansContext';
+import { useAllocation } from '../contexts/AllocationContext';
 import { useAiInsights } from '../contexts/AiInsightsContext';
 import {
   useTheme,
@@ -36,8 +35,6 @@ import {
 } from '../contexts/ThemeContext';
 import buildCsv from '../lib/exportCsv';
 import { DEFAULT_BASE_CURRENCY } from '../lib/currency';
-import { spacing } from '../lib/theme';
-import { withAlpha } from '../lib/colorAlpha';
 import {
   computeVoiceNotesUsage,
   deleteOldVoiceNotes,
@@ -45,14 +42,16 @@ import {
   formatBytes,
 } from '../lib/voiceNotes';
 import AppIcon from '../components/AppIcon';
-import HelpSheet from '../components/HelpSheet';
+import MenuRow, { MenuGroup } from '../components/MenuRow';
 import { useDemoRestore } from '../hooks/useDemoRestore';
 import { useBackupPayload } from '../hooks/useBackupPayload';
 import DriveBackupSection from '../components/DriveBackupSection';
 import BackupProtectionRow from '../components/BackupProtectionRow';
 import PassphraseModal from '../components/PassphraseModal';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 import { decryptBackupText, isEncryptedBackup } from '../lib/backupCrypto';
-import { protectBackupText } from '../lib/backupProtection';
+import { protectBackupText, useBackupProtection } from '../lib/backupProtection';
+import { showDialog } from '../lib/dialog';
 
 // Bump when the backup shape changes in an incompatible way. Older
 // versions of the app will refuse to restore a file with a higher
@@ -173,19 +172,12 @@ function validateBackupSections(d) {
 // renamed (via delete+re-add for now), or deleted.
 // ----------------------------------------------------------------------------
 
-export default function AdvancedSettingsScreen({ navigation, route }) {
+export default function AdvancedSettingsScreen({ navigation }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const section = route?.params?.section ?? 'advanced';
-  const sectionLabel = {
-    appearance: 'Appearance',
-    accounts_data: 'Accounts & data',
-    ai: 'AI',
-    advanced: 'Advanced',
-  }[section] ?? 'Settings';
+  const protectedOn = useBackupProtection();
   const {
     accounts,
-    accountGroups,
     categories,
     // Account + Category CRUD, AI config, and theme/currency controls
     // used to live directly on this screen. In the v4 polish pass they
@@ -196,13 +188,6 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
     // pulled in here anymore.
     setAiConfig,
     baseCurrency,
-    fxRates,
-    brokerDefaultsBySubCategory,
-    // BK-M2: static list of migration keys the current app expects to
-    // be applied. Included in the backup payload so a device restoring
-    // this backup can honour "already merged" state and skip redundant
-    // work.
-    settingsMigrations,
     restoreState: restoreSettings,
   } = useSettings();
 
@@ -213,49 +198,25 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
     restoreState: restoreTransactions,
   } = useTransactions();
 
-  const {
-    holdings,
-    pricesUpdatedAt,
-    restoreState: restorePortfolio,
-  } = usePortfolio();
+  const { restoreState: restorePortfolio } = usePortfolio();
 
-  const {
-    assets,
-    liabilities,
-    history: netWorthHistory,
-    restoreState: restoreNetWorth,
-  } = useNetWorth();
+  const { restoreState: restoreNetWorth } = useNetWorth();
 
-  const {
-    loans,
-    customLoanKinds,
-    restoreState: restoreLoans,
-  } = useLoans();
+  const { restoreState: restoreLoans } = useLoans();
+  const { restoreState: restoreAllocation } = useAllocation();
 
-  const {
-    rules: recurringRules,
-    restoreState: restoreRecurring,
-  } = useRecurring();
+  const { restoreState: restoreRecurring } = useRecurring();
 
-  const {
-    budgets,
-    restoreState: restoreBudgets,
-  } = useBudgets();
+  const { restoreState: restoreBudgets } = useBudgets();
 
   const {
     transfers,
     restoreState: restoreTransfers,
   } = useTransfers();
 
-  const {
-    goals,
-    restoreState: restoreGoals,
-  } = useGoals();
+  const { restoreState: restoreGoals } = useGoals();
 
-  const {
-    policies: insurancePolicies,
-    restoreState: restoreInsurancePolicies,
-  } = useInsurancePolicies();
+  const { restoreState: restoreInsurancePolicies } = useInsurancePolicies();
 
   const { restoreState: restorePlannedPayments } = usePlannedPayments();
 
@@ -264,9 +225,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
   const { applyRestore, loadDemoData } = useDemoRestore();
   const { buildPayload } = useBackupPayload();
 
-  const { mode: themeMode, fontId, setThemeMode, setFontId } = useTheme();
-  // BK-M2: include theme mode + font in backup payload. Lightweight
-  // user preferences — silly to make the user re-pick on every device.
+  const { setThemeMode, setFontId } = useTheme();
 
   const [exporting, setExporting] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
@@ -290,14 +249,14 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
   const handleExport = async () => {
     setExporting(true);
     try {
-      const total = expenses.length + income.length + investments.length;
+      const total = expenses.length + income.length + investments.length + transfers.length;
       if (total === 0) {
-        Alert.alert('Nothing to export', 'Add some transactions first.');
+        showDialog('Nothing to export', 'Add some transactions first.');
         return;
       }
       const csv = buildCsv(
-        { expenses, income, investments },
-        { categories, accounts },
+        { expenses, income, investments, transfers },
+        { categories, accounts, baseCurrency },
       );
       const stamp = fileStamp();
       const result = await saveTextFile({
@@ -306,13 +265,13 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
         mimeType: 'text/csv',
       });
       if (!result.ok) {
-        Alert.alert('Export failed', result.reason ?? 'Unknown error');
+        showDialog('Export failed', result.reason ?? 'Unknown error');
       } else if (result.reason === 'no_share' && result.savedTo) {
-        Alert.alert('File saved', `Saved to:\n${result.savedTo}`);
+        showDialog('File saved', `Saved to:\n${result.savedTo}`);
       }
     } catch (e) {
       console.warn('Export failed:', e);
-      Alert.alert('Export failed', e.message ?? 'Unknown error');
+      showDialog('Export failed', e.message ?? 'Unknown error');
     } finally {
       setExporting(false);
     }
@@ -346,23 +305,23 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
         mimeType: 'application/json',
       });
       if (!result.ok) {
-        Alert.alert('Backup failed', result.reason ?? 'Unknown error');
+        showDialog('Backup failed', result.reason ?? 'Unknown error');
       } else {
         const iso = new Date().toISOString();
         setLastBackupAt(iso);
         AsyncStorage.setItem(STORAGE_KEYS.last_backup_at, iso).catch(() => {});
         if (result.reason === 'no_share' && result.savedTo) {
-          Alert.alert('Backup saved', `Saved to:\n${result.savedTo}`);
+          showDialog('Backup saved', `Saved to:\n${result.savedTo}`);
         } else {
-          Alert.alert(
+          showDialog(
             'Backup ready',
-            'If you chose Google Drive, the file is now in your Drive. Keep it somewhere other than this phone. To restore, tap Restore from file and pick it from Drive.',
+            'If you chose Google Drive, the file is now in your Drive. Keep it somewhere other than this phone. To restore, tap Restore from a backup and pick it from Drive.',
           );
         }
       }
     } catch (e) {
       console.warn('Backup failed:', e);
-      Alert.alert('Backup failed', e.message ?? 'Unknown error');
+      showDialog('Backup failed', e.message ?? 'Unknown error');
     } finally {
       setBackingUp(false);
     }
@@ -401,8 +360,8 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
       let payload;
       try {
         payload = JSON.parse(text);
-      } catch (parseErr) {
-        Alert.alert(
+      } catch {
+        showDialog(
           'Invalid file',
           'This file isn\'t valid JSON. Pick a backup exported from this app.',
         );
@@ -424,20 +383,20 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
           }
         }
         if (opened == null) {
-          Alert.alert('Could not open this backup', problem ?? 'The passphrase was not accepted.');
+          showDialog('Could not open this backup', problem ?? 'The passphrase was not accepted.');
           return;
         }
         try {
           payload = JSON.parse(opened);
         } catch {
-          Alert.alert('Invalid file', 'The backup opened but its contents are damaged.');
+          showDialog('Invalid file', 'The backup opened but its contents are damaged.');
           return;
         }
       }
 
       // Signature checks.
       if (payload?.app !== BACKUP_APP_ID) {
-        Alert.alert(
+        showDialog(
           'Not a backup from this app',
           'The file doesn\'t look like a finance backup. Aborting.',
         );
@@ -454,14 +413,14 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
         || !Number.isInteger(payload.schemaVersion)
         || payload.schemaVersion < 1
       ) {
-        Alert.alert(
+        showDialog(
           'Invalid backup format',
           `The backup's schemaVersion (${JSON.stringify(payload.schemaVersion)}) isn't a valid version number. Pick a backup exported from this app.`,
         );
         return;
       }
       if (payload.schemaVersion > BACKUP_SCHEMA_VERSION) {
-        Alert.alert(
+        showDialog(
           'Newer backup format',
           `This backup was created with a newer version of the app (schema v${payload.schemaVersion}). Update the app before restoring.`,
         );
@@ -474,7 +433,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
       // Any type mismatch aborts BEFORE we touch state.
       const validation = validateBackupSections(payload.data ?? {});
       if (!validation.ok) {
-        Alert.alert(
+        showDialog(
           'Backup is malformed',
           `${validation.reason}\n\nNothing has been changed. Pick a different backup file.`,
         );
@@ -522,9 +481,9 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
           : null,
       ].filter(Boolean).join(', ');
 
-      Alert.alert(
+      showDialog(
         'Restore this backup?',
-        `Exported ${exportedAt}.\n\nThis will REPLACE all current data with:\n${counts}\n\nYour Whisper API key is unaffected. This can NOT be undone.`,
+        `Exported ${exportedAt}.\n\nThis will replace all current data with:\n${counts}\n\nYour Whisper API key is unaffected. This can NOT be undone.`,
         [
           { text: 'Cancel', style: 'cancel' },
           {
@@ -540,7 +499,7 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
       );
     } catch (e) {
       console.warn('Restore failed:', e);
-      Alert.alert('Restore failed', e.message ?? 'Unknown error');
+      showDialog('Restore failed', e.message ?? 'Unknown error');
     }
   };
 
@@ -569,18 +528,17 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
   ].filter(Boolean);
 
   const handleResetAll = () => {
-    Alert.alert(
-      'Choose what to reset',
-      'Financial data only keeps accounts, categories and preferences. '
-        + 'It clears transfers, loans, holdings, net worth, recurring rules, '
-        + 'budgets and goals. Reset everything also removes master data and '
-        + 'preferences. Default accounts and categories will then be restored.\n\n'
-        + 'Consider tapping "Back up to Drive / Files" first if you might want '
-        + 'this data back. This action CANNOT be undone.',
+    showDialog(
+      'Delete all data?',
+      'Delete financial data clears transactions, transfers, loans, insurance, holdings, '
+        + 'net worth, repeating and one-off items, budgets and goals. Your accounts, '
+        + 'categories and preferences stay.\n\n'
+        + 'Delete everything also removes those, then restores the default accounts and categories.\n\n'
+        + 'Save a backup first if you might want this data back. This cannot be undone.',
       [
+        { text: 'Delete financial data', style: 'destructive', onPress: performResetFinancialData },
+        { text: 'Delete everything', style: 'destructive', onPress: performResetEverything },
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Financial data only', style: 'destructive', onPress: performResetFinancialData },
-        { text: 'Everything', style: 'destructive', onPress: performResetEverything },
       ],
     );
   };
@@ -628,10 +586,10 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
       // loan kinds are master data and FINANCIAL_DATA_KEYS doesn't wipe
       // them from storage, so leave them alone in memory too.
       restoreLoans({ loans: [] });
-      Alert.alert('Reset complete', 'Financial data has been cleared.');
+      showDialog('Data deleted', 'Your financial data has been deleted.');
     } catch (e) {
       console.warn('Financial data reset failed:', e);
-      Alert.alert('Reset failed', e.message ?? 'Unknown error');
+      showDialog('Could not delete data', e.message ?? 'Unknown error');
     }
   };
 
@@ -653,6 +611,9 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
       restoreInsurancePolicies({ insurancePolicies: [] });
       restorePlannedPayments({ plannedPayments: [] });
       restoreLoans({ loans: [], customLoanKinds: [] });
+      // Storage was cleared above; clear memory too, or the targets stay
+      // on screen and are written back on the next edit.
+      restoreAllocation({ allocationTargets: [] });
       // Categories/accounts/brokers reset to app defaults automatically
       // when their section is omitted from the payload (see
       // SettingsContext.restoreState) — base currency does NOT, by
@@ -662,150 +623,51 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
       setThemeMode('system');
       setFontId(DEFAULT_FONT_ID);
 
-      Alert.alert('Reset complete', 'All data has been cleared and defaults restored.');
+      showDialog('Data deleted', 'All data has been deleted and the defaults restored.');
     } catch (e) {
       console.warn('Reset failed:', e);
-      Alert.alert('Reset failed', e.message ?? 'Unknown error');
+      showDialog('Could not delete data', e.message ?? 'Unknown error');
     }
   };
 
+  const backupBusy = backingUp || restoring;
+  const lastBackupText = lastBackupAt
+    ? `Last backup file ${new Date(lastBackupAt).toLocaleString(undefined, {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })}`
+    : 'No backup yet. Save a copy so a lost or reset phone does not lose your data.';
+
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <KeyboardSafeView style={styles.root}>
       <ScrollView contentContainerStyle={styles.container}>
-        <View style={styles.settingsHelpRow}>
-          <Text style={styles.settingsHelpLabel}>{sectionLabel}</Text>
-          <HelpSheet
-            title="Settings"
-            summary="Set up the app’s master data and preferences here."
-            items={['Categories, accounts, brokers, and currency affect entry forms.', 'Backups, privacy controls, and destructive actions are further down this page.']}
-          />
-        </View>
-
-        {/* ============================================================
-            BACKUP & MAINTENANCE
-            Data-shaped operations: portable exports, JSON round-trip
-            backup, voice-note disk cleanup, and the demo seeder
-            (which also replaces data — reason enough to keep it here
-            near backup instead of at the top).
-            ============================================================ */}
-        {section === 'advanced' && (
-          <>
-        <Text style={styles.groupHeader}>Backup & maintenance</Text>
-
-        {/* EXPORT & BACKUP
-            Slimmed-down layout: the "what's inside a backup" paragraph
-            and the "what's NOT inside" warning both moved behind an
-            InfoChip so the section stops eating half a screen on load.
-            The destructive Restore path already surfaces its own
-            confirmation Alert before touching data, so pushing the
-            static explainer to on-demand is safe. */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeaderRow}>
-            <Text style={styles.sectionTitle}>Export & Backup</Text>
-            <InfoChip
-              title="About Export & Backup"
-              body={
-                'CSV is a spreadsheet-friendly export of your transactions only.\n\n'
-                + 'JSON Backup is a complete round-trip file — restoring it on this app rebuilds every screen.\n\n'
-                + 'BACKING UP TO GOOGLE DRIVE:\n'
-                + 'Tap Back up to Drive / Files, then choose Drive in the share sheet and pick a folder. To restore on this or another phone, tap Restore from file and browse to the file in Drive. No sign-in is needed inside this app.\n\n'
-                + 'INCLUDED in the JSON backup:\n'
-                + '• Transactions, categories, accounts, holdings\n'
-                + '• Assets, liabilities, recurring rules\n'
-                + '• Budgets, transfers, goals, loans\n'
-                + '• Daily net-worth snapshots\n'
-                + '• Base currency + FX rate table\n'
-                + '• Theme preference + internal migration flags\n\n'
-                + 'NOT INCLUDED:\n'
-                + '• Voice-note audio files (filenames are preserved so playback still works after a same-device restore, but a cross-device restore silently loses the audio)\n'
-                + '• The Whisper API key — re-enter it from Settings after restore.'
-              }
+        <View>
+          <Text style={styles.sectionLabel}>Backup</Text>
+          <MenuGroup>
+            <DriveBackupSection onRestoreText={restoreFromText} />
+            <MenuRow
+              grouped
+              icon="upload"
+              tint={themeColors.accent.transfer}
+              title={protectedOn ? 'Save an encrypted backup' : 'Save a backup file'}
+              description={backingUp
+                ? 'Preparing…'
+                : (protectedOn ? 'A file you keep, protected by a passphrase' : 'A file you keep. Add a passphrase below to encrypt it')}
+              onPress={() => { if (!backupBusy) handleBackup(); }}
             />
-          </View>
-
-          <TouchableOpacity
-            onPress={handleExport}
-            disabled={exporting}
-            style={[styles.exportBtn, exporting && { opacity: 0.6 }]}
-            activeOpacity={0.7}
-          >
-            <View style={styles.exportBtnInner}>
-              {!exporting && (
-                // Sits on the always-dark exportBtn (bg.hero) — icon has to
-                // stay light. `text.primary` was resolving to near-black on
-                // near-black in light mode too (latent bug).
-                <AppIcon name="upload" size={16} color={themeColors.text.onHero} strokeWidth={2.1} />
-              )}
-              <Text style={styles.exportBtnText}>
-                {exporting ? 'Preparing…' : 'Export transactions CSV'}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          <View style={styles.backupButtonRow}>
-            <TouchableOpacity
-              onPress={handleBackup}
-              disabled={backingUp || restoring}
-              style={[
-                styles.backupBtn,
-                styles.backupBtnPrimary,
-                (backingUp || restoring) && { opacity: 0.6 },
-              ]}
-              activeOpacity={0.7}
-            >
-              <View style={styles.backupBtnInner}>
-                {!backingUp && (
-                  // backupBtnPrimary is a fixed brand blue (#2563eb) — same
-                  // in both themes — so its icon has to stay light. Prior
-                  // `text.inverse` collapsed to near-black in dark mode.
-                  <AppIcon name="save" size={15} color={themeColors.text.onHero} strokeWidth={2.1} />
-                )}
-                <Text style={styles.backupBtnPrimaryText}>
-                  {backingUp ? 'Preparing…' : 'Back up to Drive / Files'}
-                </Text>
-              </View>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={handleRestore}
-              disabled={backingUp || restoring}
-              style={[
-                styles.backupBtn,
-                styles.backupBtnGhost,
-                (backingUp || restoring) && { opacity: 0.6 },
-              ]}
-              activeOpacity={0.7}
-            >
-              <View style={styles.backupBtnInner}>
-                {!restoring && (
-                  <AppIcon
-                    name="rotate-ccw"
-                    size={15}
-                    color={themeColors.text.primary}
-                    strokeWidth={2.1}
-                  />
-                )}
-                <Text style={styles.backupBtnGhostText}>
-                  {restoring ? 'Opening…' : 'Restore from file'}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          </View>
-          <Text style={styles.backupLastHint}>
-            {lastBackupAt
-              ? `Last backup ${new Date(lastBackupAt).toLocaleString(undefined, {
-                  day: '2-digit',
-                  month: 'short',
-                  year: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}`
-              : 'No backup yet. Save a copy to Google Drive or Files so a lost or reset phone does not lose your data.'}
-          </Text>
+            <MenuRow
+              grouped
+              icon="download"
+              tint={themeColors.accent.transfer}
+              title="Restore from a backup"
+              description={restoring ? 'Opening…' : 'Replaces what is on this phone'}
+              onPress={() => { if (!backupBusy) handleRestore(); }}
+            />
+          </MenuGroup>
           <BackupProtectionRow />
-          <DriveBackupSection onRestoreText={restoreFromText} />
           <PassphraseModal
             visible={!!passAsk}
             mode="enter"
@@ -814,152 +676,109 @@ export default function AdvancedSettingsScreen({ navigation, route }) {
             onSubmit={(value) => passAsk?.resolve(value)}
             onCancel={() => passAsk?.resolve(null)}
           />
-
-          {/* The old "Backup includes …" paragraph + orange "NOT
-              included" warning that used to live here have moved into
-              the InfoChip in the section header — tap ⓘ to read them.
-              Nothing was removed; the surface is just calmer at rest. */}
+          <Text style={styles.footnote}>{lastBackupText}</Text>
+          <AboutBackupLink />
         </View>
 
-        {/* TRY THE APP — one-tap "Load demo data" seeds a rich sample
-            dataset so every screen has something to render. Deliberately
-            styled as a soft accent (not danger red) so it feels inviting;
-            the destructive confirm dialog handles the "this replaces
-            your data" warning. */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sectionTitle}>Try the app</Text>
-              <Text style={styles.sectionSubtitle}>
-                Seed a realistic demo dataset so every screen has something
-                to show.
-              </Text>
-            </View>
-          </View>
-          <TouchableOpacity
-            onPress={handleLoadDemo}
-            style={styles.demoBtn}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-            accessibilityLabel="Load demo data"
-            accessibilityHint="Replaces current data with a rich sample dataset that exercises every feature."
-          >
-            <View style={styles.demoBtnIconWrap}>
-              <AppIcon name="clapperboard" size={28} color="#0369a1" strokeWidth={1.9} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.demoBtnTitle}>Load demo data</Text>
-              <Text style={styles.demoBtnSub}>
-                Two financial years of transactions, portfolio holdings with
-                unit logs, synced Net Worth assets, 2 EPF UANs, 7 budgets,
-                5 goals, 5 loans, 4 insurance policies, gold chit schemes,
-                allocation targets, and full net-worth history.
-              </Text>
-            </View>
-          </TouchableOpacity>
-          <View style={styles.backupHelpWarnRow}>
-            <AppIcon name="alert-triangle" size={12} color={themeColors.accent.warningText} strokeWidth={2} />
-            <Text style={styles.backupHelpWarn}>
-              Replaces all current data. Tap Backup first if you want
-              your real data back.
-            </Text>
-          </View>
+        <View>
+          <Text style={styles.sectionLabel}>Export</Text>
+          <MenuGroup>
+            <MenuRow
+              grouped
+              first
+              icon="file-text"
+              title="Export transactions"
+              description={exporting ? 'Preparing…' : 'CSV file for a spreadsheet'}
+              onPress={() => { if (!exporting) handleExport(); }}
+            />
+          </MenuGroup>
         </View>
 
-        {/* VOICE NOTES STORAGE — disk-usage report + safe cleanup actions.
-            Kept inside the "Backup & maintenance" group because it's a
-            disk / storage operation, not a feature toggle. */}
-        <VoiceNotesSection
-            referencedPaths={
-              // Collect every voice-note file path still linked to a
-              // live transaction OR a live transfer. The cleanup helpers
-              // never touch referenced files, so this keeps working
-              // rows' playback intact.
-              [
-                ...expenses,
-                ...income,
-                ...investments,
-                ...transfers,
-              ]
-                .map((row) => row?.voiceNote?.file)
-                .filter(Boolean)
-            }
-          />
-          </>
-        )}
-
-        {/* DANGER ZONE — full wipe of all local data. Kept at the bottom
-            of the screen and styled red so it can't be tapped accidentally. */}
-        {section === 'advanced' && (
-        <View style={[styles.section, styles.dangerSection]}>
-          <View style={styles.sectionHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.sectionTitle, styles.dangerTitle]}>Danger zone</Text>
-              <Text style={styles.sectionSubtitle}>
-                Irreversible actions. Consider tapping Backup first.
-              </Text>
-            </View>
-          </View>
-          <TouchableOpacity
-            style={styles.dangerBtn}
-            activeOpacity={0.85}
-            onPress={handleResetAll}
-            accessibilityRole="button"
-            accessibilityLabel="Reset everything"
-            accessibilityHint="Clears every transaction, category, account, budget, transfer, goal, holding, and preference from this device."
-          >
-            <View style={styles.dangerBtnIconWrap}>
-              <AppIcon name="bomb" size={28} color={themeColors.state.errorText} strokeWidth={1.9} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.dangerBtnTitle}>Reset everything</Text>
-              <Text style={styles.dangerBtnSub}>
-                Wipe all transactions, master data, preferences, and re-seed
-                defaults.
-              </Text>
-            </View>
-          </TouchableOpacity>
+        <View>
+          <Text style={styles.sectionLabel}>Data</Text>
+          <MenuGroup>
+            <MenuRow
+              grouped
+              first
+              icon="clapperboard"
+              tint={themeColors.accent.gold}
+              title="Demo data"
+              description="Try the app with sample entries. Replaces all current data."
+              accessibilityHint="Replaces current data with a rich sample dataset that exercises every feature."
+              onPress={handleLoadDemo}
+            />
+            <MenuRow
+              grouped
+              icon="trash-2"
+              tint={themeColors.accent.expense}
+              title="Delete by period"
+              description="Remove entries between two dates, like last month or last year."
+              onPress={() => navigation.navigate('DeleteByPeriod')}
+            />
+            <VoiceNotesSection
+              // Every voice-note file still linked to a live transaction or
+              // transfer. The cleanup helpers never touch referenced files,
+              // so this keeps working rows' playback intact.
+              referencedPaths={
+                [
+                  ...expenses,
+                  ...income,
+                  ...investments,
+                  ...transfers,
+                ]
+                  .map((row) => row?.voiceNote?.file)
+                  .filter(Boolean)
+              }
+            />
+          </MenuGroup>
         </View>
-        )}
+
+        <TouchableOpacity
+          style={styles.dangerRow}
+          activeOpacity={0.75}
+          onPress={handleResetAll}
+          accessibilityRole="button"
+          accessibilityLabel="Delete all data"
+          accessibilityHint="Clears every transaction, category, account, budget, transfer, goal, holding, and preference from this device."
+        >
+          <View style={styles.dangerIcon}>
+            <AppIcon name="trash-2" size={20} color={themeColors.accent.expense} strokeWidth={2} />
+          </View>
+          <View style={styles.rowCopy}>
+            <Text style={styles.dangerTitle}>Delete all data</Text>
+            <Text style={styles.small}>This cannot be undone</Text>
+          </View>
+        </TouchableOpacity>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardSafeView>
   );
 }
 
-// ----------------------------------------------------------------------------
-// InfoChip — tiny ⓘ button used in section headers to hide long
-// explainers / warnings behind a one-tap alert instead of always
-// occupying vertical space.
-//
-// Rationale: sections like "Export & Backup" and "Currency" carried
-// ~5 lines of always-visible help copy + a warning callout. Fine on
-// first read, wasted pixels forever after. This chip lets us keep
-// exactly the same information available (nothing removed) while
-// giving the section a compact resting state — the info only shows
-// when the user actually needs it.
-//
-// Uses the shared `Alert.alert` primitive rather than a custom modal
-// so it feels native on iOS / Android and works identically on web
-// without extra dependencies.
-// ----------------------------------------------------------------------------
-function InfoChip({ title, body, color }) {
+// What a backup holds. Long enough that it stays behind a link until asked for.
+function AboutBackupLink() {
   const styles = useThemedStyles(makeStyles);
-  const themeColors = useThemeColors();
+  const body = 'CSV is a spreadsheet-friendly export of your transactions only.\n\n'
+    + 'A backup is a complete round-trip file. Restoring it on this app rebuilds every screen.\n\n'
+    + 'Backing up to Google Drive:\n'
+    + 'Connect Google Drive above for automatic backups. Or tap Save, choose Drive in the share sheet and pick a folder. To restore on this or another phone, tap Restore from a backup and browse to the file in Drive.\n\n'
+    + 'Included in the backup:\n'
+    + '• Transactions, categories, accounts, holdings\n'
+    + '• Assets, liabilities, recurring rules\n'
+    + '• Budgets, transfers, goals, loans\n'
+    + '• Daily net-worth snapshots\n'
+    + '• Base currency + FX rate table\n'
+    + '• Theme preference + internal migration flags\n\n'
+    + 'Not included:\n'
+    + '• Voice-note audio files (filenames are preserved so playback still works after a same-device restore, but a cross-device restore silently loses the audio)\n'
+    + '• The Whisper API key. Re-enter it from Settings after restore.';
   return (
     <TouchableOpacity
-      onPress={() => Alert.alert(title, body, [{ text: 'Got it' }])}
-      hitSlop={10}
-      style={styles.infoChip}
+      onPress={() => showDialog('About backups', body, [{ text: 'Got it' }])}
+      hitSlop={8}
+      style={styles.footLink}
       accessibilityRole="button"
-      accessibilityLabel={`About ${title}`}
-      accessibilityHint="Opens a short explainer for this section."
     >
-      <AppIcon
-        name="info"
-        size={14}
-        color={color ?? themeColors.text.muted}
-        strokeWidth={2.2}
-      />
+      <Text style={styles.link}>What a backup includes</Text>
     </TouchableOpacity>
   );
 }
@@ -981,8 +800,10 @@ function InfoChip({ title, body, color }) {
 // ----------------------------------------------------------------------------
 function VoiceNotesSection({ referencedPaths }) {
   const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
   const [usage, setUsage] = useState({ count: 0, totalBytes: 0 });
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -1005,7 +826,7 @@ function VoiceNotesSection({ referencedPaths }) {
       : 'This removes audio files older than 30 days that no live '
         + 'transaction still references. Newer audio and referenced audio '
         + 'are always kept.';
-    Alert.alert(label, body, [
+    showDialog(label, body, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -1017,7 +838,7 @@ function VoiceNotesSection({ referencedPaths }) {
               ? await deleteOrphanVoiceNotes(referencedPaths)
               : await deleteOldVoiceNotes(30, referencedPaths);
             await refresh();
-            Alert.alert(
+            showDialog(
               'Voice notes cleaned',
               res.deletedCount === 0
                 ? 'Nothing to delete — everything on disk is still in use.'
@@ -1025,7 +846,7 @@ function VoiceNotesSection({ referencedPaths }) {
             );
           } catch (e) {
             console.warn('Voice-notes cleanup failed:', e);
-            Alert.alert('Cleanup failed', e.message ?? 'Unknown error');
+            showDialog('Cleanup failed', e.message ?? 'Unknown error');
           } finally {
             setBusy(false);
           }
@@ -1036,73 +857,69 @@ function VoiceNotesSection({ referencedPaths }) {
 
   const inUseCount = new Set(referencedPaths).size;
   const orphanCount = Math.max(0, usage.count - inUseCount);
+  const cleanupDisabled = busy || usage.count === 0;
+  const usageText = `${usage.count} ${usage.count === 1 ? 'file' : 'files'} · ${formatBytes(usage.totalBytes)}`;
 
   return (
-    <View style={styles.section}>
-      <Text style={styles.sectionTitle}>Voice notes storage</Text>
-      <Text style={styles.sectionHelp}>
-        Recordings you attach to transactions live on this device. Cleanup
-        actions never touch audio still linked from a live row.
-      </Text>
-
-      <View style={styles.voiceUsageCard}>
-        <View style={styles.voiceUsageRow}>
-          <Text style={styles.voiceUsageLabel}>On disk</Text>
-          <Text style={styles.voiceUsageValue}>
-            {usage.count} {usage.count === 1 ? 'file' : 'files'} · {formatBytes(usage.totalBytes)}
-          </Text>
+    <View style={styles.rowDivider}>
+      <TouchableOpacity
+        style={styles.row}
+        activeOpacity={0.75}
+        onPress={() => setOpen((v) => !v)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel="Voice notes storage"
+      >
+        <View style={[styles.tile, { backgroundColor: themeColors.state.infoSurface }]}>
+          <AppIcon name="mic" size={20} color={themeColors.accent.transfer} strokeWidth={2} />
         </View>
-        <View style={styles.voiceUsageRow}>
-          <Text style={styles.voiceUsageLabel}>Linked from a row</Text>
-          <Text style={styles.voiceUsageValue}>{inUseCount}</Text>
+        <View style={styles.rowCopy}>
+          <Text style={styles.name}>Voice notes storage</Text>
+          <Text style={styles.small}>{usageText}</Text>
         </View>
-        <View style={styles.voiceUsageRow}>
-          <Text style={styles.voiceUsageLabel}>Orphans</Text>
-          <Text style={[
-            styles.voiceUsageValue,
-            orphanCount > 0 && { color: '#b45309' },
-          ]}>
-            {orphanCount}
-          </Text>
-        </View>
-      </View>
-
-      <View style={styles.voiceButtonRow}>
-        <TouchableOpacity
-          onPress={() => runCleanup('orphans')}
-          disabled={busy || usage.count === 0}
-          activeOpacity={0.7}
-          style={[
-            styles.voiceBtn,
-            styles.voiceBtnGhost,
-            (busy || usage.count === 0) && styles.voiceBtnDisabled,
-          ]}
-        >
-          <Text style={styles.voiceBtnGhostText}>
-            {busy ? 'Working…' : 'Delete orphans'}
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          onPress={() => runCleanup('old')}
-          disabled={busy || usage.count === 0}
-          activeOpacity={0.7}
-          style={[
-            styles.voiceBtn,
-            styles.voiceBtnGhost,
-            (busy || usage.count === 0) && styles.voiceBtnDisabled,
-          ]}
-        >
-          <Text style={styles.voiceBtnGhostText}>
-            {busy ? 'Working…' : 'Delete > 30 days'}
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      <TouchableOpacity onPress={refresh} activeOpacity={0.7} style={{ marginTop: 8 }}>
-        <Text style={{ fontSize: 12, color: '#2563eb', fontWeight: '600' }}>
-          Refresh
-        </Text>
+        <AppIcon name={open ? 'chevron-up' : 'chevron-down'} size={18} color={themeColors.text.muted} strokeWidth={2} />
       </TouchableOpacity>
+
+      {open ? (
+        <View style={styles.expanded}>
+          <Text style={styles.small}>
+            Recordings you attach to transactions live on this device. Cleanup never touches audio still linked from a live row.
+          </Text>
+          <View style={styles.kv}>
+            <Text style={styles.kvLabel}>On disk</Text>
+            <Text style={styles.kvValue}>{usageText}</Text>
+          </View>
+          <View style={styles.kv}>
+            <Text style={styles.kvLabel}>Linked from a row</Text>
+            <Text style={styles.kvValue}>{inUseCount}</Text>
+          </View>
+          <View style={styles.kv}>
+            <Text style={styles.kvLabel}>Orphans</Text>
+            <Text style={[styles.kvValue, orphanCount > 0 && styles.kvValueWarn]}>{orphanCount}</Text>
+          </View>
+          <View style={styles.actionRow}>
+            <TouchableOpacity
+              onPress={() => runCleanup('orphans')}
+              disabled={cleanupDisabled}
+              activeOpacity={0.7}
+              style={[styles.quietBtn, cleanupDisabled && styles.disabled]}
+            >
+              <Text style={styles.quietBtnText}>{busy ? 'Working…' : 'Delete orphans'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => runCleanup('old')}
+              disabled={cleanupDisabled}
+              activeOpacity={0.7}
+              style={[styles.quietBtn, cleanupDisabled && styles.disabled]}
+            >
+              <Text style={styles.quietBtnText}>{busy ? 'Working…' : 'Delete > 30 days'}</Text>
+            </TouchableOpacity>
+          </View>
+          <TouchableOpacity onPress={refresh} activeOpacity={0.7} hitSlop={8} style={styles.footLink}>
+            <Text style={styles.link}>Refresh</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -1128,289 +945,173 @@ function VoiceNotesSection({ referencedPaths }) {
 export function AiInsightsSection({ config, apiKey, keyEncrypted, onChange }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const [keyReveal,  setKeyReveal]  = useState(false);
-  const [keyDraft,   setKeyDraft]   = useState(apiKey ?? '');
+  const [endpointOpen, setEndpointOpen] = useState(false);
 
-  // Keep the local draft in sync when the parent supplies a new key
-  // (e.g. after the SecureStore migration finishes on cold boot, or a
-  // restore-from-backup writes into settings). Guard against loops by
-  // only pushing when values actually differ.
-  useEffect(() => {
-    if ((apiKey ?? '') !== keyDraft) {
-      setKeyDraft(apiKey ?? '');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiKey]);
-
-  const enabled            = !!config?.enabled;
-  const consentAccepted    = !!config?.consentAcceptedAt;
-  const confirmBeforeSend  = config?.confirmBeforeSend !== false;   // default ON
-  const provider           = config?.provider ?? 'openai';
-  const currentPreset      = AI_PROVIDER_PRESETS[provider] ?? AI_PROVIDER_PRESETS.custom;
-  const hasKey             = !!apiKey;
-  const keyMasked          = hasKey
-    ? `${apiKey.slice(0, 4)}…${apiKey.slice(-4)}`
-    : '';
-
-  const toggleEnabled = () => onChange({ enabled: !enabled });
+  const enabled          = !!config?.enabled;
+  const consentAccepted  = !!config?.consentAcceptedAt;
+  const provider         = config?.provider ?? 'openai';
+  const currentPreset    = AI_PROVIDER_PRESETS[provider] ?? AI_PROVIDER_PRESETS.custom;
 
   const toggleConsent = () => onChange({
     consentAcceptedAt: consentAccepted ? null : new Date().toISOString(),
   });
 
-  const changeProvider = (nextProvider) => {
-    // The context's setter auto-fills baseUrl + model from the preset
-    // when the provider changes. See SettingsContext.setAiConfig.
-    onChange({ provider: nextProvider });
-  };
+  // The context's setter auto-fills baseUrl + model from the preset when the
+  // provider changes. See SettingsContext.setAiConfig.
+  const pickProvider = (nextProvider) => onChange(
+    nextProvider === provider ? { enabled: true } : { enabled: true, provider: nextProvider },
+  );
 
-  const saveKey = () => {
-    onChange({ apiKey: keyDraft.trim() });
-  };
+  const chip = (key, label, active, onPress) => (
+    <TouchableOpacity
+      key={key}
+      activeOpacity={0.85}
+      onPress={onPress}
+      style={[styles.chip, active && styles.chipSelected]}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+    >
+      <Text style={[styles.chipText, active && styles.chipTextSelected]}>{label}</Text>
+    </TouchableOpacity>
+  );
 
   return (
-    <View style={styles.section}>
-      <View style={styles.sectionHeader}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.sectionTitle}>AI Insights</Text>
-          <Text style={styles.sectionSubtitle}>
-            Optional. Sends a summary (never individual transactions) to the AI provider you choose.
-          </Text>
+    <>
+      <View style={styles.field}>
+        <Text style={styles.sectionLabelTight}>AI review provider</Text>
+        <Text style={styles.small}>
+          Optional. Sends a summary of your finances, and bill photos you choose to scan, to the provider you choose.
+        </Text>
+        <View style={styles.chipRow}>
+          {Object.entries(AI_PROVIDER_PRESETS).map(([key, preset]) => (
+            chip(key, preset.label.replace(/\s*\(.*\)$/, ''), enabled && provider === key, () => pickProvider(key))
+          ))}
+          {chip('off', 'Off', !enabled, () => onChange({ enabled: false }))}
         </View>
       </View>
 
-      {/* Master toggle — a big obvious switch (chip-style so it matches
-          the rest of the settings screen's look). */}
-      <TouchableOpacity
-        style={[
-          styles.aiToggle,
-          enabled && { backgroundColor: '#6366f1', borderColor: themeColors.accent.investment },
-        ]}
-        activeOpacity={0.85}
-        onPress={toggleEnabled}
-      >
-        <AppIcon
-          name={enabled ? 'check' : 'x'}
-          size={16}
-          color={enabled ? '#fff' : themeColors.text.secondary}
-          strokeWidth={2.4}
-        />
-        <Text style={[
-          styles.aiToggleLabel,
-          enabled && { color: '#fff' },
-        ]}>
-          {enabled ? 'AI Insights is ON' : 'AI Insights is OFF'}
-        </Text>
-      </TouchableOpacity>
-
-      {enabled && (
+      {enabled ? (
         <>
-          {/* Privacy consent — explicit acknowledgement. Regeneration
-              is gated on both `enabled` AND `consentAcceptedAt` (see
-              AiInsightsContext.generate). */}
-          <View style={styles.aiPrivacyCard}>
-            <Text style={styles.aiPrivacyTitle}>Before you continue</Text>
-            <Text style={styles.aiPrivacyBody}>
-              When you tap Generate, this app sends an aggregate summary
-              of your finances to the AI provider you pick below:
-              category totals, budget usage, goal progress, loan
-              balances, and net-worth snapshots.
+          {/* Generation is gated on both `enabled` AND `consentAcceptedAt`
+              (see AiInsightsContext.generate). */}
+          <View style={styles.padCard}>
+            <Text style={styles.name}>Before you continue</Text>
+            <Text style={styles.small}>
+              This turns on two things that send your data to the provider above, using your own key:
               {'\n\n'}
-              We NEVER send individual transaction rows, account
-              numbers, voice notes, or any personally identifying
-              information.
+              • AI Insights: when you tap Generate, a summary of your finances: category totals, budget usage,
+              goal progress, loan balances and net-worth snapshots. It includes the names you gave your goals,
+              loans and lenders.
               {'\n\n'}
-              Your API key is stored on this device only. Deleting the
-              app or clearing app data removes it.
+              • Bill and receipt scanning with AI: each photo you choose to scan is sent as it is. Bills can show
+              your name, phone number, address or the last digits of a card.
+              {'\n\n'}
+              It never sends your list of individual transactions, your account numbers or your voice notes.
+              The provider's own privacy policy covers what they do with it. Deleting the app or clearing app
+              data removes your key.
             </Text>
             <TouchableOpacity
-              style={styles.aiConsent}
+              style={styles.consentRow}
               onPress={toggleConsent}
               activeOpacity={0.7}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: consentAccepted }}
             >
-              <View style={[
-                styles.aiCheckbox,
-                consentAccepted && { backgroundColor: '#6366f1', borderColor: themeColors.accent.investment },
-              ]}>
-                {consentAccepted && (
-                  <AppIcon name="check" size={12} color="#fff" strokeWidth={3} />
-                )}
+              <View style={[styles.checkbox, consentAccepted && styles.checkboxOn]}>
+                {consentAccepted ? (
+                  <AppIcon name="check" size={12} color={themeColors.text.inverse} strokeWidth={3} />
+                ) : null}
               </View>
-              <Text style={styles.aiConsentLabel}>
-                I understand and accept the privacy tradeoff.
-              </Text>
+              <Text style={styles.consentLabel}>I understand and accept the privacy tradeoff.</Text>
             </TouchableOpacity>
           </View>
 
-          {/* Provider picker — horizontal chip row. */}
-          <Text style={styles.aiFieldLabel}>Provider</Text>
-          <View style={styles.aiProviderRow}>
-            {Object.entries(AI_PROVIDER_PRESETS).map(([key, preset]) => {
-              const active = provider === key;
-              return (
-                <TouchableOpacity
-                  key={key}
-                  activeOpacity={0.85}
-                  onPress={() => changeProvider(key)}
-                  style={[
-                    styles.aiProviderChip,
-                    active && { backgroundColor: '#6366f1', borderColor: themeColors.accent.investment },
-                  ]}
-                >
-                  <Text style={[
-                    styles.aiProviderLabel,
-                    active && { color: '#fff' },
-                  ]}>
-                    {preset.label}
+          <KeyField
+            label="API key"
+            apiKey={apiKey}
+            placeholder={currentPreset.keyHint || 'your-key'}
+            keyEncrypted={keyEncrypted}
+            onSave={(value) => onChange({ apiKey: value.trim() })}
+            onRemove={() => onChange({ apiKey: '' })}
+          />
+
+          <View>
+            <TouchableOpacity
+              style={styles.disclosure}
+              onPress={() => setEndpointOpen((v) => !v)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: endpointOpen }}
+            >
+              <Text style={styles.link}>Model and endpoint</Text>
+              <AppIcon name={endpointOpen ? 'chevron-up' : 'chevron-down'} size={16} color={themeColors.accent.primary} strokeWidth={2.2} />
+            </TouchableOpacity>
+            {endpointOpen ? (
+              <View style={styles.endpointFields}>
+                <View style={styles.field}>
+                  <Text style={styles.fieldLabel}>Base URL</Text>
+                  <TextInput
+                    value={config?.baseUrl ?? ''}
+                    onChangeText={(v) => onChange({ baseUrl: v.trim() })}
+                    placeholder="https://api.openai.com/v1"
+                    placeholderTextColor={themeColors.text.muted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={styles.input}
+                  />
+                </View>
+                <View style={styles.field}>
+                  <Text style={styles.fieldLabel}>Model</Text>
+                  <TextInput
+                    value={config?.model ?? ''}
+                    onChangeText={(v) => onChange({ model: v.trim() })}
+                    placeholder={provider === 'cursor' ? 'blank = Cursor default' : 'gpt-4o-mini'}
+                    placeholderTextColor={themeColors.text.muted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={styles.input}
+                  />
+                </View>
+                {currentPreset.docs && provider !== 'custom' ? (
+                  <Text style={styles.small}>
+                    {provider === 'cursor'
+                      ? 'Paste a Cursor Dashboard user API key (Cloud Agents). Insights starts a no-repo agent, then deletes it. Does not work for voice transcription.'
+                      : `Get a key from the provider's console. Preset default: ${currentPreset.model}`}
                   </Text>
-                </TouchableOpacity>
-              );
-            })}
+                ) : null}
+              </View>
+            ) : null}
           </View>
-
-          {/* API key — masked with Show toggle.
-              The status badge shows WHERE the key is stored so the user
-              knows the encryption story at a glance (iOS Keychain /
-              Android Keystore = green, web fallback = amber). */}
-          <Text style={styles.aiFieldLabel}>API key</Text>
-          <View style={[
-            styles.aiKeyBadge,
-            {
-              backgroundColor: withAlpha(keyEncrypted ? themeColors.accent.income : themeColors.accent.warning, 0.094),
-              borderColor:     withAlpha(keyEncrypted ? themeColors.accent.income : themeColors.accent.warning, 0.33),
-            },
-          ]}>
-            <AppIcon
-              name={keyEncrypted ? 'check' : 'alert-triangle'}
-              size={12}
-              color={keyEncrypted ? themeColors.accent.income : themeColors.accent.warningText}
-              strokeWidth={2.4}
-            />
-            <Text style={[
-              styles.aiKeyBadgeText,
-              { color: keyEncrypted ? themeColors.state.successSurfaceText : themeColors.state.warningSurfaceText },
-            ]}>
-              {keyEncrypted
-                ? (Platform.OS === 'ios'
-                    ? 'Encrypted · iOS Keychain'
-                    : Platform.OS === 'android'
-                      ? 'Encrypted · Android Keystore'
-                      : 'Encrypted · device secure store')
-                : 'Not encrypted — rebuild app (expo-secure-store missing)'}
-            </Text>
-          </View>
-          <View style={{ gap: 8, marginTop: 8 }}>
-            <TextInput
-              value={keyDraft}
-              onChangeText={setKeyDraft}
-              placeholder={currentPreset.keyHint || 'your-key'}
-              placeholderTextColor={themeColors.text.muted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry={!keyReveal}
-              style={styles.addInput}
-            />
-            <View style={styles.whisperButtonRow}>
-              <TouchableOpacity
-                onPress={() => setKeyReveal((r) => !r)}
-                style={[styles.whisperBtn, styles.whisperBtnGhost]}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.whisperBtnGhostText}>
-                  {keyReveal ? 'Hide' : 'Show'}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={saveKey}
-                style={[styles.whisperBtn, styles.whisperBtnPrimary]}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.whisperBtnPrimaryText}>Save key</Text>
-              </TouchableOpacity>
-              {hasKey && (
-                <TouchableOpacity
-                  onPress={() => onChange({ apiKey: '' })}
-                  style={[styles.whisperBtn, styles.whisperBtnDanger]}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.whisperBtnDangerText}>Remove</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-            {hasKey && (
-              <Text style={styles.whisperStatusText}>
-                Current: {keyMasked}
-              </Text>
-            )}
-          </View>
-
-          {/* Base URL + Model — editable so users can point at any
-              OpenAI-compatible endpoint or pick a different model on the
-              same provider. */}
-          <Text style={styles.aiFieldLabel}>Base URL</Text>
-          <TextInput
-            value={config?.baseUrl ?? ''}
-            onChangeText={(v) => onChange({ baseUrl: v.trim() })}
-            placeholder="https://api.openai.com/v1"
-            placeholderTextColor={themeColors.text.muted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={styles.addInput}
-          />
-
-          <Text style={styles.aiFieldLabel}>Model</Text>
-          <TextInput
-            value={config?.model ?? ''}
-            onChangeText={(v) => onChange({ model: v.trim() })}
-            placeholder={provider === 'cursor' ? 'blank = Cursor default' : 'gpt-4o-mini'}
-            placeholderTextColor={themeColors.text.muted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={styles.addInput}
-          />
-
-          {currentPreset.docs && provider !== 'custom' && (
-            <Text style={styles.whisperHelp}>
-              {provider === 'cursor'
-                ? 'Paste a Cursor Dashboard user API key (Cloud Agents). Insights starts a no-repo agent, then deletes it. Does not work for voice transcription.'
-                : `Get a key from the provider's console. Preset default: ${currentPreset.model}`}
-            </Text>
-          )}
-
-          {/* Ask-before-send toggle. When ON (the default), tapping
-              Generate on the Insights screen opens a preview modal
-              showing the exact JSON payload with a Cancel/Send choice.
-              Users can also inspect the payload at any time via the
-              "Preview data" chip on the Insights screen. */}
-          <TouchableOpacity
-            style={[
-              styles.aiToggle,
-              confirmBeforeSend && { backgroundColor: '#6366f1', borderColor: themeColors.accent.investment },
-              { marginTop: 16 },
-            ]}
-            activeOpacity={0.85}
-            onPress={() => onChange({ confirmBeforeSend: !confirmBeforeSend })}
-          >
-            <AppIcon
-              name={confirmBeforeSend ? 'check' : 'x'}
-              size={16}
-              color={confirmBeforeSend ? '#fff' : themeColors.text.secondary}
-              strokeWidth={2.4}
-            />
-            <Text style={[
-              styles.aiToggleLabel,
-              confirmBeforeSend && { color: '#fff' },
-            ]}>
-              Preview data before every send
-            </Text>
-          </TouchableOpacity>
-          <Text style={styles.whisperHelp}>
-            {confirmBeforeSend
-              ? 'You\'ll see the exact JSON summary that will be sent, with Cancel / Send buttons. Recommended.'
-              : 'Generate will fire immediately without a preview. You can still inspect the payload from the Insights screen.'}
-          </Text>
         </>
-      )}
+      ) : null}
+    </>
+  );
+}
+
+// Ask-before-send. When on (the default), Generate opens a preview of the
+// exact payload with Cancel / Send. Nothing to confirm while AI review is off.
+export function AiConfirmSendRow({ config, onChange }) {
+  const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
+  if (!config?.enabled) return null;
+  const confirmBeforeSend = config?.confirmBeforeSend !== false;
+  return (
+    <View style={[styles.row, styles.card]}>
+      <View style={styles.rowCopy}>
+        <Text style={styles.name}>Confirm before sending</Text>
+        <Text style={styles.small}>
+          {confirmBeforeSend
+            ? 'Show the summary before anything leaves your phone'
+            : 'Sends right away. You can still preview it on the Insights screen'}
+        </Text>
+      </View>
+      <Switch
+        value={confirmBeforeSend}
+        onValueChange={(on) => onChange({ confirmBeforeSend: on })}
+        trackColor={{ false: themeColors.bg.surfaceAlt, true: themeColors.accent.primary }}
+        thumbColor={themeColors.text.onHero}
+        accessibilityLabel="Confirm before sending"
+      />
     </View>
   );
 }
@@ -1418,185 +1119,118 @@ export function AiInsightsSection({ config, apiKey, keyEncrypted, onChange }) {
 // ----------------------------------------------------------------------------
 // WhisperKeySection — stores the OpenAI Whisper API key for transcribing
 // voice notes on transactions.
-//
-// UX choices:
-//   - Show as password (secureTextEntry) with a "Show" toggle so the user
-//     can verify what they pasted.
-//   - Save on tap (not on every keystroke) so partial pastes don't clobber
-//     the previous good key.
-//   - Show a masked preview when a key is already set so the user knows
-//     the app is configured without leaking the full secret on screen.
 // ----------------------------------------------------------------------------
 export function WhisperKeySection({ apiKey, onSave, keyEncrypted }) {
   const styles = useThemedStyles(makeStyles);
-  const themeColors = useThemeColors();
-  const [draft, setDraft] = useState('');
-  const [reveal, setReveal] = useState(false);
-  const [editing, setEditing] = useState(false);
-
-  const hasKey = !!apiKey;
-  const masked = hasKey
-    ? `${apiKey.slice(0, 5)}…${apiKey.slice(-4)}`
-    : '';
-
-  const startEdit = () => {
-    setDraft(apiKey || '');
-    setEditing(true);
-  };
-
-  const cancel = () => {
-    setDraft('');
-    setEditing(false);
-    setReveal(false);
-  };
-
-  const save = async () => {
-    await onSave(draft);
-    setEditing(false);
-    setReveal(false);
-  };
 
   const clear = () => {
-    Alert.alert('Remove API key?', 'Voice transcription will stop working.', [
+    showDialog('Remove API key?', 'Voice transcription will stop working.', [
       { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Remove',
-        style: 'destructive',
-        onPress: async () => {
-          await onSave('');
-          setDraft('');
-          setEditing(false);
-        },
-      },
+      { text: 'Remove', style: 'destructive', onPress: () => onSave('') },
     ]);
   };
 
   return (
-    <View style={styles.section}>
-      <View style={styles.sectionHeader}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.sectionTitle}>Voice Transcription</Text>
-          <Text style={styles.sectionSubtitle}>
-            Optional. Turns voice notes into note text with OpenAI Whisper (about $0.006 per minute).
-          </Text>
-        </View>
+    <>
+      <View style={[styles.field, styles.voiceHead]}>
+        <Text style={styles.sectionLabelTight}>Voice transcription</Text>
+        <Text style={styles.small}>
+          Used by Speak to fill and to turn voice notes into text. With a key saved here, the recording is
+          uploaded to OpenAI (Whisper) when you ask for text, about $0.006 per minute. Without a key,
+          your phone's speech service is used, which on Android may send audio to Google.
+        </Text>
       </View>
+      <KeyField
+        label="Voice API key"
+        apiKey={apiKey}
+        placeholder="sk-..."
+        keyEncrypted={keyEncrypted}
+        editHint="Get a key at platform.openai.com → API keys. It starts with sk-."
+        onSave={onSave}
+        onRemove={clear}
+      />
+    </>
+  );
+}
 
-      {!editing ? (
-        <View>
-          <View style={styles.whisperStatusRow}>
-            <View style={styles.whisperStatusIcon}>
-              <AppIcon
-                name={hasKey ? 'check' : 'settings'}
-                size={14}
-                color={hasKey ? themeColors.accent.income : themeColors.text.secondary}
-                strokeWidth={2.2}
-              />
-            </View>
-            <Text style={styles.whisperStatusText}>
-              {hasKey ? `Key set: ${masked}` : 'Not configured'}
-            </Text>
-          </View>
-          <View style={styles.whisperButtonRow}>
-            <TouchableOpacity
-              onPress={startEdit}
-              style={[styles.whisperBtn, styles.whisperBtnPrimary]}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.whisperBtnPrimaryText}>
-                {hasKey ? 'Change key' : 'Add API key'}
-              </Text>
-            </TouchableOpacity>
-            {hasKey && (
-              <TouchableOpacity
-                onPress={clear}
-                style={[styles.whisperBtn, styles.whisperBtnDanger]}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.whisperBtnDangerText}>Remove</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-          {!hasKey && (
-            <Text style={styles.whisperHelp}>
-              Get a key at platform.openai.com → API keys. It starts with{' '}
-              <Text style={{ fontFamily: 'monospace' }}>sk-</Text>.
-            </Text>
-          )}
-        </View>
-      ) : (
-        <View style={{ gap: 10 }}>
-          {/* Same encryption badge as the AI Insights key section — this key
-              can rack up charges on whoever holds the device, so it belongs
-              in the Keychain/Keystore, never plaintext. */}
-          <View style={[
-            styles.aiKeyBadge,
-            {
-              backgroundColor: withAlpha(keyEncrypted ? themeColors.accent.income : themeColors.accent.warning, 0.094),
-              borderColor:     withAlpha(keyEncrypted ? themeColors.accent.income : themeColors.accent.warning, 0.33),
-            },
-          ]}>
-            <AppIcon
-              name={keyEncrypted ? 'check' : 'alert-triangle'}
-              size={12}
-              color={keyEncrypted ? themeColors.accent.income : themeColors.accent.warningText}
-              strokeWidth={2.4}
-            />
-            <Text style={[
-              styles.aiKeyBadgeText,
-              { color: keyEncrypted ? themeColors.state.successSurfaceText : themeColors.state.warningSurfaceText },
-            ]}>
-              {keyEncrypted
-                ? (Platform.OS === 'ios'
-                    ? 'Encrypted · iOS Keychain'
-                    : Platform.OS === 'android'
-                      ? 'Encrypted · Android Keystore'
-                      : 'Encrypted · device secure store')
-                : 'Not encrypted — rebuild app (expo-secure-store missing)'}
-            </Text>
-          </View>
+// A saved secret at rest shows only its last four characters, and it is typed
+// and saved on an explicit tap, so partial pastes never replace a good key.
+function KeyField({ label, apiKey, placeholder, keyEncrypted, editHint, onSave, onRemove }) {
+  const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [reveal, setReveal] = useState(false);
+  const hasKey = !!apiKey;
+
+  const startEdit = () => {
+    setDraft('');
+    setReveal(false);
+    setEditing(true);
+  };
+  const cancel = () => {
+    setDraft('');
+    setReveal(false);
+    setEditing(false);
+  };
+  const save = async () => {
+    await onSave(draft);
+    cancel();
+  };
+
+  return (
+    <View style={styles.field}>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      {editing ? (
+        <>
           <TextInput
             value={draft}
             onChangeText={setDraft}
-            placeholder="sk-..."
+            placeholder={placeholder}
             placeholderTextColor={themeColors.text.muted}
             autoCapitalize="none"
             autoCorrect={false}
+            autoFocus
             secureTextEntry={!reveal}
-            style={styles.addInput}
+            style={styles.input}
+            accessibilityLabel={label}
           />
-          <View style={styles.whisperButtonRow}>
-            <TouchableOpacity
-              onPress={() => setReveal((r) => !r)}
-              style={[styles.whisperBtn, styles.whisperBtnGhost]}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.whisperBtnGhostText}>
-                {reveal ? 'Hide' : 'Show'}
-              </Text>
+          <View style={styles.keyActions}>
+            <TouchableOpacity onPress={() => setReveal((r) => !r)} hitSlop={8} accessibilityRole="button">
+              <Text style={styles.link}>{reveal ? 'Hide' : 'Show'}</Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              onPress={cancel}
-              style={[styles.whisperBtn, styles.whisperBtnGhost]}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.whisperBtnGhostText}>Cancel</Text>
+            <TouchableOpacity onPress={cancel} hitSlop={8} accessibilityRole="button">
+              <Text style={styles.linkMuted}>Cancel</Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              onPress={save}
-              style={[styles.whisperBtn, styles.whisperBtnPrimary]}
-              activeOpacity={0.7}
-              disabled={!draft.trim()}
-            >
-              <Text style={styles.whisperBtnPrimaryText}>Save</Text>
+            <TouchableOpacity onPress={save} disabled={!draft.trim()} hitSlop={8} accessibilityRole="button">
+              <Text style={[styles.link, !draft.trim() && styles.disabled]}>Save</Text>
             </TouchableOpacity>
           </View>
-          <Text style={styles.whisperHelp}>
-            {keyEncrypted
-              ? 'Stored in your device’s secure keychain, not in the app’s regular data.'
-              : 'Your browser has no secure keychain, so this is stored in ordinary browser storage.'}
-          </Text>
+          {editHint ? <Text style={styles.small}>{editHint}</Text> : null}
+        </>
+      ) : (
+        <View style={styles.keyBox}>
+          <TouchableOpacity
+            style={styles.keyTap}
+            onPress={startEdit}
+            accessibilityRole="button"
+            accessibilityLabel={hasKey ? `Change ${label}` : `Add ${label}`}
+          >
+            <Text style={hasKey ? styles.keyValue : styles.keyPlaceholder} numberOfLines={1}>
+              {hasKey ? `•••••••••••• ${apiKey.slice(-4)}` : 'Add a key'}
+            </Text>
+          </TouchableOpacity>
+          {hasKey ? (
+            <TouchableOpacity onPress={onRemove} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Remove ${label}`}>
+              <Text style={styles.link}>Remove</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
+      )}
+      {keyEncrypted ? (
+        <Text style={styles.small}>Stored only on this phone.</Text>
+      ) : (
+        <Text style={styles.warnNote}>Not encrypted on this device. The secure key store is missing.</Text>
       )}
     </View>
   );
@@ -1643,816 +1277,72 @@ export function WhisperKeySection({ apiKey, onSave, keyEncrypted }) {
 
 const makeStyles = (c) => ({
   root: { flex: 1, backgroundColor: c.bg.canvas },
-  container: { padding: spacing.lg, paddingBottom: 60 },
-  pageHint: {
-    fontSize: 12,
-    color: c.text.secondary,
-    marginBottom: 20,
-    lineHeight: 18,
-  },
-  settingsHelpRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 20 },
-  settingsHelpLabel: { color: c.text.secondary, fontSize: 13, fontWeight: '700' },
+  container: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 40, gap: 16 },
 
-  // Group header — the little "YOUR DATA", "INTELLIGENCE", ...
-  // uppercase caption above each chapter of the Settings screen. Mirrors
-  // iOS-style settings list section headers: small, muted, tracked-out,
-  // sits just above the first card of its group. Deliberately quiet so
-  // the section cards themselves stay the visual focus.
-  //
-  // Top margin gives breathing room above every header EXCEPT the
-  // first (whose parent's pageHint already has `marginBottom: 20`).
-  // The two spacings compose to ~28 dp of air between the intro copy
-  // and the very first group header — matches what native settings
-  // apps do without needing a per-first-child override.
-  groupHeader: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: c.text.muted,
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-    marginTop: 4,
-    marginBottom: 12,
-    paddingLeft: 4,
-  },
+  sectionLabel: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, color: c.text.muted, textTransform: 'uppercase', marginBottom: 8 },
+  sectionLabelTight: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, color: c.text.muted, textTransform: 'uppercase' },
+  fieldLabel: { fontSize: 12.5, fontWeight: '600', color: c.text.muted },
+  name: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  small: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  footnote: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary, paddingHorizontal: 4, marginTop: 10 },
+  warnNote: { fontSize: 12.5, lineHeight: 17, fontWeight: '600', color: c.state.warningSurfaceText },
+  link: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
+  linkMuted: { fontSize: 13, fontWeight: '700', color: c.text.secondary },
+  footLink: { alignSelf: 'flex-start', paddingHorizontal: 4, marginTop: 6 },
+  disabled: { opacity: 0.5 },
 
-  section: {
-    backgroundColor: c.bg.surface,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  sectionTitle: { fontSize: 15, fontWeight: '700', color: c.text.primary },
-  sectionSubtitle: { fontSize: 12, color: c.text.secondary, marginTop: 2 },
-  // Small ⓘ button rendered inside a section header. Compact tap
-  // target with a subtle backing so it reads as "extra info here"
-  // without competing with the section title.
-  infoChip: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: c.bg.surfaceAlt,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginLeft: 8,
-  },
-  // Titles-only row: same shape as sectionHeader but reserves the
-  // trailing space for an InfoChip so it doesn't wrap onto its own
-  // row on narrow screens.
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  resetLink: {
-    fontSize: 12,
-    color: c.accent.primary,
-    fontWeight: '600',
-    paddingHorizontal: 8,
-  },
-  sectionBody: { gap: 8 },
+  card: { backgroundColor: c.bg.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle },
+  padCard: { backgroundColor: c.bg.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle, padding: 16, gap: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14 },
+  rowDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  rowCopy: { flex: 1, minWidth: 0 },
+  tile: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
 
-  // ---- Categories hub card ----
-  // The single-row card that replaced the three inline category
-  // sections. Modeled on the ToolsMenu / MoreMenu card pattern
-  // (tinted icon badge on the left, chevron on the right) so it
-  // reads as "tap to open a screen" without needing text like
-  // "manage" — the shape does the talking.
-  catHub: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: c.bg.surface,
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    gap: 12,
+  dangerRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14,
+    backgroundColor: c.bg.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle,
   },
-  catHubIcon: {
-    width: 44, height: 44,
-    borderRadius: 12,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  catHubBody:  { flex: 1 },
-  catHubTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: c.text.primary,
-    marginBottom: 6,
-  },
-  catHubCountRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginBottom: 6,
-  },
-  catHubCountPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  catHubDot: { width: 6, height: 6, borderRadius: 3 },
-  catHubCountText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: c.text.secondary,
-    letterSpacing: 0.2,
-  },
-  catHubHint: {
-    fontSize: 12,
-    color: c.text.muted,
-    lineHeight: 16,
-  },
+  dangerIcon: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: c.state.errorSurface },
+  dangerTitle: { fontSize: 15, fontWeight: '600', color: c.accent.expense },
 
-  // ---- Accounts hub card ----
-  // Same visual grammar as catHub above so both cards read as siblings
-  // in Settings — the icon + title + count-pill row + hint copy structure
-  // is identical, only the tint (sky-blue) and iconography (wallet)
-  // change.
-  acctHub: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: c.bg.surface,
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    gap: 12,
-  },
-  acctHubIcon: {
-    width: 44, height: 44,
-    borderRadius: 12,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  acctHubBody:  { flex: 1 },
-  acctHubTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: c.text.primary,
-    marginBottom: 6,
-  },
-  acctHubCountRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginBottom: 6,
-  },
-  acctHubCountPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  acctHubCountText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: c.text.secondary,
-    letterSpacing: 0.2,
-  },
-  acctHubHint: {
-    fontSize: 12,
-    color: c.text.muted,
-    lineHeight: 16,
-  },
+  expanded: { paddingHorizontal: 14, paddingBottom: 14, gap: 8 },
+  kv: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingVertical: 2 },
+  kvLabel: { fontSize: 14, color: c.text.primary },
+  kvValue: { fontSize: 14, fontWeight: '700', color: c.text.primary },
+  kvValueWarn: { color: c.state.warningSurfaceText },
+  actionRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  quietBtn: { flex: 1, minHeight: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: c.bg.surfaceAlt },
+  quietBtnText: { fontSize: 13, fontWeight: '700', color: c.text.secondary },
 
-  emptyRow: {
-    fontSize: 12,
-    color: c.text.muted,
-    fontStyle: 'italic',
-    textAlign: 'center',
-    paddingVertical: 8,
-  },
-  emptyGroupHint: {
-    fontSize: 12,
-    color: c.text.secondary,
-    textAlign: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 8,
-    backgroundColor: c.bg.surface,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    borderStyle: 'dashed',
-  },
-
-  // groupHeader is reused as a generic section-heading style further up
-  // this screen (e.g. "Backup & maintenance") — the rest of the old
-  // inline group/item-row CRUD styles it used to belong to (groupCard,
-  // groupTitle, groupDeleteBtn, etc.) were removed in the v4 polish pass
-  // along with the JSX that rendered them (see AccountsScreen.js /
-  // CategoriesScreen.js for where that UI now lives).
-  groupHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 4,
-  },
-  itemDelete: {
-    width: 24, height: 24, borderRadius: 12,
-    backgroundColor: c.bg.surfaceAlt,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  itemEdit: {
-    width: 24, height: 24, borderRadius: 12,
-    backgroundColor: c.state.infoSurface,
-    alignItems: 'center', justifyContent: 'center',
-    marginRight: 6,
-  },
-
-  // Currency (F9 Tier 2) --------------------------------------------------
-  fxEquationRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  fxEquationInput: { flex: 1, marginBottom: 0, textAlign: 'center' },
-  fxEquationText: { color: c.text.primary, fontSize: 13, fontWeight: '800' },
-  currencyRow: {
-    gap: 6,
-    paddingVertical: 4,
-    paddingRight: 8,
-  },
-  currencyChip: {
-    minWidth: 62,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
-    alignItems: 'center',
-  },
-  currencyChipActive: {
-    borderColor: c.accent.primary,
-    backgroundColor: c.state.infoSurface,
-  },
-  currencyChipCode: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: c.text.secondary,
-    letterSpacing: 0.4,
-  },
-  currencyChipCodeActive: {
-    color: '#1e40af',
-  },
-  currencyChipSymbol: {
-    fontSize: 12,
-    color: c.text.secondary,
-    marginTop: 2,
-  },
-  fxRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 4,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: c.border.subtle,
-  },
-  fxCode: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.primary,
-    width: 44,
-  },
-  fxSymbol: {
-    fontSize: 13,
-    color: c.text.secondary,
-    width: 30,
-  },
-  fxRate: {
-    flex: 1,
-    fontSize: 13,
-    color: c.text.secondary,
-    fontVariant: ['tabular-nums'],
-  },
-  fxAddCard: {
-    marginTop: 8,
-    padding: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#c7d2fe',
-    backgroundColor: c.state.infoSurface,
-  },
-  fxAddTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#1e40af',
-    marginBottom: 4,
-  },
-
-  // ---- Sub-category nested list under an expanded category row ----
-  subCountBadge: {
-    fontSize: 11,
-    color: c.text.secondary,
-    fontWeight: '700',
-    textAlign: 'right',
-  },
-  subCountBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    marginRight: 8,
-  },
-  subList: {
-    marginLeft: 20,
-    marginTop: -2,
-    marginBottom: 6,
-    paddingLeft: 12,
-    borderLeftWidth: 2,
-    borderLeftColor: c.border.subtle,
-    gap: 6,
-    paddingVertical: 6,
-  },
-  subEmpty: {
-    fontSize: 11,
-    color: c.text.muted,
-    fontStyle: 'italic',
-    paddingVertical: 4,
-  },
-  subRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  subDot: { width: 6, height: 6, borderRadius: 3, marginRight: 8 },
-  subEmoji: { fontSize: 15, marginRight: 6 },
-  subLabel: { flex: 1, fontSize: 13, color: c.text.primary, fontWeight: '500' },
-  subDelete: {
-    width: 22, height: 22, borderRadius: 11,
-    backgroundColor: c.bg.surfaceAlt,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  subEdit: {
-    width: 22, height: 22, borderRadius: 11,
-    backgroundColor: c.state.infoSurface,
-    alignItems: 'center', justifyContent: 'center',
-    marginRight: 6,
-  },
-  addSubButton: {
-    borderRadius: 8,
-    paddingVertical: 6,
-    backgroundColor: c.bg.surface,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: '#c7d2fe',
-  },
-  addSubButtonText: { color: c.accent.primary, fontWeight: '600', fontSize: 11 },
-
-  exportBtn: {
-    backgroundColor: c.bg.hero,
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  exportBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'center' },
-  exportBtnText: { color: c.text.onHero, fontWeight: '700', fontSize: 15 },
-
-  backupButtonRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 10,
-  },
-  backupBtn: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  backupBtnPrimary: {
-    backgroundColor: '#2563eb',
-  },
-  backupBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 6, justifyContent: 'center' },
-  backupBtnPrimaryText: {
-    color: c.text.onHero,
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  backupBtnGhost: {
-    backgroundColor: c.bg.surface,
-    borderWidth: 1,
-    borderColor: '#c7d2fe',
-  },
-  backupBtnGhostText: {
-    color: c.accent.primary,
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  backupLastHint: {
-    marginTop: 10,
-    fontSize: 12,
-    color: c.text.secondary,
-    lineHeight: 16,
-  },
-  backupHelp: {
-    fontSize: 11,
-    color: c.text.secondary,
-    marginTop: 8,
-    lineHeight: 15,
-  },
-  // BK-L3: styled callout so the "not included" list can't get lost.
-  backupHelpWarnRow: {
-    flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 6,
-  },
-  backupHelpWarn: {
-    fontSize: 11,
-    color: c.accent.warningText,
-    fontWeight: '600',
-    lineHeight: 15,
-    flexShrink: 1,
-  },
-
-  // Voice notes storage (B6.6)
-  sectionHelp: {
-    fontSize: 12,
-    color: c.text.secondary,
-    marginTop: 2,
-    marginBottom: 10,
-    lineHeight: 16,
-  },
-  voiceUsageCard: {
-    backgroundColor: c.bg.surfaceAlt,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    borderRadius: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    marginTop: 4,
-    marginBottom: 10,
-  },
-  voiceUsageRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 6,
-  },
-  voiceUsageLabel: { fontSize: 13, color: c.text.secondary },
-  voiceUsageValue: { fontSize: 13, fontWeight: '700', color: c.text.primary },
-  voiceButtonRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  voiceBtn: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  voiceBtnGhost: {
-    borderWidth: 1,
-    borderColor: c.border.strong,
-    backgroundColor: c.bg.surface,
-  },
-  voiceBtnGhostText: { fontSize: 13, fontWeight: '700', color: c.text.secondary },
-  voiceBtnDisabled: { opacity: 0.5 },
-
-  // Theme picker chips (Appearance section)
-  themeRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  themeChip: {
-    flex: 1,
-    paddingVertical: 12,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
-    alignItems: 'center',
-  },
-  themeChipInner: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  themeChipActive: {
-    borderColor: c.accent.primary,
-    backgroundColor: c.state.infoSurface,
-  },
-  themeChipText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: c.text.secondary,
-  },
-  themeChipTextActive: {
-    color: c.state.infoSurfaceText,
-  },
-
-  // Font picker chips (Look & feel → Font) — compact wrap, like theme chips
-  fontRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  fontChip: {
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  fontChipActive: {
-    borderColor: c.accent.primary,
-    backgroundColor: c.state.infoSurface,
-  },
-  fontChipText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: c.text.secondary,
-  },
-  fontChipTextActive: {
-    color: c.state.infoSurfaceText,
-  },
-
-  addForm: {
-    backgroundColor: c.bg.surface,
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    gap: 10,
-  },
-  addFormRow: { flexDirection: 'row', gap: 8 },
-  addInput: {
-    backgroundColor: c.bg.surface,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-    color: c.text.primary,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  emojiInput: {
-    width: 60,
-    textAlign: 'center',
-    fontSize: 20,
-  },
-  pickerLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: c.text.secondary,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  colorRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  colorSwatch: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    borderWidth: 2,
-    borderColor: 'transparent',
-  },
-  colorSwatchSelected: {
-    borderColor: c.text.primary,
-  },
-  formButtonsRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 4,
-  },
-  formBtn: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  formBtnCancel: { backgroundColor: c.bg.surfaceAlt },
-  formBtnCancelText: { color: c.text.secondary, fontWeight: '600' },
-  formBtnAdd: { backgroundColor: c.accent.primary },
-  formBtnAddText: { color: c.text.onHero, fontWeight: '700' },
-
-  whisperStatusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 10,
-  },
-  whisperStatusIcon: { marginRight: 4 },
-  whisperStatusText: {
-    fontSize: 13,
-    color: c.text.secondary,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
-  },
-  whisperButtonRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  whisperBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  whisperBtnPrimary: { backgroundColor: c.accent.primary },
-  whisperBtnPrimaryText: { color: c.text.onHero, fontWeight: '700', fontSize: 13 },
-  whisperBtnGhost: {
-    backgroundColor: c.bg.surfaceAlt,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  whisperBtnGhostText: { color: c.text.secondary, fontWeight: '600', fontSize: 13 },
-  whisperBtnDanger: {
-    backgroundColor: c.state.errorSurface,
-    borderWidth: 1,
-    borderColor: withAlpha(c.accent.expense, 0.3),
-  },
-  whisperBtnDangerText: { color: c.state.errorText, fontWeight: '600', fontSize: 13 },
-  whisperHelp: {
-    fontSize: 11,
-    color: c.text.secondary,
-    marginTop: 8,
-    lineHeight: 15,
-  },
-
-  // ---- AI Insights section --------------------------------------------
-  //
-  // Own scale for chip / toggle sizing so it reads a touch more
-  // prominent than the surrounding sections — AI is a headline feature
-  // and merits the extra visual weight.
-  aiToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
-    marginTop: 8,
-  },
-  aiToggleLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.primary,
-  },
-  aiPrivacyCard: {
-    marginTop: 12,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: withAlpha(c.accent.investment, 0.2),
-    backgroundColor: withAlpha(c.accent.investment, 0.063),
-  },
-  aiPrivacyTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.primary,
-    marginBottom: 6,
-  },
-  aiPrivacyBody: {
-    fontSize: 12,
-    color: c.text.secondary,
-    lineHeight: 17,
-  },
-  aiConsent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 12,
-  },
-  aiCheckbox: {
-    width: 18,
-    height: 18,
-    borderRadius: 4,
-    borderWidth: 1.5,
-    borderColor: c.border.strong,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: c.bg.surface,
-  },
-  aiConsentLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: c.text.primary,
-    flex: 1,
-  },
-  aiFieldLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: c.text.secondary,
-    letterSpacing: 0.3,
-    textTransform: 'uppercase',
-    marginTop: 14,
-    marginBottom: 6,
-  },
-  aiProviderRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  aiProviderChip: {
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  aiProviderLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: c.text.secondary,
-  },
-  // Small pill sitting right above the API-key input showing where
-  // the key gets stored. Green when the platform offers real
-  // encryption (iOS Keychain / Android Keystore); amber on web
-  // (localStorage fallback — not actually encrypted).
-  aiKeyBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    alignSelf: 'flex-start',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  aiKeyBadgeText: { fontSize: 11, fontWeight: '700' },
-
-  // Danger zone (Reset everything). Red border + soft red fill so it
-  // stands out at the bottom of the screen without shouting. Uses the
-  // theme's error-surface pair so it doesn't render as a stray light-pink
-  // card in dark mode.
-  dangerSection: {
-    borderColor: withAlpha(c.accent.expense, 0.3),
-    backgroundColor: c.state.errorSurface,
-  },
-  dangerTitle: {
-    color: c.state.errorText,
-  },
-  dangerBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingVertical: 14,
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: c.accent.expense,
-    backgroundColor: c.bg.surface,
-    marginTop: 8,
-  },
-  dangerBtnIconWrap: { width: 28, alignItems: 'center' },
-  dangerBtnTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: c.accent.expense,
-  },
-  dangerBtnSub: {
-    fontSize: 12,
-    color: c.state.errorText,
-    marginTop: 2,
-    lineHeight: 16,
-  },
-
-  // "Try the app" — soft green accent so it feels inviting (vs. red for
-  // Danger zone). The destructive confirm dialog handles the warning
-  // that this replaces existing data. Uses the theme's success-surface
-  // pair for the same dark-mode reason as dangerSection above.
-  demoBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingVertical: 14,
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: withAlpha(c.accent.income, 0.6),
-    backgroundColor: c.state.successSurface,
-    marginTop: 8,
-  },
-  demoBtnIconWrap: { width: 28, alignItems: 'center' },
-  demoBtnTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: c.state.successSurfaceText,
-  },
-  demoBtnSub: {
-    fontSize: 12,
-    color: c.state.successSurfaceText,
-    marginTop: 2,
-    lineHeight: 16,
-  },
+  field: { gap: 6 },
+  voiceHead: { marginTop: 12 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
+  chip: {
+    paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999,
+    borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface,
+  },
+  chipSelected: { backgroundColor: c.accent.primarySoft, borderColor: c.accent.primary },
+  chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
+  chipTextSelected: { fontWeight: '700', color: c.accent.primary },
+  input: {
+    minHeight: 50, borderRadius: 14, borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface,
+    paddingHorizontal: 14, paddingVertical: 0, fontSize: 16, fontWeight: '600', color: c.text.primary,
+  },
+  keyBox: {
+    flexDirection: 'row', alignItems: 'center', gap: 8, height: 50, borderRadius: 14, borderWidth: 1,
+    borderColor: c.border.subtle, backgroundColor: c.bg.surface, paddingHorizontal: 14,
+  },
+  keyTap: { flex: 1, minWidth: 0, height: '100%', justifyContent: 'center' },
+  keyValue: { fontSize: 16, fontWeight: '600', color: c.text.primary },
+  keyPlaceholder: { fontSize: 16, fontWeight: '500', color: c.text.muted },
+  keyActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 20, paddingHorizontal: 4, paddingVertical: 2 },
+  disclosure: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingHorizontal: 4 },
+  endpointFields: { gap: 12, marginTop: 10 },
+  consentRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
+  checkbox: {
+    width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, borderColor: c.border.strong,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: c.bg.surface,
+  },
+  checkboxOn: { backgroundColor: c.accent.primary, borderColor: c.accent.primary },
+  consentLabel: { flex: 1, fontSize: 12.5, fontWeight: '600', color: c.text.primary },
 });

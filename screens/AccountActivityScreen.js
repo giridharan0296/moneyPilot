@@ -2,6 +2,8 @@ import { useMemo, useState, useEffect } from 'react';
 import {
   Dimensions,
   LayoutAnimation,
+  Modal,
+  Pressable,
   ScrollView,
   Text,
   TouchableOpacity,
@@ -11,10 +13,9 @@ import { useNavigation } from '@react-navigation/native';
 
 import ActivitySearchPane from '../components/ActivitySearchPane';
 import AppIcon from '../components/AppIcon';
+import EmptyIllustration from '../components/EmptyIllustration';
 import DateFilterBar from '../components/DateFilterBar';
-import { PieBreakdownView } from '../components/CategoryPieChart';
 import TrendBarChart from '../components/TrendBarChart';
-import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
 import { useDateFilter } from '../contexts/DateFilterContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
@@ -23,7 +24,6 @@ import { useTransfers } from '../contexts/TransfersContext';
 import {
   accountMonthlyInOut,
   accountPeriodOutflowBreakdown,
-  breakdownSummary,
   trendSummary,
 } from '../lib/accountActivityCharts';
 import {
@@ -36,6 +36,7 @@ import {
 import { formatMoneyDisplay } from '../lib/currency';
 import '../lib/motion';
 import { radii, spacing, moneyText } from '../lib/theme';
+import { useSheetPadding } from '../hooks/useSheetPadding';
 
 // Account movements can carry genuine paise (a synced bank balance, a
 // fractional EMI split flowing through as a transfer). `exact: true` drops
@@ -50,21 +51,9 @@ function animateExpand() {
   LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
 }
 
-const VIEW_MODES = [
-  { id: 'balance', label: 'Balance' },
-  { id: 'search', label: 'Find' },
-];
-
-const ROW_COLORS = {
-  Income: '#059669',
-  Expense: '#dc2626',
-  Investment: '#6366f1',
-  'Transfer in': '#0ea5e9',
-  'Transfer out': '#f59e0b',
-};
-
 export default function AccountActivityScreen() {
   const styles = useThemedStyles(makeStyles);
+  const sheetPad = useSheetPadding(24);
   const colors = useThemeColors();
   const navigation = useNavigation();
   const { accounts, baseCurrency, categories, fxRates } = useSettings();
@@ -72,6 +61,7 @@ export default function AccountActivityScreen() {
   const { transfers } = useTransfers();
   const { range, label: rangeLabel, isAllTime } = useDateFilter();
   const [viewMode, setViewMode] = useState('balance');
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [accountId, setAccountId] = useState(ALL_ACCOUNTS_ID);
   const [showAllRows, setShowAllRows] = useState(false);
   const [expanded, setExpanded] = useState({ trend: false, outflow: true });
@@ -165,7 +155,7 @@ export default function AccountActivityScreen() {
   if (accounts.length === 0 || !activity) {
     return (
       <View style={styles.empty}>
-        <AppIcon name="wallet" size={40} color={styles.emptyIcon.color} strokeWidth={1.8} />
+        <EmptyIllustration kind="account" color={colors.accent.primary} />
         <Text style={styles.emptyTitle}>No accounts yet</Text>
         <Text style={styles.emptyText}>
           Add a bank, wallet, or cash account to see opening balance, money in/out, and closing balance.
@@ -186,61 +176,61 @@ export default function AccountActivityScreen() {
   const currency = isAllAccounts ? baseCurrency : (activeAccount.currency ?? baseCurrency);
   const searchScopeHint = isAllAccounts
     ? 'Searching across all accounts'
-    : `Searching in ${activeAccount.emoji} ${activeAccount.label}`;
+    : `Searching in ${activeAccount.label}`;
 
   return (
     <View style={styles.screen}>
       <View style={styles.headerBlock}>
-        <Text style={styles.subheading}>
-          Overall cash across every account, or drill into one ledger.
-        </Text>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chips}
+        <View style={styles.accountRow}>
+        <TouchableOpacity
+          onPress={() => setPickerOpen(true)}
+          activeOpacity={0.7}
+          style={styles.accountField}
+          accessibilityRole="button"
+          accessibilityLabel={`Account: ${isAllAccounts ? 'All accounts' : activeAccount?.label}. Change`}
         >
-          <TouchableOpacity
-            onPress={() => setAccountId(ALL_ACCOUNTS_ID)}
-            style={[styles.chip, isAllAccounts && styles.chipActive]}
-          >
-            <Text style={[styles.chipText, isAllAccounts && styles.chipTextActive]}>
-              All accounts
-            </Text>
-          </TouchableOpacity>
-          {accounts.map((account) => {
-            const selected = !isAllAccounts && account.id === activeAccount?.id;
-            return (
-              <TouchableOpacity
-                key={account.id}
-                onPress={() => setAccountId(account.id)}
-                style={[styles.chip, selected && styles.chipActive]}
-              >
-                <Text style={[styles.chipText, selected && styles.chipTextActive]}>
-                  {account.emoji} {account.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-
-        <View style={styles.modeSwitch}>
-          {VIEW_MODES.map(({ id, label }) => {
-            const active = viewMode === id;
-            return (
-              <TouchableOpacity
-                key={id}
-                onPress={() => setViewMode(id)}
-                style={[styles.modeSegment, active && styles.modeSegmentActive]}
-                activeOpacity={0.75}
-              >
-                <Text style={[styles.modeSegmentText, active && styles.modeSegmentTextActive]}>
-                  {label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
+          <Text style={styles.accountFieldText} numberOfLines={1}>{isAllAccounts ? 'All accounts' : activeAccount?.label}</Text>
+          <AppIcon name="chevron-down" size={20} color={colors.text.muted} />
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => setViewMode((mode) => (mode === 'search' ? 'balance' : 'search'))}
+          style={styles.findButton}
+          accessibilityRole="button"
+          accessibilityLabel={viewMode === 'search' ? 'Back to the statement' : 'Find in this statement'}
+        >
+          <AppIcon name={viewMode === 'search' ? 'x' : 'search'} size={20} color={colors.accent.transfer} />
+        </TouchableOpacity>
         </View>
       </View>
+
+      <Modal visible={pickerOpen} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setPickerOpen(false)}>
+        <Pressable style={styles.pickerBackdrop} onPress={() => setPickerOpen(false)} accessibilityRole="button" accessibilityLabel="Close">
+          <Pressable style={[styles.pickerSheet, sheetPad]} onPress={() => {}}>
+            <View style={styles.pickerHandle} />
+            <Text style={styles.pickerTitle}>Choose account</Text>
+            <ScrollView style={styles.pickerBody}>
+              {[{ id: ALL_ACCOUNTS_ID, label: 'All accounts' }, ...accounts].map((account) => {
+                const selected = account.id === ALL_ACCOUNTS_ID ? isAllAccounts : !isAllAccounts && account.id === activeAccount?.id;
+                return (
+                  <TouchableOpacity
+                    key={account.id}
+                    onPress={() => {
+                      setAccountId(account.id);
+                      setPickerOpen(false);
+                    }}
+                    style={styles.pickerRow}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                  >
+                    <Text style={[styles.pickerRowText, selected && styles.pickerRowTextSelected]} numberOfLines={1}>{account.label}</Text>
+                    {selected ? <AppIcon name="check" size={18} color={colors.accent.primary} strokeWidth={2.4} /> : null}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       {viewMode === 'search' ? (
         <ActivitySearchPane
@@ -261,9 +251,9 @@ export default function AccountActivityScreen() {
 
           <View style={styles.summary}>
             <Metric label="Opening" value={activity.opening} color={colors.text.primary} currency={currency} />
+            <Metric label="Closing" value={activity.closing} color={colors.text.primary} currency={currency} />
             <Metric label="Money in" value={activity.moneyIn} color={colors.accent.income} currency={currency} />
             <Metric label="Money out" value={activity.moneyOut} color={colors.accent.expense} currency={currency} />
-            <Metric label="Closing" value={activity.closing} color={colors.accent.primary} currency={currency} />
           </View>
           <Text style={styles.periodLabel}>
             {isAllTime ? 'All time through today' : rangeLabel}
@@ -275,11 +265,9 @@ export default function AccountActivityScreen() {
             </Text>
           ) : isAllTime ? (
             <Text style={styles.balanceHint}>
-              Closing matches the balance shown on Settings → Accounts for this account.
+              Closing matches the balance shown on Menu → Accounts for this account.
             </Text>
           ) : null}
-
-          <Text style={styles.chartsLabel}>Charts</Text>
 
           <ExpandableChartSection
             title="12-month trend"
@@ -296,28 +284,17 @@ export default function AccountActivityScreen() {
             />
           </ExpandableChartSection>
 
-          <ExpandableChartSection
-            title="Outflow breakdown"
-            subtitle={`${isAllTime ? 'All time' : rangeLabel} · expenses, investments, and transfers out.`}
-            collapsedHint={breakdownSummary(outflowBreakdown, currency, formatMoney)}
-            expanded={expanded.outflow}
-            onToggle={() => toggleSection('outflow')}
-          >
-            {outflowBreakdown.length === 0 ? (
-              <VisualEmptyState
-                icon="pie-chart"
-                title="No outflows in this period"
-                body="Change the period or add a transaction."
-                tint={colors.accent.expense}
-              />
-            ) : (
-              <PieBreakdownView
-                rows={outflowBreakdown}
-                baseCurrency={currency}
-                emptyLabel="No outflows in this period"
-              />
-            )}
-          </ExpandableChartSection>
+          {outflowBreakdown.length > 0 ? (
+            <View style={styles.wentCard}>
+              <Text style={styles.wentTitle}>WHERE THE MONEY WENT</Text>
+              {outflowBreakdown.map((row) => (
+                <View key={row.id ?? row.label} style={styles.wentRow}>
+                  <Text style={styles.wentName} numberOfLines={1}>{row.label}</Text>
+                  <Text style={styles.wentAmount}>{formatMoney(row.value, currency)}</Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
 
           <Text style={styles.sectionTitle}>Activity ({activity.rows.length})</Text>
           {activity.rows.length === 0 ? (
@@ -387,30 +364,21 @@ function ExpandableChartSection({
 function ActivityRow({ row, currency }) {
   const styles = useThemedStyles(makeStyles);
   const colors = useThemeColors();
-  const barColor = ROW_COLORS[row.label] ?? colors.text.muted;
   const positive = row.delta >= 0;
 
   return (
     <View style={styles.rowCard}>
-      <View style={[styles.rowBar, { backgroundColor: barColor }]} />
       <View style={styles.rowBody}>
-        <View style={styles.rowTop}>
-          <Text style={styles.rowTitle} numberOfLines={2}>{row.note || row.label}</Text>
-          <Text style={[styles.rowAmount, { color: positive ? colors.accent.income : colors.accent.expense }]}>
-            {positive ? '+' : '−'}{formatMoney(Math.abs(row.delta), currency)}
-          </Text>
-        </View>
-        <Text style={styles.rowMeta}>
-          {row.label}
+        <Text style={styles.rowTitle} numberOfLines={1}>{row.note || row.label}</Text>
+        <Text style={styles.rowMeta} numberOfLines={1}>
+          {new Date(row.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
+          {row.note ? ` · ${row.label}` : ''}
           {row.accountLabel ? ` · ${row.accountLabel}` : ''}
-          {' · '}
-          {new Date(row.createdAt).toLocaleDateString(undefined, {
-            day: 'numeric',
-            month: 'short',
-            year: 'numeric',
-          })}
         </Text>
       </View>
+      <Text style={[styles.rowAmount, { color: positive ? colors.accent.income : colors.text.primary }]}>
+        {positive ? '+' : '−'}{formatMoney(Math.abs(row.delta), currency)}
+      </Text>
     </View>
   );
 }
@@ -426,45 +394,51 @@ function Metric({ label, value, color, currency }) {
 }
 
 const makeStyles = (c) => ({
+  accountRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: spacing.sm },
+  findButton: {
+    width: 50,
+    minHeight: 50,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
+  },
+  accountField: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    minHeight: 50,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
+  },
+  accountFieldText: { flex: 1, fontSize: 16, fontWeight: '600', color: c.text.primary },
+  wentCard: { padding: 16, gap: 10, marginBottom: 12, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface },
+  wentTitle: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, color: c.text.muted },
+  wentRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
+  wentName: { flex: 1, minWidth: 0, fontSize: 14, color: c.text.secondary },
+  wentAmount: { fontSize: 14, fontWeight: '700', color: c.text.primary, fontVariant: ['tabular-nums'] },
+  pickerBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: c.bg.scrim },
+  pickerSheet: { maxHeight: '75%', backgroundColor: c.bg.surface, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 24, gap: 12 },
+  pickerHandle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: c.border.subtle },
+  pickerTitle: { fontSize: 22, fontWeight: '800', letterSpacing: -0.4, color: c.text.primary },
+  pickerBody: { flexGrow: 0 },
+  pickerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 50, borderTopWidth: 1, borderTopColor: c.border.subtle },
+  pickerRowText: { flex: 1, fontSize: 15, fontWeight: '600', color: c.text.primary },
+  pickerRowTextSelected: { color: c.accent.primary, fontWeight: '700' },
   screen: { flex: 1, backgroundColor: c.bg.canvas },
   headerBlock: {
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.sm,
     paddingBottom: spacing.xs,
   },
-  subheading: { color: c.text.secondary, fontSize: 13, marginBottom: spacing.sm },
-  chips: { gap: spacing.sm, paddingBottom: spacing.md },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: radii.pill,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  chipActive: { backgroundColor: c.accent.primary, borderColor: c.accent.primary },
-  chipText: { color: c.text.secondary, fontWeight: '600', fontSize: 12 },
-  chipTextActive: { color: c.text.inverse },
-  modeSwitch: {
-    flexDirection: 'row',
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: radii.pill,
-    padding: 3,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  modeSegment: {
-    flex: 1,
-    paddingVertical: 9,
-    borderRadius: radii.pill,
-    alignItems: 'center',
-  },
-  modeSegmentActive: {
-    backgroundColor: c.bg.surface,
-    boxShadow: [{ offsetX: 0, offsetY: 1, blurRadius: 4, color: 'rgba(0, 0, 0, 0.06)' }],
-    elevation: 1,
-  },
-  modeSegmentText: { fontSize: 13, fontWeight: '700', color: c.text.secondary },
-  modeSegmentTextActive: { color: c.text.primary },
   container: { paddingHorizontal: spacing.lg, paddingBottom: 40, paddingTop: spacing.xs },
   periodLabel: { marginTop: spacing.sm, marginBottom: spacing.sm, color: c.text.secondary, fontWeight: '700', fontSize: 12 },
   summary: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
@@ -477,19 +451,10 @@ const makeStyles = (c) => ({
     borderColor: c.border.subtle,
     borderRadius: radii.lg,
   },
-  metricLabel: { color: c.text.secondary, fontWeight: '700', fontSize: 10, textTransform: 'uppercase' },
+  metricLabel: { color: c.text.secondary, fontSize: 12.5 },
   metricValue: { ...moneyText.tile, marginTop: 4 },
   sectionTitle: { marginTop: spacing.xl, marginBottom: spacing.sm, fontSize: 15, fontWeight: '800', color: c.text.primary },
   balanceHint: { marginTop: spacing.sm, fontSize: 11, color: c.text.secondary, fontStyle: 'italic' },
-  chartsLabel: {
-    marginTop: spacing.xl,
-    marginBottom: spacing.xs,
-    fontSize: 11,
-    fontWeight: '700',
-    color: c.text.secondary,
-    letterSpacing: 0.5,
-    textTransform: 'uppercase',
-  },
   card: {
     backgroundColor: c.bg.surface,
     borderRadius: radii.xl,
@@ -532,19 +497,20 @@ const makeStyles = (c) => ({
   showMoreText: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
   rowCard: {
     flexDirection: 'row',
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.md,
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
     marginBottom: spacing.sm,
-    overflow: 'hidden',
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
   },
-  rowBar: { width: 4 },
-  rowBody: { flex: 1, padding: spacing.md },
-  rowTop: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
-  rowTitle: { flex: 1, color: c.text.primary, fontWeight: '600', fontSize: 13 },
-  rowMeta: { color: c.text.muted, fontSize: 11, marginTop: spacing.xs },
-  rowAmount: { fontSize: 13, fontWeight: '800' },
+  rowBody: { flex: 1, minWidth: 0 },
+  rowTitle: { color: c.text.primary, fontWeight: '600', fontSize: 15 },
+  rowMeta: { color: c.text.secondary, fontSize: 12.5, lineHeight: 17 },
+  rowAmount: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
   empty: {
     flex: 1,
     justifyContent: 'center',
@@ -552,9 +518,8 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.canvas,
     padding: 24,
   },
-  emptyIcon: { color: c.text.muted },
   emptyTitle: { marginTop: 12, fontSize: 16, fontWeight: '800', color: c.text.primary },
   emptyText: { color: c.text.secondary, fontSize: 13, textAlign: 'center', lineHeight: 19, marginTop: 8 },
-  emptyBtn: { marginTop: 16, paddingHorizontal: 18, paddingVertical: 11, borderRadius: 10, backgroundColor: c.accent.primary },
+  emptyBtn: { marginTop: 16, paddingHorizontal: 18, paddingVertical: 11, borderRadius: radii.md, backgroundColor: c.accent.primary },
   emptyBtnText: { color: c.text.inverse, fontWeight: '700', fontSize: 14 },
 });

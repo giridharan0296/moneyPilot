@@ -15,7 +15,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { useRoute } from '@react-navigation/native';
 import {
-  Alert,
   ScrollView,
   Switch,
   Text,
@@ -25,6 +24,8 @@ import {
 
 import RecurringForm from '../components/RecurringForm';
 import AppIcon from '../components/AppIcon';
+import SegmentedControl from '../components/SegmentedControl';
+import CategoryIcon from '../components/CategoryIcon';
 import HelpSheet from '../components/HelpSheet';
 import { EmptyState, StatusBadge } from '../components/UiPrimitives';
 import { useRecurring } from '../contexts/RecurringContext';
@@ -32,17 +33,30 @@ import { useInsurancePolicies } from '../contexts/InsurancePoliciesContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
-import { formatMoney as formatMoneyCurrency } from '../lib/currency';
+import { useTransfers } from '../contexts/TransfersContext';
+import { baseAmountOf, formatMoney as formatMoneyCurrency, formatMoneyDisplay } from '../lib/currency';
 import {
   formatFrequency,
+  monthlyRuleTotals,
   upcomingOccurrence,
 } from '../lib/recurring';
+import { radii } from '../lib/theme';
+import { showDialog } from '../lib/dialog';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 
 const TYPE_META = {
-  expense:    { label: 'Expenses',    icon: 'credit-card',  color: '#dc2626', prefix: '-' },
-  income:     { label: 'Income',      icon: 'wallet',       color: '#059669', prefix: '+' },
-  investment: { label: 'Investments', icon: 'bar-chart-2',  color: '#6366f1', prefix: '→ ' },
+  expense:    { label: 'Expenses',    icon: 'credit-card',  colorKey: 'expense', prefix: '-' },
+  income:     { label: 'Income',      icon: 'wallet',       colorKey: 'income', prefix: '+' },
+  investment: { label: 'Investments', icon: 'bar-chart-2',  colorKey: 'investment', prefix: '→ ' },
+  transfer:   { label: 'Transfers',   icon: 'repeat',       colorKey: 'transfer', prefix: '' },
 };
+
+// A transfer rule has no category; show it as "From → To".
+function transferRouteLabel(rule, findAccount) {
+  const from = findAccount(rule.accountId)?.label ?? 'Account removed';
+  const to = findAccount(rule.targetAccountId)?.label ?? 'Account removed';
+  return `${from} → ${to}`;
+}
 
 export default function RecurringTransactionsScreen({ navigation }) {
   const route = useRoute();
@@ -59,8 +73,9 @@ export default function RecurringTransactionsScreen({ navigation }) {
     deleteRuleGeneratedTransactions,
   } = useRecurring();
   const { linkRecurringRule } = useInsurancePolicies();
-  const { findCategory, findAccount, baseCurrency } = useSettings();
+  const { findCategory, findAccount, baseCurrency, fxRates } = useSettings();
   const { showToast, showUndoableToast } = useToast();
+  const { transfers, deleteTransfer, restoreTransfer } = useTransfers();
 
   // UI state
   //   creating   — the new-rule form is open at the top
@@ -113,12 +128,20 @@ export default function RecurringTransactionsScreen({ navigation }) {
   }, [navigation, creating, themeColors.text.primary]);
 
   // Group rules by type so we can render three tidy sections.
-  const grouped = {
-    expense: [],
-    income: [],
-    investment: [],
-  };
-  for (const r of rules) grouped[r.type]?.push(r);
+  const nextDate = (rule) => upcomingOccurrence(rule, new Date())?.getTime() ?? Infinity;
+  const sections = [
+    { key: 'active', title: 'Next up', items: rules.filter((rule) => rule.active).sort((a, b) => nextDate(a) - nextDate(b)) },
+    { key: 'paused', title: 'Paused', items: rules.filter((rule) => !rule.active) },
+  ];
+  const monthly = monthlyRuleTotals(rules, (rule) => {
+    const account = findAccount(rule.accountId);
+    return baseAmountOf(
+      { amount: rule.amount, currency: rule.currency ?? account?.currency ?? baseCurrency },
+      fxRates,
+      baseCurrency,
+      'amount',
+    );
+  });
 
   const handleAdd = (values) => {
     const policyId = linkPolicyId;
@@ -162,11 +185,19 @@ export default function RecurringTransactionsScreen({ navigation }) {
   // an explicit, informed choice.
   const handleDelete = (rule) => {
     if (editingId === rule.id) setEditingId(null);
-    const cat = findCategory(rule.type, rule.categoryId);
-    const label = `${cat?.emoji ?? '📌'} ${cat?.label ?? 'Rule'}`;
+    const isTransfer = rule.type === 'transfer';
+    const cat = isTransfer ? null : findCategory(rule.type, rule.categoryId);
+    const label = isTransfer
+      ? (rule.note?.trim() || transferRouteLabel(rule, findAccount))
+      : (cat?.label ?? 'Rule');
 
-    const generated = getRuleGeneratedTransactions(rule.id);
-    const count = generated.length;
+    // Transfer rules book transfers, not transactions (RecurringTransferSync).
+    const generatedTransfers = isTransfer
+      ? transfers.filter((t) => t.recurringRuleId === rule.id)
+      : [];
+    const generated = isTransfer ? [] : getRuleGeneratedTransactions(rule.id);
+    const count = isTransfer ? generatedTransfers.length : generated.length;
+    const noun = isTransfer ? 'transfer' : 'transaction';
 
     const doRuleOnly = () => {
       deleteRule(rule.id);
@@ -181,13 +212,13 @@ export default function RecurringTransactionsScreen({ navigation }) {
       return;
     }
 
-    Alert.alert(
+    showDialog(
       'Delete recurring rule?',
-      `"${label}" has already generated ${count} transaction${count === 1 ? '' : 's'}. What should happen to them?`,
+      `"${label}" has already generated ${count} ${noun}${count === 1 ? '' : 's'}. What should happen to them?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Keep transactions',
+          text: isTransfer ? 'Keep transfers' : 'Keep transactions',
           onPress: doRuleOnly,
         },
         {
@@ -195,6 +226,21 @@ export default function RecurringTransactionsScreen({ navigation }) {
           style: 'destructive',
           onPress: () => {
             deleteRule(rule.id);
+            if (isTransfer) {
+              // Internal transfers only: deleting one just removes the row.
+              let removed = 0;
+              for (const t of generatedTransfers) {
+                if (deleteTransfer(t.id)?.ok !== false) removed += 1;
+              }
+              showUndoableToast({
+                message: `Deleted rule + ${removed} transfer${removed === 1 ? '' : 's'}: ${label}`,
+                onUndo: () => {
+                  restoreRule(rule);
+                  for (const t of generatedTransfers) restoreTransfer(t);
+                },
+              });
+              return;
+            }
             const removed = deleteRuleGeneratedTransactions(generated);
             showUndoableToast({
               message: `Deleted rule + ${removed} transaction${removed === 1 ? '' : 's'}: ${label}`,
@@ -207,101 +253,113 @@ export default function RecurringTransactionsScreen({ navigation }) {
   };
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.container}
-      keyboardShouldPersistTaps="handled"
-    >
-      <View style={styles.helpRow}>
-        <Text style={styles.helpLabel}>Recurring rules</Text>
-        <HelpSheet
-          title="Recurring rules"
-          summary="Rules automatically create transactions on their schedule."
-          items={['Use them for salary, rent, subscriptions, and SIPs.', 'Missed occurrences are back-filled the next time you open the app.']}
-        />
-      </View>
-
-      {creating && (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>New recurring rule</Text>
-          <RecurringForm
-            key={recurringTemplate ? 'from-template' : 'blank-recurring'}
-            initialValues={recurringTemplate ?? undefined}
-            submitLabel="Add rule"
-            onSubmit={handleAdd}
-            onCancel={() => {
-              setCreating(false);
-              setRecurringTemplate(null);
-              setLinkPolicyId(null);
-            }}
+    <KeyboardSafeView>
+      <ScrollView
+        style={styles.screen}
+        contentContainerStyle={styles.container}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.helpRow}>
+          <View style={styles.upcomingSwitch}>
+            <SegmentedControl
+              options={UPCOMING_TABS}
+              value="repeating"
+              onChange={(key) => { if (key === 'oneoff') navigation.replace('PlannedPayments'); }}
+            />
+          </View>
+          <HelpSheet
+            title="Recurring rules"
+            summary="Rules automatically create transactions on their schedule."
+            items={['Use them for salary, rent, subscriptions, and SIPs.', 'Missed occurrences are back-filled the next time you open the app.']}
           />
         </View>
-      )}
 
-      {rules.length === 0 && !creating && (
-        <EmptyState
-          hero
-          icon="repeat"
-          title="No recurring rules yet"
-          body="Rules for things that repeat, like salary, rent and SIPs. Added automatically."
-          hint="Start with (+) to create your first rule."
-          actionLabel="Add recurring rule"
-          onAction={() => {
-            setEditingId(null);
-            setCreating(true);
-          }}
-        />
-      )}
-
-      {(['expense', 'income', 'investment']).map((type) => {
-        const items = grouped[type];
-        if (items.length === 0) return null;
-        const meta = TYPE_META[type];
-        return (
-          <View key={type} style={styles.section}>
-            <View style={styles.sectionTitleRow}>
-              <AppIcon
-                name={meta.icon}
-                size={16}
-                color={meta.color}
-                strokeWidth={2.2}
-              />
-              <Text style={[styles.sectionTitle, { color: meta.color }]}>
-                {meta.label}
-              </Text>
-            </View>
-            {items.map((rule) => (
-              <View key={rule.id}>
-                {editingId === rule.id ? (
-                  <View style={styles.card}>
-                    <Text style={styles.cardTitle}>Edit rule</Text>
-                    <RecurringForm
-                      initialValues={rule}
-                      submitLabel="Save changes"
-                      onSubmit={handleUpdate(rule.id)}
-                      onCancel={() => setEditingId(null)}
-                    />
-                  </View>
-                ) : (
-                  <RuleRow
-                    rule={rule}
-                    findCategory={findCategory}
-                    findAccount={findAccount}
-                    baseCurrency={baseCurrency}
-                    onEdit={() => {
-                      setCreating(false);
-                      setEditingId(rule.id);
-                    }}
-                    onDelete={() => handleDelete(rule)}
-                    onToggleActive={(v) => setRuleActive(rule.id, v)}
-                  />
-                )}
-              </View>
-            ))}
+        {creating && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>New recurring rule</Text>
+            <RecurringForm
+              key={recurringTemplate ? 'from-template' : 'blank-recurring'}
+              initialValues={recurringTemplate ?? undefined}
+              submitLabel="Save rule"
+              onSubmit={handleAdd}
+              onCancel={() => {
+                setCreating(false);
+                setRecurringTemplate(null);
+                setLinkPolicyId(null);
+              }}
+            />
           </View>
-        );
-      })}
-    </ScrollView>
+        )}
+
+        {rules.length === 0 && !creating && (
+          <EmptyState
+            hero
+            illustration="repeating"
+            icon="calendar-repeat"
+            title="No recurring rules yet"
+            body="Rules for things that repeat, like salary, rent and SIPs. Added automatically."
+            hint="Start with (+) to create your first rule."
+            actionLabel="Add recurring rule"
+            onAction={() => {
+              setEditingId(null);
+              setCreating(true);
+            }}
+          />
+        )}
+
+        {rules.length > 0 && !creating ? (
+          <View style={styles.summaryCard}>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Money in, monthly</Text>
+              <Text style={[styles.summaryValue, { color: themeColors.accent.income }]}>{formatMoneyDisplay(monthly.moneyIn, baseCurrency)}</Text>
+            </View>
+            <View style={[styles.summaryRow, styles.summaryDivider]}>
+              <Text style={styles.summaryLabel}>Money out, monthly</Text>
+              <Text style={styles.summaryValue}>{formatMoneyDisplay(monthly.moneyOut, baseCurrency)}</Text>
+            </View>
+          </View>
+        ) : null}
+
+        {sections.map(({ key, title, items }) => {
+          if (items.length === 0) return null;
+          return (
+            <View key={key} style={styles.section}>
+              <View style={styles.sectionTitleRow}>
+                <Text style={styles.upcomingTitle}>{title.toUpperCase()}</Text>
+              </View>
+              {items.map((rule) => (
+                <View key={rule.id}>
+                  {editingId === rule.id ? (
+                    <View style={styles.card}>
+                      <Text style={styles.cardTitle}>Edit rule</Text>
+                      <RecurringForm
+                        initialValues={rule}
+                        submitLabel="Save changes"
+                        onSubmit={handleUpdate(rule.id)}
+                        onCancel={() => setEditingId(null)}
+                      />
+                    </View>
+                  ) : (
+                    <RuleRow
+                      rule={rule}
+                      findCategory={findCategory}
+                      findAccount={findAccount}
+                      baseCurrency={baseCurrency}
+                      onEdit={() => {
+                        setCreating(false);
+                        setEditingId(rule.id);
+                      }}
+                      onDelete={() => handleDelete(rule)}
+                      onToggleActive={(v) => setRuleActive(rule.id, v)}
+                    />
+                  )}
+                </View>
+              ))}
+            </View>
+          );
+        })}
+      </ScrollView>
+    </KeyboardSafeView>
   );
 }
 
@@ -317,8 +375,10 @@ function RuleRow({
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const meta = TYPE_META[rule.type];
-  const cat = findCategory(rule.type, rule.categoryId);
+  const meta = TYPE_META[rule.type] ?? TYPE_META.expense;
+  const isTransfer = rule.type === 'transfer';
+  const cat = isTransfer ? null : findCategory(rule.type, rule.categoryId);
+  const route = isTransfer ? transferRouteLabel(rule, findAccount) : null;
   const sub = rule.subCategoryId
     ? cat?.subCategories?.find((s) => s.id === rule.subCategoryId) ?? null
     : null;
@@ -340,20 +400,30 @@ function RuleRow({
       activeOpacity={0.7}
       onPress={onEdit}
     >
-      <Text style={styles.rowEmoji}>{cat?.emoji ?? '📌'}</Text>
+      {isTransfer ? (
+        <View style={[styles.transferTile, { backgroundColor: themeColors.accent.transfer + '22' }]}>
+          <AppIcon name="repeat" size={18} color={themeColors.accent.transfer} strokeWidth={2.2} />
+        </View>
+      ) : (
+        <CategoryIcon category={cat ?? { label: '?' }} size={40} />
+      )}
       <View style={styles.rowBody}>
         <View style={styles.rowTopLine}>
           <Text style={styles.rowLabel} numberOfLines={1}>
-            {rule.note?.trim() || cat?.label || 'Unknown'}
+            {rule.note?.trim() || (isTransfer ? 'Transfer' : cat?.label) || 'Unknown'}
           </Text>
-          <Text style={[styles.rowAmount, { color: meta.color }]}>
+          <Text style={[styles.rowAmount, { color: themeColors.accent[meta.colorKey] }]}>
             {meta.prefix}{formatMoneyCurrency(rule.amount, rule.currency ?? acc?.currency ?? baseCurrency)}
           </Text>
         </View>
         <Text style={styles.rowSub} numberOfLines={2}>
-          {cat?.label ?? 'Unknown'}
-          {sub ? ` · ${sub.emoji} ${sub.label}` : ''}
-          {acc ? `  ·  ${acc.emoji} ${acc.label}` : '  ·  Account removed'}
+          {isTransfer ? route : (
+            <>
+              {cat?.label ?? 'Unknown'}
+              {sub ? ` · ${sub.label}` : ''}
+              {acc ? `  ·  ${acc.label}` : '  ·  Account removed'}
+            </>
+          )}
         </Text>
         <View style={styles.rowMetaRow}>
           <Text style={styles.rowMeta}>{formatFrequency(rule)}</Text>
@@ -373,8 +443,8 @@ function RuleRow({
         <Switch
           value={rule.active}
           onValueChange={onToggleActive}
-          trackColor={{ false: themeColors.bg.surfaceAlt, true: meta.color + '88' }}
-          thumbColor={rule.active ? meta.color : themeColors.bg.surface}
+          trackColor={{ false: themeColors.bg.surfaceAlt, true: themeColors.accent[meta.colorKey] + '88' }}
+          thumbColor={rule.active ? themeColors.accent[meta.colorKey] : themeColors.bg.surface}
           accessibilityLabel={rule.active ? 'Pause rule' : 'Activate rule'}
         />
         <TouchableOpacity
@@ -391,35 +461,28 @@ function RuleRow({
   );
 }
 
-function formatMoney(n) {
-  if (!isFinite(n)) return '0.00';
-  return n.toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-}
+
+const UPCOMING_TABS = [
+  { key: 'repeating', label: 'Repeating' },
+  { key: 'oneoff', label: 'One-off' },
+];
 
 const makeStyles = (c) => ({
+  transferTile: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  summaryCard: { backgroundColor: c.bg.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle, marginBottom: 16 },
+  summaryRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingVertical: 12, paddingHorizontal: 14 },
+  summaryDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  summaryLabel: { fontSize: 14, color: c.text.secondary },
+  summaryValue: { fontSize: 15, fontWeight: '700', color: c.text.primary, fontVariant: ['tabular-nums'] },
+  upcomingTitle: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, color: c.text.muted },
+  upcomingSwitch: { flex: 1, marginRight: 8 },
   screen:    { flex: 1, backgroundColor: c.bg.canvas },
   container: { padding: 16, paddingBottom: 60 },
 
-  pageHint: {
-    fontSize: 13,
-    color: c.text.secondary,
-    lineHeight: 19,
-    marginBottom: 16,
-  },
   helpRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 16 },
-  helpLabel: { color: c.text.secondary, fontSize: 13, fontWeight: '700' },
 
   // ---- Section header (per type) ----
   section: { marginBottom: 20 },
-  sectionTitle: {
-    fontSize: 13,
-    fontWeight: '800',
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-  },
   sectionTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -430,7 +493,7 @@ const makeStyles = (c) => ({
   // ---- Rule row ----
   row: {
     backgroundColor: c.bg.surface,
-    borderRadius: 12,
+    borderRadius: radii.lg,
     padding: 12,
     marginBottom: 10,
     borderWidth: 1,
@@ -440,7 +503,6 @@ const makeStyles = (c) => ({
     gap: 10,
   },
   rowPaused: { opacity: 0.55 },
-  rowEmoji: { fontSize: 24 },
   rowBody: { flex: 1 },
   rowTopLine: {
     flexDirection: 'row',
@@ -463,7 +525,6 @@ const makeStyles = (c) => ({
     backgroundColor: c.state.errorSurface,
     alignItems: 'center', justifyContent: 'center',
   },
-  deleteBtnText: { color: c.state.errorText, fontSize: 12, fontWeight: '800' },
 
   // ---- Add-new / edit card ----
   card: {

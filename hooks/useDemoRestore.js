@@ -1,5 +1,4 @@
 import { useCallback } from 'react';
-import { Alert } from 'react-native';
 
 import { FONT_OPTIONS } from '../constants';
 import { useAllocation } from '../contexts/AllocationContext';
@@ -19,9 +18,12 @@ import {
   alertDemoLoadFailed,
   buildDemoPayload,
   confirmLoadDemo,
+  DEMO_LOADED_MESSAGE,
+  DEMO_LOADED_TITLE,
   DEMO_RESTORE_MESSAGE,
 } from '../lib/demoRestore';
 import { clearWriteBlocks } from '../lib/safeStorage';
+import { showDialog } from '../lib/dialog';
 
 export function useDemoRestore() {
   const { restoreState: restoreSettings } = useSettings();
@@ -38,7 +40,10 @@ export function useDemoRestore() {
   const { restoreState: restoreLoans } = useLoans();
   const { setThemeMode, setFontId } = useTheme();
 
-  const applyRestore = useCallback((payload) => {
+  const applyRestore = useCallback((payload, {
+    successTitle = 'Restored',
+    successMessage = 'Your data has been restored from the backup.',
+  } = {}) => {
     // Restoring / loading demo data deliberately replaces what is stored, so
     // keys that were blocked after a failed load may be written again.
     clearWriteBlocks();
@@ -63,6 +68,7 @@ export function useDemoRestore() {
       fxRates: d.currency?.fxRates,
       settingsMigrations: prefs.settingsMigrations,
       brokerDefaultsBySubCategory: prefs.brokerDefaultsBySubCategory,
+      brokers: d.brokers,
     }));
     runSection('portfolio', () => restorePortfolio(d.portfolio));
     runSection('netWorth', () => restoreNetWorth({
@@ -80,7 +86,7 @@ export function useDemoRestore() {
     runSection('plannedPayments', () => restorePlannedPayments({
       plannedPayments: d.plannedPayments ?? [],
     }));
-    runSection('allocation', () => restoreAllocation({ allocationTargets: d.allocationTargets ?? [] }));
+    runSection('allocation', () => restoreAllocation({ allocationTargets: d.allocationTargets }));
     runSection('loans', () => restoreLoans({
       loans: d.loans ?? [],
       customLoanKinds: d.customLoanKinds ?? [],
@@ -97,12 +103,9 @@ export function useDemoRestore() {
     });
 
     if (failures.length === 0) {
-      Alert.alert(
-        'Restored',
-        'Your data has been restored from the backup.',
-      );
+      showDialog(successTitle, successMessage);
     } else {
-      Alert.alert(
+      showDialog(
         'Partial restore',
         `Some sections could not be applied:\n\n${failures.join('\n')}\n\nEverything else was restored successfully.`,
       );
@@ -133,7 +136,10 @@ export function useDemoRestore() {
   } = {}) => {
     const doLoad = () => {
       try {
-        const ok = applyRestore(buildDemoPayload());
+        const ok = applyRestore(buildDemoPayload(), {
+          successTitle: DEMO_LOADED_TITLE,
+          successMessage: DEMO_LOADED_MESSAGE,
+        });
         if (ok) onAfterLoad?.();
       } catch (e) {
         console.warn('Load demo failed:', e);

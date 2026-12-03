@@ -1,61 +1,31 @@
 // Budgets and Goals — each arrives here with an explicit `tab` intent
 // (Plan landing page, Home's shortcuts, and the dedicated Budgets/Goals
 // routes all pass one — see resolveInitialTab below), so this screen shows
-// ONLY that one, with no switcher to the other. It used to show both as a
-// side-by-side tab pair; that was removed because nothing in the app ever
-// actually arrives without already knowing which one it wants; the pane
-// components (BudgetPane / GoalsPane) are still shared for a single "+" add
-// flow, they're just not both reachable from either screen anymore.
+// that one first, with a switcher to the other. The pane components
+// (BudgetPane / GoalsPane) share a single "+" add flow.
 
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import {
-  Modal,
-  Pressable,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { TouchableOpacity, View } from 'react-native';
 
 import AppIcon from '../components/AppIcon';
-import HeaderTitleWithIcon from '../components/HeaderTitleWithIcon';
-import MenuRow from '../components/MenuRow';
-import ScreenHelpIntro from '../components/ScreenHelpIntro';
+import SegmentedControl from '../components/SegmentedControl';
 import { BudgetPane } from '../screens/BudgetScreen';
 import { GoalsPane } from '../screens/GoalsScreen';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
-import { HELP_PLAN_CHOOSER } from '../lib/helpContent';
-import { radii, spacing } from '../lib/theme';
+import { spacing } from '../lib/theme';
 
 const CREATE_OPTIONS = [
   {
     id: 'budget',
-    icon: 'jar',
+    icon: 'budget',
     title: 'Monthly spending limit',
     description: 'Repeating cap per category or overall — resets each week, month, or year.',
     tint: '#dc2626',
     tab: 'budgets',
     signal: { type: 'budget' },
   },
-  {
-    id: 'save',
-    icon: 'flag',
-    title: 'Save toward a target',
-    description: 'Track progress toward a lump sum using linked accounts or assets.',
-    tint: '#059669',
-    tab: 'goals',
-    signal: { type: 'goal', kind: 'save' },
-    lockKind: true,
-  },
-  {
-    id: 'spend_cap',
-    icon: 'scale',
-    title: 'Cap spending for a period',
-    description: 'One-time ceiling across categories between a start date and deadline.',
-    tint: '#7c3aed',
-    tab: 'goals',
-    signal: { type: 'goal', kind: 'spend_cap' },
-    lockKind: true,
-  },
+  // The kind is chosen on the Add goal page itself.
+  { id: 'goal', tab: 'goals', signal: { type: 'goal', kind: 'save' } },
 ];
 
 function resolveInitialTab(route) {
@@ -67,16 +37,21 @@ function resolveInitialTab(route) {
   return 'budgets';
 }
 
+const PLAN_TABS = [
+  { key: 'budgets', label: 'Budgets' },
+  { key: 'goals', label: 'Goals' },
+];
+
 export default function PlansScreen({ navigation, route }) {
   const styles = useThemedStyles(makeStyles);
   const colors = useThemeColors();
   const [tab, setTab] = useState(() => resolveInitialTab(route));
-  const [createPickerVisible, setCreatePickerVisible] = useState(
-    route.params?.promptCreate === true,
-  );
   const [createSignal, setCreateSignal] = useState(null);
   const [lockGoalKind, setLockGoalKind] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
+  const [goalCreating, setGoalCreating] = useState(false);
+  const [closeGoalSignal, setCloseGoalSignal] = useState(0);
+  const [budgetCreating, setBudgetCreating] = useState(false);
 
   useEffect(() => {
     setFormOpen(false);
@@ -88,10 +63,10 @@ export default function PlansScreen({ navigation, route }) {
   }, [route.name, route.params?.tab]);
 
   useEffect(() => {
-    if (route.params?.promptCreate) {
-      setCreatePickerVisible(true);
-      navigation.setParams({ promptCreate: undefined });
-    }
+    if (!route.params?.promptCreate) return;
+    openCreate();
+    navigation.setParams({ promptCreate: undefined });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route.params?.promptCreate, navigation]);
 
   useEffect(() => {
@@ -128,26 +103,10 @@ export default function PlansScreen({ navigation, route }) {
     [createSignal],
   );
 
-  const handleCreateChoice = (option) => {
-    setCreatePickerVisible(false);
-    setLockGoalKind(!!option.lockKind);
+  const openCreate = () => {
+    const option = CREATE_OPTIONS.find((item) => item.tab === tab);
+    setLockGoalKind(false);
     setCreateSignal({ ...option.signal, key: Date.now() });
-  };
-
-  // Only this screen's own tab's create options — Budgets has exactly one
-  // (a spending limit), so tapping "+" there skips the picker entirely and
-  // opens the budget form directly; Goals has two (save toward a target vs
-  // cap spending for a period), so the picker still earns its place there.
-  const createOptionsForTab = useMemo(
-    () => CREATE_OPTIONS.filter((option) => option.tab === tab),
-    [tab],
-  );
-  const openCreatePicker = () => {
-    if (createOptionsForTab.length === 1) {
-      handleCreateChoice(createOptionsForTab[0]);
-      return;
-    }
-    setCreatePickerVisible(true);
   };
 
   // Header reflects the ACTIVE TAB, not just which route name was used to
@@ -159,43 +118,35 @@ export default function PlansScreen({ navigation, route }) {
   // Setting it here, from `tab`, makes the header correct no matter which
   // route triggered the navigation.
   useLayoutEffect(() => {
+    const adding = (tab === 'goals' && goalCreating) || (tab === 'budgets' && budgetCreating);
     navigation.setOptions({
-      headerTitle: () =>
-        tab === 'budgets'
-          ? <HeaderTitleWithIcon icon="jar" label="Budgets" tint={colors.accent.expense} />
-          : <HeaderTitleWithIcon icon="flag" label="Goals" tint={colors.accent.income} />,
-      headerRight: () =>
-        !formOpen ? (
+      headerTitle: adding
+        ? (tab === 'budgets' ? 'Add budget' : goalCreating === 'edit' ? 'Edit goal' : 'Add goal')
+        : 'Plans',
+      headerLeft: adding
+        ? () => (
           <TouchableOpacity
-            onPress={openCreatePicker}
+            onPress={() => setCloseGoalSignal(Date.now())}
             hitSlop={12}
-            style={{ paddingHorizontal: 8 }}
+            style={{ paddingRight: 12 }}
             accessibilityRole="button"
-            accessibilityLabel="Add plan"
+            accessibilityLabel="Close"
           >
-            <AppIcon
-              name="plus"
-              size={22}
-              color={colors.text.primary}
-              strokeWidth={2.4}
-            />
+            <AppIcon name="x" size={22} color={colors.accent.primary} />
           </TouchableOpacity>
-        ) : null,
+        )
+        : undefined,
     });
-  }, [navigation, formOpen, tab, createOptionsForTab, colors.text.primary, colors.accent.expense, colors.accent.income]);
+  }, [navigation, tab, goalCreating, budgetCreating, colors.accent.primary]);
 
   return (
     <View style={styles.screen}>
       {!formOpen ? (
         <View style={styles.introWrap}>
-          <ScreenHelpIntro
-            title={tab === 'budgets' ? 'Budgets' : 'Goals'}
-            subtitle={
-              tab === 'budgets'
-                ? 'A repeating spending limit per category or overall — resets each week, month, or year.'
-                : 'A savings target or a one-time spending cap, tracked to a deadline.'
-            }
-            help={HELP_PLAN_CHOOSER}
+          <SegmentedControl
+            options={PLAN_TABS}
+            value={tab}
+            onChange={(next) => navigation.setParams({ tab: next })}
           />
         </View>
       ) : null}
@@ -209,6 +160,8 @@ export default function PlansScreen({ navigation, route }) {
             createSignal={budgetCreateSignal}
             onCreateSignalHandled={() => setCreateSignal(null)}
             onEditingChange={setFormOpen}
+            onCreatingChange={setBudgetCreating}
+            closeCreateSignal={closeGoalSignal}
           />
         ) : (
           <GoalsPane
@@ -222,44 +175,24 @@ export default function PlansScreen({ navigation, route }) {
               setLockGoalKind(false);
             }}
             onEditingChange={setFormOpen}
+            onCreatingChange={setGoalCreating}
+            closeCreateSignal={closeGoalSignal}
           />
         )}
       </View>
 
-      <Modal
-        visible={createPickerVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setCreatePickerVisible(false)}
-      >
-        <Pressable style={styles.modalBackdrop} onPress={() => setCreatePickerVisible(false)}>
-          <Pressable style={styles.modalCard} onPress={(event) => event.stopPropagation()}>
-            <Text style={styles.modalTitle}>
-              {tab === 'budgets' ? 'What kind of budget?' : 'What kind of goal?'}
-            </Text>
-            <Text style={styles.modalLead}>
-              Pick the type that matches your intent — you can add more anytime.
-            </Text>
-            {createOptionsForTab.map((option) => (
-              <MenuRow
-                key={option.id}
-                icon={option.icon}
-                title={option.title}
-                description={option.description}
-                tint={option.tint}
-                onPress={() => handleCreateChoice(option)}
-              />
-            ))}
-            <TouchableOpacity
-              style={styles.modalCancel}
-              onPress={() => setCreatePickerVisible(false)}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.modalCancelText}>Cancel</Text>
-            </TouchableOpacity>
-          </Pressable>
-        </Pressable>
-      </Modal>
+      {!formOpen ? (
+        <TouchableOpacity
+          onPress={openCreate}
+          activeOpacity={0.85}
+          style={styles.fab}
+          accessibilityRole="button"
+          accessibilityLabel="Add plan"
+        >
+          <AppIcon name="plus" size={26} color={colors.text.inverse} strokeWidth={2.6} />
+        </TouchableOpacity>
+      ) : null}
+
     </View>
   );
 }
@@ -268,42 +201,19 @@ const makeStyles = (c) => ({
   screen: { flex: 1, backgroundColor: c.bg.canvas },
   introWrap: {
     paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.sm,
+  },
+  fab: {
+    position: 'absolute',
+    right: 18,
+    bottom: 24,
+    width: 58,
+    height: 58,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: c.accent.primary,
   },
   pane: { flex: 1 },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    justifyContent: 'flex-end',
-    padding: spacing.lg,
-  },
-  modalCard: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.lg,
-    gap: spacing.sm,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: c.text.primary,
-  },
-  modalLead: {
-    fontSize: 14,
-    lineHeight: 20,
-    color: c.text.secondary,
-    marginBottom: spacing.xs,
-  },
-  modalCancel: {
-    alignItems: 'center',
-    paddingVertical: spacing.md,
-    marginTop: spacing.xs,
-  },
-  modalCancelText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: c.text.secondary,
-  },
 });

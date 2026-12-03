@@ -7,11 +7,12 @@ export default function ExpensesScreen({ route }) {
       type="expense"
       amountPrefix="-"
       focusId={focusId}
+      accountFilterId={route?.params?.accountFilterId ?? null}
       copy={{
         totalLabel: 'TOTAL SPENT',
         chartTitle: 'Spend by Category',
         addFormTitle: 'Add expense',
-        submitLabel: 'Add expense',
+        submitLabel: 'Save expense',
         notePlaceholder: 'e.g. lunch with team',
         emptyIcon: 'credit-card',
         emptyTitle: 'No expenses yet',

@@ -55,6 +55,7 @@ import { blockWrites, readStoredJson, writeStored } from '../lib/safeStorage';
 
 import { STORAGE_KEYS } from '../constants';
 import { roundMoney } from '../lib/currency';
+import { planLentInterestIncome } from '../lib/lentInterest';
 import {
   CUSTOM_LOAN_KIND_COLORS,
   LOAN_KINDS,
@@ -73,6 +74,7 @@ import {
   finalizeLoanClosure,
   findLoanKind as findLoanKindInLib,
   getRateAtDate,
+  hasNoEmiSchedule,
   healLegacyClosureEvents,
   kindColor as kindColorInLib,
   kindIcon as kindIconInLib,
@@ -126,6 +128,25 @@ function normalizeLoan(l) {
     method:                 l.method ?? 'reducing',
     tenureMonths:           Number(l.tenureMonths) || 0,
     emiAmount:              Number(l.emiAmount) || 0,
+    // Interest only: the date the lender wants the money back, if set.
+    repayByDate:            l.repayByDate ?? null,
+    // How the lender quoted the interest ({ unit, value }, lib/loanRates.js),
+    // so the loan shows it back the same way. ratePct stays the source of truth.
+    rateQuote:              l.rateQuote && typeof l.rateQuote.unit === 'string'
+      ? { unit: l.rateQuote.unit, value: Number(l.rateQuote.value) || 0 }
+      : null,
+    // Gold pledged against the loan (lib/goldPledge.js): Net worth gold
+    // assets by id, and gold that isn't in Net worth.
+    pledgedAssetIds:        Array.isArray(l.pledgedAssetIds)
+      ? l.pledgedAssetIds.filter((id) => typeof id === 'string' && id)
+      : [],
+    pledgedGold:            l.pledgedGold && Number(l.pledgedGold.weightGrams) > 0
+      ? {
+        weightGrams: Number(l.pledgedGold.weightGrams),
+        purity: typeof l.pledgedGold.purity === 'string' ? l.pledgedGold.purity : '22k',
+        value: Number(l.pledgedGold.value) > 0 ? Number(l.pledgedGold.value) : null,
+      }
+      : null,
     firstEmiAmount:         Number(l.firstEmiAmount) > 0 ? Number(l.firstEmiAmount) : null,
     firstInterestPeriod:    normalizeFirstInterestPeriod(l),
     // True once the user picked the first-interest period themselves, so an
@@ -274,6 +295,22 @@ function rebuildLoan(loan, events, { takeRate = false } = {}) {
   }));
 }
 
+// A loan the lender closed by renewing it: what was still owed is settled by
+// the new loan (no money moves), so it is recorded like a write-off on that day.
+function renewalClosure(loan, date, note) {
+  const closure = normalizeEvent({
+    kind: 'closure',
+    date,
+    amount: 0,
+    principal: 0,
+    interest: 0,
+    writtenOff: Math.max(0, Number(loan.currentOutstanding) || 0),
+    note: note || 'Renewed as a new loan',
+  });
+  const rebuilt = rebuildLoan(loan, [...loan.events, closure]);
+  return { ...rebuilt, currentOutstanding: 0, status: 'closed', closedAt: date };
+}
+
 // LO-M9: coerce `e.date` to a valid ISO string, falling back to "now" if
 // the incoming value can't be parsed (malformed backup / hand-edited
 // payload). Also parseable at read time — never leaves the loan carrying
@@ -333,6 +370,8 @@ export function LoansProvider({ children }) {
   } = useNetWorth();
   const {
     expenses,
+    income,
+    ready: transactionsReady,
     addTransaction,
     updateTransaction,
     deleteTransaction,
@@ -352,6 +391,18 @@ export function LoansProvider({ children }) {
     const account = accounts.find((item) => item.id === accountId);
     return isOnOrAfterAccountOpeningDate(account, eventDate);
   }, [accounts]);
+
+  // Interest received on money you lent → income rows, kept in step with the
+  // loans (added, re-split, moved, deleted). See lib/lentInterest.js.
+  useEffect(() => {
+    if (!ready || !transactionsReady) return;
+    const ops = planLentInterestIncome({ loans, income, canGenerate: shouldGeneratePaymentRecords });
+    for (const op of ops) {
+      if (op.type === 'add') addTransaction('income', op.row);
+      else if (op.type === 'update') updateTransaction('income', op.row, { fromLoan: true });
+      else if (op.type === 'remove') deleteTransaction('income', op.id, { fromLoan: true });
+    }
+  }, [loans, income, ready, transactionsReady, shouldGeneratePaymentRecords, addTransaction, updateTransaction, deleteTransaction]);
 
   // ---- Load persisted loans + custom kinds on mount ----
   useEffect(() => {
@@ -732,7 +783,7 @@ export function LoansProvider({ children }) {
       };
       const emi =
         Number(data.emiAmount) ||
-        (provisional.tenureMonths > 0 && provisional.ratePct != null
+        ((provisional.tenureMonths > 0 || provisional.method === 'interest_only') && provisional.ratePct != null
           ? computeEmiAmount(provisional)
           : 0);
 
@@ -836,6 +887,10 @@ export function LoansProvider({ children }) {
         firstInterestRounding:  data.firstInterestRounding === 'up' ? 'up' : 'nearest',
         emiDayOfMonth:          data.emiDayOfMonth ?? 1,
         firstEmiDate:           data.firstEmiDate ?? null,
+        repayByDate:            data.repayByDate ?? null,
+        rateQuote:              data.rateQuote ?? null,
+        pledgedAssetIds:        data.pledgedAssetIds ?? [],
+        pledgedGold:            data.pledgedGold ?? null,
         disbursementAccountId:  data.disbursementAccountId ?? null,
         creditPrincipalToAccount,
         linkedLiabilityId,
@@ -1235,7 +1290,7 @@ export function LoansProvider({ children }) {
   //           would still price it against the initial principal — mostly
   //           correct but semantically nonsense.
   const logEmi = useCallback(
-    (loanId, { date, amount, note, accountId, statementInterest }) => {
+    (loanId, { date, amount, note, accountId, statementInterest, repayByDate, closeAfter }) => {
       const loan = findLoan(loanId);
       if (!loan) return { ok: false, reason: 'not_found' };
       if (loan.status === 'closed' || loan.currentOutstanding <= 1e-6) {
@@ -1290,10 +1345,20 @@ export function LoansProvider({ children }) {
         note: note ?? '',
         accountId: paymentAccountId,
         ...(statedInterest != null ? { statementInterest: statedInterest } : {}),
+        // Money you lent: the interest that comes in is booked as income
+        // (lib/lentInterest.js). Only payments logged from now on.
+        ...(loan.direction === 'owed_to_me' ? { bookIncome: true } : {}),
       });
 
-      // Insert, then re-derive everything (also the later events).
-      const next = rebuildLoan(loan, [...loan.events, event]);
+      // Insert, then re-derive everything (also the later events). A renewal
+      // (pay at the end) moves the pay-back date in the same update.
+      const rebuilt = rebuildLoan(loan, [...loan.events, event]);
+      let next = repayByDate ? { ...rebuilt, repayByDate } : rebuilt;
+      // Renewal: the lender settles what is left from the new loan, so no
+      // money moves for it. A closure marks it settled on the same day.
+      if (closeAfter && next.currentOutstanding > 1e-6) {
+        next = renewalClosure(next, eventDate, closeAfter.note);
+      }
       // The rows below use the REBUILT split of this event: it is the one the
       // ledger keeps, and can differ from the provisional split above.
       const booked = next.events.find((item) => item.id === event.id) ?? event;
@@ -1395,6 +1460,7 @@ export function LoansProvider({ children }) {
           interest: split.interest,
           note: 'Backfilled EMI',
           accountId: current.disbursementAccountId ?? null,
+          ...(current.direction === 'owed_to_me' ? { bookIncome: true } : {}),
         });
         // Running balance only; the whole ledger is re-derived once below.
         current = {
@@ -1432,6 +1498,87 @@ export function LoansProvider({ children }) {
     ],
   );
 
+  // Import several repayments of ONE loan from a file in one state update.
+  // Each payment is principal only (the file books interest as its own
+  // expense row), so it is an EMI event with statement interest 0: the
+  // principal leaves the payment account as a transfer to the loan's
+  // liability, and the outstanding goes down by exactly that amount.
+  // Calling logEmi in a loop would not work: every call reads the same
+  // `loans` snapshot, so only the last payment would survive.
+  // Returns { ok, recorded, failed: [{ id, reason }] }.
+  const importLoanPayments = useCallback(
+    (loanId, payments = []) => {
+      const loan = findLoan(loanId);
+      if (!loan) return { ok: false, recorded: 0, failed: payments.map((x) => ({ id: x.id, reason: 'not_found' })) };
+      const failed = [];
+      const newEvents = [];
+      let current = loan;
+      const ordered = [...payments].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      for (const pay of ordered) {
+        if (current.status === 'closed' || current.currentOutstanding <= 1e-6) {
+          failed.push({ id: pay.id, reason: 'loan_closed' });
+          continue;
+        }
+        const amt = roundMoney(Number(pay.amount) || 0);
+        const eventTime = new Date(pay.date).getTime();
+        if (amt <= 0) { failed.push({ id: pay.id, reason: 'invalid_amount' }); continue; }
+        if (!isFinite(eventTime)) { failed.push({ id: pay.id, reason: 'invalid_date' }); continue; }
+        const disburseTime = new Date(current.disburseDate).getTime();
+        if (isFinite(disburseTime) && eventTime < disburseTime) {
+          failed.push({ id: pay.id, reason: 'before_disburse' });
+          continue;
+        }
+        const accountId = pay.accountId ?? current.disbursementAccountId ?? null;
+        if (paymentAccountProblem(current.direction, accountId)) {
+          failed.push({ id: pay.id, reason: 'account' });
+          continue;
+        }
+        const outstandingAt = computeOutstandingAtDate(current, pay.date);
+        if (amt > outstandingAt + 1) {
+          failed.push({ id: pay.id, reason: 'amount_exceeds_balance' });
+          continue;
+        }
+        const split = splitPaidAgainstBalance(amt, 0, outstandingAt, { absorbResidue: false });
+        const event = normalizeEvent({
+          kind: 'emi',
+          date: pay.date,
+          amount: amt,
+          principal: split.principal,
+          interest: split.interest,
+          note: pay.note ?? '',
+          accountId,
+          statementInterest: 0,
+        });
+        // Re-derive after each one so the next payment sees this balance.
+        current = rebuildLoan(current, [...current.events, event]);
+        newEvents.push(event);
+      }
+      if (newEvents.length === 0) return { ok: failed.length === 0, recorded: 0, failed };
+
+      if (loan.direction === 'owed_by_me') {
+        for (const event of newEvents) {
+          const booked = current.events.find((item) => item.id === event.id) ?? event;
+          if (!shouldGeneratePaymentRecords(booked.accountId, booked.date)) continue;
+          const rows = buildEventRecordPayloads(current, booked);
+          if (rows.transfer) addTransfer(rows.transfer);
+          if (rows.expense) addTransaction('expense', rows.expense);
+        }
+      }
+      // Back-dated payments re-split later EMIs; their rows follow.
+      reconcileGeneratedPaymentRecords(current, { skipEventIds: new Set(newEvents.map((e) => e.id)) });
+      if (current.linkedLiabilityId) {
+        updateLiability(current.linkedLiabilityId, { outstanding: current.currentOutstanding });
+      }
+      const next = current;
+      setLoans((prev) => prev.map((l) => (l.id === loanId ? next : l)));
+      return { ok: failed.length === 0, recorded: newEvents.length, failed };
+    },
+    [
+      addTransaction, addTransfer, findLoan, paymentAccountProblem,
+      reconcileGeneratedPaymentRecords, shouldGeneratePaymentRecords, updateLiability,
+    ],
+  );
+
   // Log a prepayment. 100% principal (assumed no interest component since
   // prepayments happen off-schedule). Refuses to overpay.
   //
@@ -1441,7 +1588,7 @@ export function LoansProvider({ children }) {
   // Default matches the pre-rate-change behaviour ('keep_emi'), so any
   // existing call sites that omit the field see no change.
   const logPrepayment = useCallback(
-    (loanId, { date, amount, note, adjustmentMode = 'keep_emi', accountId, interestCreditDate }) => {
+    (loanId, { date, amount, note, adjustmentMode = 'keep_emi', accountId, interestCreditDate, customEmi }) => {
       const loan = findLoan(loanId);
       if (!loan) return { ok: false, reason: 'not_found' };
       if (loan.status === 'closed' || loan.currentOutstanding <= 1e-6) {
@@ -1511,6 +1658,9 @@ export function LoansProvider({ children }) {
         approximated: adjustment.approximated,
         unamortizable: adjustment.unamortizable ?? false,
         ...(interestCreditDate ? { interestCreditDate } : {}),
+        // Interest only: the new monthly interest the lender asked for, when
+        // it isn't simply the same rate on what is left.
+        ...(Number(customEmi) > 0 ? { customEmi: roundMoney(Number(customEmi)) } : {}),
       });
 
       // Rebuild in chronological order. A backdated prepayment can sit before
@@ -1573,7 +1723,7 @@ export function LoansProvider({ children }) {
   // payments shifts.
   // --------------------------------------------------------------------------
   const updateRate = useCallback(
-    (loanId, { newRatePct, effectiveDate, adjustmentMode = 'keep_tenure', note }) => {
+    (loanId, { newRatePct, effectiveDate, adjustmentMode = 'keep_tenure', note, rateQuote }) => {
       const loan = findLoan(loanId);
       if (!loan) return { ok: false, reason: 'not_found' };
       const rate = Number(newRatePct);
@@ -1618,16 +1768,37 @@ export function LoansProvider({ children }) {
       // A back-dated rate change re-splits the later EMIs, which can move the
       // balance (and the point where it runs out): marker, rows and the mirror
       // liability all follow the rebuilt ledger.
-      let next = finalizeLoanClosure(rebuildReducingBalanceSplits({
-        ...loan,
-        ratePct:            currentRateNow ?? rate,
-        emiAmount:          replayed.emiAmount,
-        tenureMonths:       replayed.tenureMonths,
-        currentOutstanding: replayed.currentOutstanding,
-        status:             replayed.status,
-        events,
-        updatedAt:          new Date().toISOString(),
-      }));
+      // How the new rate was quoted, so the loan shows it back that way.
+      const quote = rateQuote && typeof rateQuote.unit === 'string'
+        ? { unit: rateQuote.unit, value: Number(rateQuote.value) || 0 }
+        : loan.rateQuote ?? null;
+      let next;
+      if (hasNoEmiSchedule(loan)) {
+        // Interest only / pay at the end: the full replay re-prices every later payment and
+        // part payment at the new rate (lib/loans.js rebuildLoanLedger).
+        const ledger = rebuildLoanLedger(loan, events);
+        next = finalizeLoanClosure({
+          ...loan,
+          ratePct:            currentRateNow ?? rate,
+          rateQuote:          quote,
+          emiAmount:          ledger.emiAmount,
+          currentOutstanding: ledger.currentOutstanding,
+          events:             ledger.events,
+          updatedAt:          new Date().toISOString(),
+        });
+      } else {
+        next = finalizeLoanClosure(rebuildReducingBalanceSplits({
+          ...loan,
+          ratePct:            currentRateNow ?? rate,
+          rateQuote:          quote,
+          emiAmount:          replayed.emiAmount,
+          tenureMonths:       replayed.tenureMonths,
+          currentOutstanding: replayed.currentOutstanding,
+          status:             replayed.status,
+          events,
+          updatedAt:          new Date().toISOString(),
+        }));
+      }
       reconcileGeneratedPaymentRecords(next);
       next = ensureMirrorLiability(next);
       setLoans((prev) => prev.map((l) => (l.id === loanId ? next : l)));
@@ -1640,12 +1811,12 @@ export function LoansProvider({ children }) {
   // debt they extended). Also wipes the mirror liability (unlike a normal
   // pay-off which leaves it at zero for history).
   const closeLoan = useCallback(
-    (loanId, { note } = {}) => {
+    (loanId, { note, date, keepLiability = false } = {}) => {
       const loan = findLoan(loanId);
       if (!loan) return { ok: false, reason: 'not_found' };
       if (loan.status === 'closed') return { ok: true, loan };
 
-      const nowIso = new Date().toISOString();
+      const nowIso = date || new Date().toISOString();
       const event = normalizeEvent({
         kind: 'closure',
         date: nowIso,
@@ -1666,14 +1837,110 @@ export function LoansProvider({ children }) {
         closedAt: nowIso,
         updatedAt: nowIso,
       };
-      if (loan.linkedLiabilityId) {
+      if (loan.linkedLiabilityId && keepLiability) {
+        updateLiability(loan.linkedLiabilityId, { outstanding: 0 });
+      } else if (loan.linkedLiabilityId) {
         deleteLiability(loan.linkedLiabilityId);
         next.linkedLiabilityId = null;
       }
       setLoans((prev) => prev.map((l) => (l.id === loanId ? next : l)));
       return { ok: true, loan: next };
     },
-    [deleteLiability, findLoan],
+    [deleteLiability, findLoan, updateLiability],
+  );
+
+  // Renew: the lender closes this loan and opens a new one on the same gold
+  // (or terms). Interest so far is paid; the new amount can be the same, more
+  // (the extra comes into the account) or less (the difference is paid now).
+  //   { date, accountId, interest, newPrincipal, ratePct, repayByDate, note }
+  // The old loan stays in the list as closed; the new one carries the pledge.
+  const renewLoan = useCallback(
+    (loanId, {
+      date, accountId, interest = 0, newPrincipal, ratePct, repayByDate, note,
+    } = {}) => {
+      const loan = findLoan(loanId);
+      if (!loan) return { ok: false, reason: 'not_found' };
+      if (loan.status === 'closed') return { ok: false, reason: 'loan_closed' };
+      const N = roundMoney(Number(newPrincipal) || 0);
+      if (!(N > 0)) return { ok: false, reason: 'invalid_principal' };
+      const eventDate = date || new Date().toISOString();
+      const payAccountId = accountId ?? loan.disbursementAccountId ?? null;
+      const accountProblem = paymentAccountProblem(loan.direction, payAccountId);
+      if (accountProblem) return accountProblem;
+
+      const owed = roundMoney(computeOutstandingAtDate(loan, eventDate));
+      const I = roundMoney(Math.max(0, Number(interest) || 0));
+      const paidDown = roundMoney(Math.max(0, owed - N));
+      const topUp = roundMoney(Math.max(0, N - owed));
+      const pay = roundMoney(I + paidDown);
+      const closeNote = note || 'Renewed as a new loan';
+
+      // 1. Close the old loan: pay interest (and any part paid down), the
+      //    rest is settled by the new loan.
+      if (pay > 0) {
+        const res = logEmi(loanId, {
+          date: eventDate,
+          amount: pay,
+          note: closeNote,
+          accountId: payAccountId,
+          ...(loan.method === 'pay_at_end' ? {} : { statementInterest: I }),
+          closeAfter: { note: closeNote },
+        });
+        if (!res.ok) return res;
+      } else {
+        const res = closeLoan(loanId, { note: closeNote, date: eventDate, keepLiability: true });
+        if (!res.ok) return res;
+      }
+
+      // 2. The new loan, same lender, kind and pledge.
+      const start = new Date(eventDate);
+      const end = repayByDate ? new Date(repayByDate) : null;
+      const months = end && end > start
+        ? Math.max(1, Math.round((end - start) / (30.4 * 86400000)))
+        : Number(loan.tenureMonths) || 0;
+      const rate = ratePct != null && ratePct !== '' ? Number(ratePct) : loan.ratePct;
+      const created = addLoan({
+        name: loan.name,
+        lenderName: loan.lenderName,
+        kind: loan.kind,
+        kindLabel: loan.kindLabel,
+        direction: loan.direction,
+        principal: N,
+        disburseDate: eventDate,
+        ratePct: rate,
+        rateQuote: Number(rate) === Number(loan.ratePct) ? loan.rateQuote : null,
+        method: loan.method,
+        tenureMonths: months,
+        emiDayOfMonth: loan.emiDayOfMonth,
+        firstInterestPeriod: loan.firstInterestPeriod,
+        firstInterestBasis: loan.firstInterestBasis,
+        firstInterestRounding: loan.firstInterestRounding,
+        repayByDate: end ? end.toISOString() : null,
+        pledgedAssetIds: loan.pledgedAssetIds,
+        pledgedGold: loan.pledgedGold,
+        disbursementAccountId: payAccountId,
+        creditPrincipalToAccount: false,
+      });
+      if (!created.ok) return created;
+
+      // 3. A bigger new loan: only the extra reaches the account.
+      if (topUp > 0 && loan.direction === 'owed_by_me' && payAccountId
+        && shouldGeneratePaymentRecords(payAccountId, eventDate)) {
+        addTransfer({
+          kind: 'loan_disbursement',
+          amount: topUp,
+          accountId: payAccountId,
+          counterpartyName: loan.lenderName || loan.name,
+          linkedNetWorthId: created.loan.linkedLiabilityId,
+          interestAmount: 0,
+          note: `Loan renewed · extra ${loan.name}`,
+          createdAt: eventDate,
+          linkedLoanId: created.loan.id,
+        });
+      }
+      return { ok: true, loan: created.loan, oldLoanId: loanId, topUp, paidDown, pay };
+    },
+    [addLoan, addTransfer, closeLoan, findLoan, logEmi, paymentAccountProblem, shouldGeneratePaymentRecords],
   );
 
   // Remove a mistakenly-added event. Rebuilds the loan's derived state
@@ -1806,8 +2073,10 @@ export function LoansProvider({ children }) {
       deleteLoan,
       logEmi,
       backfillPaidEmis,
+      importLoanPayments,
       logPrepayment,
       closeLoan,
+      renewLoan,
       deleteEvent,
       restoreState,
       // Consumers format loan amounts with the base symbol (lib/loans.js);
@@ -1833,8 +2102,10 @@ export function LoansProvider({ children }) {
       deleteLoan,
       logEmi,
       backfillPaidEmis,
+      importLoanPayments,
       logPrepayment,
       closeLoan,
+      renewLoan,
       deleteEvent,
       restoreState,
       baseCurrency,

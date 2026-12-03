@@ -193,12 +193,81 @@ describe('parseReportRequest', () => {
     assert.equal(parseReportRequest('everything').subject, 'full');
   });
 
+  it('reads named months, years and specific FYs', () => {
+    const now = new Date(2026, 10, 11);
+    const ymd = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()];
+    const range = (text) => {
+      const p = parseReportRequest(text, { now });
+      const r = resolveReportPeriod(p.periodId, { ...p, now });
+      return [p.subject, ymd(r.start), ymd(r.end), r.label];
+    };
+    const may26 = range('20 26 may month expense');
+    assert.deepEqual(may26.slice(0, 3), ['expense', [2026, 5, 1], [2026, 5, 31]]);
+    assert.deepEqual(range('expenses for May 2026').slice(1, 3), [[2026, 5, 1], [2026, 5, 31]]);
+    assert.deepEqual(range('income in may 20 26').slice(0, 3), ['income', [2026, 5, 1], [2026, 5, 31]]);
+    // No year: most recent past occurrence.
+    assert.deepEqual(range('december expenses').slice(1, 3), [[2025, 12, 1], [2025, 12, 31]]);
+    assert.deepEqual(range('feb 2024 spend').slice(1, 3), [[2024, 2, 1], [2024, 2, 29]]);
+    assert.deepEqual(range('jan to mar 2026 expenses').slice(1, 3), [[2026, 1, 1], [2026, 3, 31]]);
+    assert.deepEqual(range('nov 2025 to feb 2026').slice(1, 3), [[2025, 11, 1], [2026, 2, 28]]);
+    assert.deepEqual(range('expenses fy 2024-25').slice(1, 4), [[2024, 4, 1], [2025, 3, 31], 'FY 2024-25']);
+    assert.deepEqual(range('financial year 24-25 income').slice(1, 3), [[2024, 4, 1], [2025, 3, 31]]);
+    assert.deepEqual(range('2024 FY year').slice(1, 3), [[2024, 4, 1], [2025, 3, 31]]);
+    assert.deepEqual(range('2024-25 fy expenses').slice(1, 3), [[2024, 4, 1], [2025, 3, 31]]);
+    assert.deepEqual(range('24-25 financial year income').slice(0, 3), ['income', [2024, 4, 1], [2025, 3, 31]]);
+    assert.deepEqual(range('expenses in 2025').slice(1, 3), [[2025, 1, 1], [2025, 12, 31]]);
+    assert.deepEqual(range('expenses 2025 may').slice(1, 3), [[2025, 5, 1], [2025, 5, 31]]);
+    // Relative windows (now = Wed 11 Nov 2026, weeks start Monday).
+    assert.deepEqual(range('last 6 months expenses').slice(1, 4), [[2026, 6, 1], [2026, 11, 11], 'Last 6 months']);
+    assert.deepEqual(range('past five years').slice(1, 3), [[2021, 11, 11], [2026, 11, 11]]);
+    assert.deepEqual(range('yesterday spend').slice(1, 3), [[2026, 11, 10], [2026, 11, 10]]);
+    assert.deepEqual(range('this week').slice(1, 3), [[2026, 11, 9], [2026, 11, 11]]);
+    assert.deepEqual(range('last week').slice(1, 3), [[2026, 11, 2], [2026, 11, 8]]);
+    assert.deepEqual(range('last quarter').slice(1, 3), [[2026, 7, 1], [2026, 9, 30]]);
+    assert.deepEqual(range('q1 income').slice(0, 3), ['income', [2026, 4, 1], [2026, 6, 30]]);
+    assert.deepEqual(range('2024-25 expenses').slice(1, 3), [[2024, 4, 1], [2025, 3, 31]]);
+    assert.deepEqual(range('last calendar year').slice(1, 3), [[2025, 1, 1], [2025, 12, 31]]);
+    assert.equal(parseReportRequest('previous year', { now }).periodId, 'last_12m');
+    assert.equal(parseReportRequest('mutual funds last fy', { now }).subject, 'investment');
+    assert.equal(parseReportRequest('income vs expenses this month', { now }).subject, 'full');
+    assert.equal(parseReportRequest('money spent', { now }).periodRecognised, false);
+    assert.equal(parseReportRequest('this month', { now }).periodRecognised, true);
+    // Relative phrases still work.
+    assert.equal(parseReportRequest('may I see last month expenses', { now }).periodId, 'last_month');
+    assert.equal(parseReportRequest('this month spending', { now }).periodId, 'this_month');
+  });
+
+  it('this / last month follow the month-start day', () => {
+    const now = new Date(2026, 10, 11);
+    const ymd = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()];
+    const cur = resolveReportPeriod('this_month', { now, monthStartDay: 25 });
+    assert.deepEqual([ymd(cur.start), ymd(cur.end)], [[2026, 10, 25], [2026, 11, 11]]);
+    const prev = resolveReportPeriod('last_month', { now, monthStartDay: 25 });
+    assert.deepEqual([ymd(prev.start), ymd(prev.end)], [[2026, 9, 25], [2026, 10, 24]]);
+  });
+
   it('defaults to expenses for this FY, and rejects empty input', () => {
     const r = parseReportRequest('hello');
     assert.equal(r.subject, 'expense');
     assert.equal(r.periodId, 'this_fy');
     assert.deepEqual(parseReportRequest('  '), { ok: false, reason: 'empty' });
     assert.deepEqual(parseReportRequest(null), { ok: false, reason: 'empty' });
+  });
+});
+
+describe('buildLoanWindowReport', () => {
+  it('keeps money lent out of the paid / outstanding totals', () => {
+    const range = { start: new Date(2026, 0, 1), end: new Date(2026, 11, 31, 23, 59) };
+    const r = buildLoanWindowReport([
+      { id: 'home', name: 'Home', direction: 'owed_by_me', currentOutstanding: 2000000,
+        events: [{ kind: 'emi', date: '2026-03-05', interest: 15000, principal: 5000 }] },
+      { id: 'friend', name: 'Friend', direction: 'owed_to_me', currentOutstanding: 100000,
+        events: [{ kind: 'emi', date: '2026-03-06', interest: 1000, principal: 4000 }] },
+    ], range);
+    assert.equal(r.outstanding, 2000000);
+    assert.equal(r.interest, 15000);
+    assert.equal(r.principal, 5000);
+    assert.equal(r.rows.length, 2);
   });
 });
 

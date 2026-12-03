@@ -23,13 +23,9 @@ import {
   Modal,
   Platform,
   KeyboardAvoidingView,
-  Text,
-  TouchableOpacity,
-  View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import TransactionForm from './TransactionForm';
-import AppIcon from './AppIcon';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 
 export default function AddTransactionModal({
@@ -38,7 +34,7 @@ export default function AddTransactionModal({
   categories,
   accounts,
   accountGroups = [],
-  accentColor = themeColors.accent.primary,
+  accentColor: accentColorProp,
   type = null,
   title = 'Add transaction',
   submitLabel = 'Add',
@@ -48,6 +44,7 @@ export default function AddTransactionModal({
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
+  const accentColor = accentColorProp ?? themeColors.accent.primary;
   const insets = useSafeAreaInsets();
   const headerOffset = insets.top + 56;
 
@@ -70,29 +67,9 @@ export default function AddTransactionModal({
     >
       <KeyboardAvoidingView
         style={styles.root}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? headerOffset : 0}
+        behavior="padding"
+        keyboardVerticalOffset={headerOffset}
       >
-        <View style={styles.header}>
-          <TouchableOpacity
-            onPress={onClose}
-            hitSlop={12}
-            style={styles.headerBackBtn}
-            accessibilityRole="button"
-            accessibilityLabel="Go back"
-          >
-            <AppIcon
-              name="arrow-left"
-              size={22}
-              color={themeColors.text.primary}
-              strokeWidth={2.2}
-            />
-            <Text style={styles.headerBackLabel}>Back</Text>
-          </TouchableOpacity>
-          <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
-          <View style={styles.headerSpacer} />
-        </View>
-
         <TransactionForm
             key={
               initialValues
@@ -109,6 +86,8 @@ export default function AddTransactionModal({
             initialValues={initialValues || undefined}
             onSubmit={handleSubmit}
             allowSaveAndAddAnother={!initialValues}
+            onCancel={onClose}
+            formTitle={title}
           />
       </KeyboardAvoidingView>
     </Modal>
@@ -117,44 +96,4 @@ export default function AddTransactionModal({
 
 const makeStyles = (c) => ({
   root: { flex: 1, backgroundColor: c.bg.canvas },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 16,
-    backgroundColor: c.bg.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.subtle,
-  },
-  // Back button — icon + label. Grouped so the whole row is one tap
-  // target and the ripple / press feedback covers both children.
-  headerBackBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingVertical: 4,
-    paddingRight: 8,
-    // Small negative left inset so the arrow visually aligns flush with
-    // the modal edge without shrinking the tap target (hitSlop takes
-    // care of the touch area).
-    marginLeft: -2,
-    minWidth: 76,
-  },
-  headerBackLabel: {
-    color: c.text.primary,
-    fontWeight: '600',
-    fontSize: 15,
-  },
-  headerTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: c.text.primary,
-    flex: 1,
-    textAlign: 'center',
-    // Leave a bit of breathing room so a long title (e.g. "Log investment")
-    // doesn't collide with the icon-plus-text back button on the left.
-    paddingHorizontal: 8,
-  },
-  // Matches `headerBackBtn.minWidth` so the title stays visually centred.
-  headerSpacer: { width: 76 },
 });

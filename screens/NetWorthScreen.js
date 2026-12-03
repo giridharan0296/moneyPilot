@@ -23,8 +23,9 @@
 // row to expand into edit mode.
 // ----------------------------------------------------------------------------
 
-import { MASKED_AMOUNT, areAmountsHidden } from '../lib/privacyState';
-import React, { useEffect, useMemo, useState } from 'react';
+import Svg, { Circle, Path } from 'react-native-svg';
+import { netWorthSparkline } from '../lib/homeSummary';
+import { useEffect, useMemo, useState } from 'react';
 import DateTimePicker from '../components/DatePicker';
 import {
   ScrollView,
@@ -33,7 +34,6 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -45,7 +45,9 @@ import { useNetWorth } from '../contexts/NetWorthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useToast } from '../contexts/ToastContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import AppButton from '../components/AppButton';
 import AppIcon from '../components/AppIcon';
+import CategoryIcon from '../components/CategoryIcon';
 import { fetchIndicativeMetalRates, formatMetalRateHint, METAL_PURITY, valuePhysicalMetal } from '../lib/metalRates';
 import AmountCalculatorButton from '../components/AmountCalculatorButton';
 import NetWorthChart from '../components/NetWorthChart';
@@ -53,6 +55,7 @@ import { applyRealEstateHistory } from '../lib/netWorthHistory';
 import ScreenHelpIntro from '../components/ScreenHelpIntro';
 import { StatusBadge } from '../components/UiPrimitives';
 import MenuRow, { MenuGroup } from '../components/MenuRow';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 import { HELP_NET_WORTH } from '../lib/helpContent';
 import {
   CURRENCIES,
@@ -61,8 +64,15 @@ import {
   formatMoneyDisplay,
   lookupRateOrOne,
 } from '../lib/currency';
-import { moneyText } from '../lib/theme';
+import { moneyText, radii } from '../lib/theme';
 import { useNavigation } from '@react-navigation/native';
+import { useTransfers } from '../contexts/TransfersContext';
+import { computeAccountBalances } from '../lib/accountBalances';
+import { withAlpha } from '../lib/colorAlpha';
+import { normalizeCreditLimit, summarizeUtilization } from '../lib/creditUtilization';
+import { useInsurancePolicies } from '../contexts/InsurancePoliciesContext';
+import { useLoans } from '../contexts/LoansContext';
+import { pledgedAssetIds, pledgedGoldValue } from '../lib/goldPledge';
 import { NETWORTH_LAYOUT_V2_ENABLED, WEALTH_SEGMENTS_ENABLED } from '../constants';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { baseAmountOf } from '../lib/currency';
@@ -88,48 +98,62 @@ import {
   totalEpfValue,
 } from '../lib/epfAssets';
 import { portfolioKindLabel } from '../lib/portfolioNetWorthSync';
-
-function formatMoney(n) {
-  if (!isFinite(n)) return '0.00';
-  if (areAmountsHidden()) return MASKED_AMOUNT;
-  return Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
+import { showDialog } from '../lib/dialog';
+import { useSheetPadding } from '../hooks/useSheetPadding';
 
 // How much of the assets is in each category: one stacked bar plus a legend.
-// Tapping a legend row scrolls nothing; the grouped lists below carry the detail.
+// "Details" unfolds the rupee values and the movable / immovable split.
 function AllocationCard({ rows, total, movable, immovable, baseCurrency }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
+  const [open, setOpen] = useState(false);
   if (!rows.length || !(total > 0)) return null;
   const shown = rows.slice(0, 6);
   const restValue = rows.slice(6).reduce((sum, r) => sum + r.value, 0);
   return (
     <View style={styles.allocCard}>
-      <Text style={styles.allocTitle}>Where your assets are</Text>
+      <View style={styles.allocHead}>
+        <Text style={styles.allocTitle}>Where your assets are</Text>
+        <TouchableOpacity onPress={() => setOpen((v) => !v)} hitSlop={8} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+          <Text style={styles.addLink}>{open ? 'Hide' : 'Details'}</Text>
+        </TouchableOpacity>
+      </View>
       <View style={styles.allocBar} accessibilityRole="image" accessibilityLabel="Asset allocation">
         {rows.map((r) => (
           <View key={r.id} style={{ flex: r.value, backgroundColor: r.color ?? themeColors.text.muted }} />
         ))}
       </View>
-      {shown.map((r) => (
-        <View key={r.id} style={styles.allocRow}>
-          <View style={[styles.allocDot, { backgroundColor: r.color ?? themeColors.text.muted }]} />
-          <Text style={styles.allocLabel} numberOfLines={1}>{r.emoji} {r.label}</Text>
-          <Text style={styles.allocPct}>{Math.round((r.value / total) * 100)}%</Text>
-          <Text style={styles.allocValue}>{formatMoneyDisplay(r.value, baseCurrency)}</Text>
-        </View>
-      ))}
-      {restValue > 0 ? (
-        <View style={styles.allocRow}>
-          <View style={[styles.allocDot, { backgroundColor: themeColors.text.muted }]} />
-          <Text style={styles.allocLabel}>Other</Text>
-          <Text style={styles.allocPct}>{Math.round((restValue / total) * 100)}%</Text>
-          <Text style={styles.allocValue}>{formatMoneyDisplay(restValue, baseCurrency)}</Text>
-        </View>
+      <View style={styles.allocLegend}>
+        {rows.map((r) => (
+          <View key={r.id} style={styles.allocLegendItem}>
+            <View style={[styles.allocLegendDot, { backgroundColor: r.color ?? themeColors.text.muted }]} />
+            <Text style={styles.allocLegendText}>{r.label} {Math.round((r.value / total) * 100)}%</Text>
+          </View>
+        ))}
+      </View>
+      {open ? (
+        <>
+          {shown.map((r) => (
+            <View key={r.id} style={styles.allocRow}>
+              <View style={[styles.allocDot, { backgroundColor: r.color ?? themeColors.text.muted }]} />
+              <Text style={styles.allocLabel} numberOfLines={1}>{r.label}</Text>
+              <Text style={styles.allocPct}>{Math.round((r.value / total) * 100)}%</Text>
+              <Text style={styles.allocValue}>{formatMoneyDisplay(r.value, baseCurrency)}</Text>
+            </View>
+          ))}
+          {restValue > 0 ? (
+            <View style={styles.allocRow}>
+              <View style={[styles.allocDot, { backgroundColor: themeColors.text.muted }]} />
+              <Text style={styles.allocLabel}>Other</Text>
+              <Text style={styles.allocPct}>{Math.round((restValue / total) * 100)}%</Text>
+              <Text style={styles.allocValue}>{formatMoneyDisplay(restValue, baseCurrency)}</Text>
+            </View>
+          ) : null}
+          <Text style={styles.allocFoot}>
+            Movable {formatMoneyDisplay(movable, baseCurrency)} · Immovable {formatMoneyDisplay(immovable, baseCurrency)}
+          </Text>
+        </>
       ) : null}
-      <Text style={styles.allocFoot}>
-        Movable {formatMoneyDisplay(movable, baseCurrency)} · Immovable {formatMoneyDisplay(immovable, baseCurrency)}
-      </Text>
     </View>
   );
 }
@@ -137,6 +161,7 @@ function AllocationCard({ rows, total, movable, immovable, baseCurrency }) {
 // Bottom sheet explaining the change shown under the net worth number.
 function MovementSheet({ movement, baseCurrency, onClose }) {
   const styles = useThemedStyles(makeStyles);
+  const sheetPad = useSheetPadding(16);
   const themeColors = useThemeColors();
   if (!movement) return null;
   const money = (n) => formatMoneyDisplay(n, baseCurrency, { withSign: true });
@@ -154,7 +179,8 @@ function MovementSheet({ movement, baseCurrency, onClose }) {
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.sheetWrap}>
         <Pressable style={styles.sheetBackdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, sheetPad]}>
+          <View style={styles.sheetHandle} />
           <ScrollView>
             <Text style={styles.moveTitle}>What moved your net worth</Text>
             <Text style={[styles.moveTotal, { color: tone(movement.delta) }]}>
@@ -185,7 +211,7 @@ function MovementSheet({ movement, baseCurrency, onClose }) {
             <Text style={styles.moveHead}>Biggest movers</Text>
             {movement.movers.length > 0 ? movement.movers.slice(0, 6).map((m) => (
               <View key={m.id} style={styles.moveRow}>
-                <Text style={[styles.moveLabel, styles.moveCopy]} numberOfLines={1}>{m.emoji} {m.label}</Text>
+                <Text style={[styles.moveLabel, styles.moveCopy]} numberOfLines={1}>{m.label}</Text>
                 <Text style={[styles.moveValue, { color: tone(m.effect) }]}>{money(m.effect)}</Text>
               </View>
             )) : (
@@ -215,7 +241,6 @@ function LiquidityCard({ tiers, total, reachable, cover, baseCurrency }) {
   if (!(total > 0)) return null;
   return (
     <View style={styles.allocCard}>
-      <Text style={styles.allocTitle}>How quickly you can reach it</Text>
       <View style={styles.allocBar} accessibilityRole="image" accessibilityLabel="Liquidity split">
         {tiers.filter((t) => t.value > 0).map((t) => (
           <View key={t.id} style={{ flex: t.value, backgroundColor: t.color }} />
@@ -237,35 +262,98 @@ function LiquidityCard({ tiers, total, reachable, cover, baseCurrency }) {
   );
 }
 
-// EPF is one kind of asset, so its section stays folded to a single row until
-// it is needed.
-function CollapsibleEpf({ epfAssets, epfTotal, baseCurrency, children }) {
+// Details the Wealth page keeps one tap away, folded to a single row.
+function FoldCard({ title, meta, children }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const [open, setOpen] = useState(false);
   return (
     <>
       <TouchableOpacity
-        style={styles.epfRow}
+        style={styles.foldRow}
         onPress={() => setOpen((v) => !v)}
         activeOpacity={0.7}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        accessibilityLabel="Provident Fund (EPF)"
+        accessibilityLabel={title}
       >
-        <Text style={styles.epfRowTitle}>Provident Fund (EPF)</Text>
-        <Text style={styles.epfRowMeta}>
-          {epfAssets.length > 0 ? formatMoneyDisplay(epfTotal, baseCurrency) : 'Add'}
-        </Text>
-        <AppIcon name={open ? 'chevron-down' : 'chevron-right'} size={16} color={themeColors.text.muted} strokeWidth={2.2} />
+        <Text style={styles.foldTitle}>{title}</Text>
+        {meta ? <Text style={styles.foldMeta}>{meta}</Text> : null}
+        <AppIcon name={open ? 'chevron-down' : 'chevron-right'} size={18} color={themeColors.text.muted} />
       </TouchableOpacity>
       {open ? children : null}
     </>
   );
 }
 
+// Bottom sheet that holds the add and edit forms.
+function FormSheet({ title, onClose, children }) {
+  const styles = useThemedStyles(makeStyles);
+  const sheetPad = useSheetPadding(16);
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView style={styles.sheetWrap} behavior="padding">
+        <Pressable style={styles.sheetBackdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
+        <View style={[styles.sheet, sheetPad]}>
+          <View style={styles.sheetHandle} />
+          <Text style={styles.sheetTitle}>{title}</Text>
+          <ScrollView keyboardShouldPersistTaps="handled">{children}</ScrollView>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+// The balance-sheet lists roll some categories up to one row: synced cash,
+// portfolio holdings, loans and cards. Everything else is a row of its own.
+const LOAN_LIABILITY_IDS = new Set(['home_loan', 'car_loan', 'personal', 'education', 'gold_loan']);
+
+function rollupKey(item, amountKey) {
+  if (amountKey === 'value') {
+    if (item.categoryId === 'cash') return 'cash';
+    if (item.categoryId === 'investments' || item.linkedPortfolioSync) return 'investments';
+    return null;
+  }
+  if (LOAN_LIABILITY_IDS.has(item.categoryId)) return 'loans';
+  if (item.categoryId === 'credit_card') return 'cards';
+  return null;
+}
+
+const ROLLUP_META = {
+  cash: { label: 'Cash and bank', icon: 'wallet', tint: (c) => c.accent.transfer },
+  investments: { label: 'Investments', icon: 'bar-chart-2', tint: (c) => c.accent.investment },
+  loans: { label: 'Loans', icon: 'loan', tint: (c) => c.accent.expense },
+  cards: { label: 'Credit cards', icon: 'credit-card', tint: (c) => c.accent.expense },
+};
+
+function sentenceList(labels) {
+  const lower = labels.map((label) => label.toLowerCase());
+  const joined = lower.length < 2
+    ? (lower[0] ?? '')
+    : `${lower.slice(0, -1).join(', ')} and ${lower[lower.length - 1]}`;
+  return joined.charAt(0).toUpperCase() + joined.slice(1);
+}
+
+function rollupSubline(key, list, findCategory, cardUsePct) {
+  const n = list.length;
+  if (key === 'cash') return `${n} account${n === 1 ? '' : 's'}${list.some((i) => i.linkedAccountId) ? ', synced' : ''}`;
+  if (key === 'investments') return list.some((i) => i.linkedPortfolioSync) ? 'Synced from Portfolio' : `${n} item${n === 1 ? '' : 's'}`;
+  if (key === 'cards') return `${n} card${n === 1 ? '' : 's'}${cardUsePct != null ? `, ${Math.round(cardUsePct)}% of limits used` : ''}`;
+  return sentenceList([...new Set(list.map((i) => findCategory(i.categoryId)?.label).filter(Boolean))]);
+}
+
+const SPARK_DAYS = 90;
+const SPARK_WIDTH = 330;
+const SPARK_HEIGHT = 64;
+const SPARK_INSET = 8;
+
 export default function NetWorthScreen() {
   const navigation = useNavigation();
+  const { loans } = useLoans();
+  const { policies } = useInsurancePolicies();
+  const activeLoans = (loans ?? []).filter((loan) => loan.status === 'active' && loan.direction === 'owed_by_me');
+  const monthlyEmi = activeLoans.reduce((sum, loan) => sum + (Number(loan.emiAmount) || 0), 0);
+  const activePolicies = (policies ?? []).filter((policy) => policy.active !== false);
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const {
@@ -288,7 +376,7 @@ export default function NetWorthScreen() {
     hidePortfolioSymbol,
     unhidePortfolioSymbol,
   } = useNetWorth();
-  const { baseCurrency, fxRates } = useSettings();
+  const { accounts, baseCurrency, fxRates } = useSettings();
   const { showUndoableToast } = useToast();
 
   // Chart width — match the container's 16px horizontal padding + subtract
@@ -318,6 +406,23 @@ export default function NetWorthScreen() {
     () => applyRealEstateHistory(history, assets),
     [assets, history],
   );
+  // The hero's trend line: the last 90 days, ending at the latest figure.
+  const sparkPath = useMemo(() => {
+    const points = netWorthSparkline(chartHistory, SPARK_DAYS);
+    if (points.length < 2) return null;
+    const values = points.map((point) => point.v);
+    const low = Math.min(...values);
+    const span = Math.max(...values) - low || 1;
+    const start = points[0].t;
+    const range = points[points.length - 1].t - start || 1;
+    const xy = points.map((point) => [
+      ((point.t - start) / range) * SPARK_WIDTH,
+      SPARK_HEIGHT - SPARK_INSET - ((point.v - low) / span) * (SPARK_HEIGHT - SPARK_INSET * 2),
+    ]);
+    const [endX, endY] = xy[xy.length - 1];
+    return { line: xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' '), endX, endY };
+  }, [chartHistory]);
+
   const hasEstimatedRealEstate = assets.some(
     (asset) => asset.valuationMethod === 'real_estate_growth' && asset.purchaseDate,
   );
@@ -349,8 +454,8 @@ export default function NetWorthScreen() {
   };
 
   // ---- New layout state ----
-  const [addRequest, setAddRequest] = useState(null); // { kind: 'asset' | 'liability', nonce }
-  const { income, expenses } = useTransactions();
+  const { income, expenses, investments } = useTransactions();
+  const { transfers } = useTransfers();
   const periodPrefs = usePeriodPrefs();
   const [movementOpen, setMovementOpen] = useState(false);
   const movement = useMemo(() => buildMovement({
@@ -367,8 +472,9 @@ export default function NetWorthScreen() {
   const change = movement;
   const assetsTotalBase = summary.totalAssets;
   const liquidity = useMemo(
-    () => liquidityTiers(summary.assetsByCategory, epfTotal),
-    [summary.assetsByCategory, epfTotal],
+    // Pledged gold is still yours, but can't be sold until the loan is closed.
+    () => liquidityTiers(summary.assetsByCategory, epfTotal, pledgedGoldValue(loans, assets)),
+    [summary.assetsByCategory, epfTotal, loans, assets],
   );
   const monthsCover = useMemo(() => monthsOfCover(
     liquidity.reachable,
@@ -379,30 +485,27 @@ export default function NetWorthScreen() {
     [assets, liabilities],
   );
 
-  const askWhatToAdd = () => {
-    Alert.alert('Add to net worth', undefined, [
-      { text: 'Asset', onPress: () => setAddRequest({ kind: 'asset', nonce: Date.now() }) },
-      { text: 'Liability', onPress: () => setAddRequest({ kind: 'liability', nonce: Date.now() }) },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
-  };
+  // Share of card limits in use, shown on the Credit cards row.
+  const cardUsePct = useMemo(() => {
+    if (!accounts.some((a) => normalizeCreditLimit(a.creditLimit) != null)) return null;
+    const balances = computeAccountBalances({
+      accounts, income, expenses, investments, transfers, fxRates, baseCurrency,
+      asOf: new Date().toISOString(),
+    });
+    return summarizeUtilization({ accounts, balances, fxRates, baseCurrency })?.pct ?? null;
+  }, [accounts, income, expenses, investments, transfers, fxRates, baseCurrency]);
 
   if (NETWORTH_LAYOUT_V2_ENABLED) {
     return (
       <KeyboardAvoidingView
         style={styles.root}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
       >
         <ScrollView contentContainerStyle={[styles.container, styles.containerV2]} keyboardShouldPersistTaps="handled">
-          <ScreenHelpIntro title="Net worth" help={HELP_NET_WORTH} />
-
-          <View style={styles.heroCard}>
-            <Text style={styles.heroLabel}>NET WORTH</Text>
+          <View style={styles.wealthHero}>
+            <Text style={styles.wealthLabel}>NET WORTH</Text>
             <Text
-              style={[
-                styles.heroValue,
-                { color: netWorthPositive ? themeColors.text.primary : themeColors.accent.expense },
-              ]}
+              style={[styles.wealthValue, !netWorthPositive && { color: themeColors.bg.heroGoldDown }]}
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.7}
@@ -413,48 +516,42 @@ export default function NetWorthScreen() {
               <TouchableOpacity
                 onPress={() => setMovementOpen(true)}
                 activeOpacity={0.7}
+                style={styles.wealthChangeRow}
                 accessibilityRole="button"
                 accessibilityLabel="See what moved your net worth"
               >
-                <Text
-                  style={[
-                    styles.heroChange,
-                    { color: change.delta >= 0 ? themeColors.accent.income : themeColors.accent.expense },
-                  ]}
-                >
-                  {change.delta >= 0 ? '▲' : '▼'} {formatMoneyDisplay(Math.abs(change.delta), baseCurrency)}
-                  {change.percent != null ? ` · ${Math.abs(change.percent).toFixed(1)}%` : ''}
+                <View style={styles.wealthChip}>
+                  <Text style={[styles.wealthChipText, change.delta < 0 && { color: themeColors.bg.heroGoldDown }]}>
+                    {change.delta >= 0 ? '▲' : '▼'} {formatMoneyDisplay(Math.abs(change.delta), baseCurrency)}
+                  </Text>
+                </View>
+                <Text style={styles.wealthChangeLabel}>
                   {change.fromPriorMonth
-                    ? ' this month'
-                    : ` since ${new Date(change.since).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`}
-                  {'  ›'}
+                    ? 'this month'
+                    : `since ${new Date(change.since).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`}
                 </Text>
               </TouchableOpacity>
             ) : null}
-            <View style={styles.heroBreakdownRow}>
-              <View style={styles.heroPill}>
-                <Text style={styles.heroPillLabel}>Assets</Text>
-                <Text style={[styles.heroPillValue, { color: themeColors.accent.income }]}>
+            {sparkPath ? (
+              <Svg viewBox={`0 0 ${SPARK_WIDTH} ${SPARK_HEIGHT}`} width="100%" height={SPARK_HEIGHT} accessibilityLabel="Net worth trend">
+                <Path d={sparkPath.line} fill="none" stroke={themeColors.bg.heroGoldValue} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />
+                <Circle cx={sparkPath.endX} cy={sparkPath.endY} r={4} fill={themeColors.bg.heroGoldValue} />
+              </Svg>
+            ) : null}
+            <View style={styles.wealthTiles}>
+              <View style={styles.wealthTile}>
+                <Text style={styles.wealthTileLabel}>Assets</Text>
+                <Text style={[styles.wealthTileValue, { color: themeColors.bg.heroGoldUp }]} numberOfLines={1} adjustsFontSizeToFit>
                   {formatMoneyDisplay(summary.totalAssets, baseCurrency)}
                 </Text>
               </View>
-              <View style={styles.heroPill}>
-                <Text style={styles.heroPillLabel}>Liabilities</Text>
-                <Text style={[styles.heroPillValue, { color: themeColors.accent.expense }]}>
+              <View style={styles.wealthTile}>
+                <Text style={styles.wealthTileLabel}>Liabilities</Text>
+                <Text style={[styles.wealthTileValue, { color: themeColors.bg.heroGoldDown }]} numberOfLines={1} adjustsFontSizeToFit>
                   {formatMoneyDisplay(summary.totalLiabilities, baseCurrency)}
                 </Text>
               </View>
             </View>
-          </View>
-
-          <View style={styles.chartCard}>
-            <Text style={styles.chartTitle}>Net worth over time</Text>
-            <NetWorthChart
-              history={chartHistory}
-              width={chartWidth}
-              defaultRangeId={hasEstimatedRealEstate ? 'all' : '90d'}
-              baseCurrency={baseCurrency}
-            />
           </View>
 
           <AllocationCard
@@ -465,51 +562,8 @@ export default function NetWorthScreen() {
             baseCurrency={baseCurrency}
           />
 
-          <LiquidityCard
-            tiers={liquidity.tiers}
-            total={liquidity.total}
-            reachable={liquidity.reachable}
-            cover={monthsCover}
-            baseCurrency={baseCurrency}
-          />
-
-          {staleCount > 0 ? (
-            <View style={styles.staleNote}>
-              <AppIcon name="alert-triangle" size={14} color={styles.staleNoteText.color} strokeWidth={2.1} />
-              <Text style={styles.staleNoteText}>
-                {staleCount} value{staleCount === 1 ? ' was' : 's were'} last updated over 6 months ago. Tap a row to refresh it.
-              </Text>
-            </View>
-          ) : null}
-
-          {hasPortfolioSyncedAssets ? (
-            <View style={styles.syncNotice}>
-              <AppIcon name="briefcase" size={14} color={styles.syncNoticeText.color} strokeWidth={2.1} />
-              <Text style={styles.syncNoticeText}>
-                Synced from Portfolio. Updates when you log units or refresh prices.
-              </Text>
-            </View>
-          ) : null}
-
-          <CollapsibleEpf epfAssets={epfAssets} epfTotal={epfTotal} baseCurrency={baseCurrency}>
-            <EpfQuickSection
-              epfAssets={epfAssets}
-              epfTotal={epfTotal}
-              allAssets={assets}
-              assetCategories={assetCategories}
-              findCategory={findAssetCategory}
-              onAdd={addAsset}
-              onUpdate={updateAsset}
-              onDelete={undoableDeleteAsset}
-              showUndoableToast={showUndoableToast}
-              baseCurrency={baseCurrency}
-              fxRates={fxRates}
-            />
-          </CollapsibleEpf>
-
           <ItemSection
             grouped
-            addRequest={addRequest?.kind === 'asset' ? addRequest : null}
             title="Assets"
             subtitle=""
             total={summary.totalAssets}
@@ -522,15 +576,34 @@ export default function NetWorthScreen() {
             onAdd={addAsset}
             onUpdate={updateAsset}
             onDelete={undoableDeleteAsset}
-            emptyMessage="No other assets yet. Tap + to add cash, property, gold or anything else you own."
-            accent={themeColors.accent.income}
+            emptyMessage="No other assets yet. Tap Add for cash, property, gold or anything else you own."
+            accent={themeColors.accent.primary}
             baseCurrency={baseCurrency}
             fxRates={fxRates}
+            epfRow={{
+              hasAccounts: epfAssets.length > 0,
+              total: epfTotal,
+              panel: (
+                <EpfQuickSection
+                  embedded
+                  epfAssets={epfAssets}
+                  epfTotal={epfTotal}
+                  allAssets={assets}
+                  assetCategories={assetCategories}
+                  findCategory={findAssetCategory}
+                  onAdd={addAsset}
+                  onUpdate={updateAsset}
+                  onDelete={undoableDeleteAsset}
+                  showUndoableToast={showUndoableToast}
+                  baseCurrency={baseCurrency}
+                  fxRates={fxRates}
+                />
+              ),
+            }}
           />
 
           <ItemSection
             grouped
-            addRequest={addRequest?.kind === 'liability' ? addRequest : null}
             title="Liabilities"
             subtitle=""
             total={summary.totalLiabilities}
@@ -543,20 +616,57 @@ export default function NetWorthScreen() {
             onAdd={addLiability}
             onUpdate={updateLiability}
             onDelete={undoableDeleteLiability}
-            emptyMessage="No liabilities. Tap + to add loans or credit balances."
-            accent={themeColors.accent.expense}
+            emptyMessage="No liabilities. Tap Add for loans or credit balances."
+            accent={themeColors.accent.primary}
             baseCurrency={baseCurrency}
             fxRates={fxRates}
+            cardUsePct={cardUsePct}
           />
 
-          {WEALTH_SEGMENTS_ENABLED ? null : (
+          {staleCount > 0 ? (
+            <View style={styles.staleNote}>
+              <AppIcon name="alert-triangle" size={14} color={styles.staleNoteText.color} strokeWidth={2.1} />
+              <Text style={styles.staleNoteText}>
+                {staleCount} value{staleCount === 1 ? ' was' : 's were'} last updated over 6 months ago. Tap a row to refresh it.
+              </Text>
+            </View>
+          ) : null}
+
+          {WEALTH_SEGMENTS_ENABLED ? (
+            <View style={styles.protection}>
+              <Text style={[styles.listLabel, styles.protectionLabel]} accessibilityRole="header">Debt and protection</Text>
+              <MenuGroup>
+                <MenuRow
+                  grouped
+                  first
+                  icon="loan"
+                  title="Loans"
+                  description={activeLoans.length > 0
+                    ? `${activeLoans.length} active · ${formatMoneyDisplay(monthlyEmi, baseCurrency)} EMIs a month`
+                    : 'EMIs, IOUs and money lent'}
+                  tint={themeColors.accent.expense}
+                  onPress={() => navigation.navigate('Loans')}
+                />
+                <MenuRow
+                  grouped
+                  icon="shield"
+                  title="Insurance"
+                  description={activePolicies.length > 0
+                    ? `${activePolicies.length} polic${activePolicies.length === 1 ? 'y' : 'ies'}`
+                    : 'Policies, premiums and renewals'}
+                  tint={themeColors.accent.income}
+                  onPress={() => navigation.navigate('InsurancePolicies')}
+                />
+              </MenuGroup>
+            </View>
+          ) : (
             <>
           <Text style={styles.toolsTitle} accessibilityRole="header">Investments</Text>
           <View style={styles.toolsRow}>
             {[
               { icon: 'pie-chart', label: 'Log', route: 'InvestmentsHome' },
               { icon: 'briefcase', label: 'Portfolio', route: 'Portfolio' },
-              { icon: 'scale', label: 'Rebalance', route: 'PortfolioBalance' },
+              { icon: 'chart-bar-stacked', label: 'Rebalance', route: 'PortfolioBalance' },
               { icon: 'bar-chart-2', label: 'Market mix', route: 'MarketAllocation' },
             ].map((tool) => (
               <TouchableOpacity
@@ -574,30 +684,42 @@ export default function NetWorthScreen() {
           </View>
             </>
           )}
+
+          <Text style={[styles.toolsTitle, styles.moreTitle]} accessibilityRole="header">More detail</Text>
+          <FoldCard title="Net worth over time">
+            <View style={styles.chartCard}>
+              <NetWorthChart
+                history={chartHistory}
+                width={chartWidth}
+                defaultRangeId={hasEstimatedRealEstate ? 'all' : '90d'}
+                baseCurrency={baseCurrency}
+              />
+            </View>
+          </FoldCard>
+          <FoldCard
+            title="How quickly you can reach it"
+            meta={liquidity.total > 0 ? formatMoneyDisplay(liquidity.reachable, baseCurrency) : null}
+          >
+            <LiquidityCard
+              tiers={liquidity.tiers}
+              total={liquidity.total}
+              reachable={liquidity.reachable}
+              cover={monthsCover}
+              baseCurrency={baseCurrency}
+            />
+          </FoldCard>
+          <ScreenHelpIntro title="About net worth" help={HELP_NET_WORTH} />
         </ScrollView>
 
         {movementOpen ? (
           <MovementSheet movement={movement} baseCurrency={baseCurrency} onClose={() => setMovementOpen(false)} />
         ) : null}
-
-        <TouchableOpacity
-          style={[styles.fab, { backgroundColor: themeColors.accent.primary }]}
-          onPress={askWhatToAdd}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel="Add an asset or liability"
-        >
-          <AppIcon name="plus" size={26} color="#fff" strokeWidth={2.6} />
-        </TouchableOpacity>
       </KeyboardAvoidingView>
     );
   }
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <KeyboardSafeView style={styles.root}>
       <ScrollView contentContainerStyle={styles.container}>
 
         <ScreenHelpIntro
@@ -775,7 +897,7 @@ export default function NetWorthScreen() {
           Update the numbers whenever they change — monthly is a good rhythm.
         </Text>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardSafeView>
   );
 }
 
@@ -789,6 +911,7 @@ function EpfContributionForm({
   onCancel,
   onSubmit,
   baseCurrency,
+  plain = false,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
@@ -820,16 +943,16 @@ function EpfContributionForm({
       note,
     });
     if (!result.ok) {
-      Alert.alert('Cannot record', result.error);
+      showDialog('Cannot record', result.error);
       return;
     }
     onSubmit(selectedAsset, result.patch, result.entry);
   };
 
   return (
-    <View style={styles.form}>
+    <View style={[styles.form, plain && styles.formPlain]}>
       <Text style={styles.epfFormIntro}>
-        Add this month's employee + employer deposit. Your EPF balance increases by the total — no need to re-enter the full passbook amount.
+        Add this month's employee and employer deposit. Your EPF balance goes up by the total, so there's no need to re-enter the passbook balance.
       </Text>
 
       {epfAssets.length > 1 && (
@@ -841,10 +964,10 @@ function EpfContributionForm({
               return (
                 <TouchableOpacity
                   key={item.id}
-                  style={[styles.chip, active && { borderColor: accent, backgroundColor: accent + '20' }]}
+                  style={[styles.chip, active && styles.chipSelected]}
                   onPress={() => setSelectedId(item.id)}
                 >
-                  <Text style={[styles.chipText, active && { color: accent, fontWeight: '700' }]} numberOfLines={1}>
+                  <Text style={[styles.chipText, active && styles.chipTextSelected]} numberOfLines={1}>
                     {item.name}
                   </Text>
                 </TouchableOpacity>
@@ -903,10 +1026,10 @@ function EpfContributionForm({
           return (
             <TouchableOpacity
               key={id}
-              style={[styles.chip, active && { borderColor: accent, backgroundColor: accent + '20' }]}
+              style={[styles.chip, active && styles.chipSelected]}
               onPress={() => setEmployerMatches(id === 'match')}
             >
-              <Text style={[styles.chipText, active && { color: accent, fontWeight: '700' }]}>{label}</Text>
+              <Text style={[styles.chipText, active && styles.chipTextSelected]}>{label}</Text>
             </TouchableOpacity>
           );
         })}
@@ -964,6 +1087,7 @@ function EpfContributionForm({
 // EpfQuickSection — shortcut to add/update EPF balances (supports multiple UANs).
 // ----------------------------------------------------------------------------
 function EpfQuickSection({
+  embedded = false,
   epfAssets,
   epfTotal,
   allAssets,
@@ -978,7 +1102,7 @@ function EpfQuickSection({
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const investmentAccent = themeColors.accent.investmentStrong;
+  const accent = themeColors.accent.primary;
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [contributingId, setContributingId] = useState(null);
@@ -1010,160 +1134,154 @@ function EpfQuickSection({
     });
   };
 
+  const closeSheet = () => {
+    setAdding(false);
+    setEditingId(null);
+    setContributingId(null);
+  };
+  const editingItem = editingId ? epfAssets.find((item) => item.id === editingId) ?? null : null;
+
   return (
-    <View style={[styles.section, styles.epfSection]}>
-      <View style={styles.sectionHeader}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.sectionTitle}>Employee Provident Fund (EPF)</Text>
-          <Text style={styles.sectionSubtitle}>
-            One row per UAN. Add monthly contributions or update the passbook balance.
+    <View style={embedded ? styles.epfEmbedded : [styles.section, styles.epfSection]}>
+      {embedded ? null : (
+        <View style={styles.sectionHeader}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionTitle}>Employee Provident Fund (EPF)</Text>
+            <Text style={styles.sectionSubtitle}>
+              One account per UAN. Add monthly contributions or update the passbook balance.
+            </Text>
+          </View>
+          <Text style={styles.sectionTotal}>
+            {formatMoneyCurrency(epfTotal, baseCurrency)}
           </Text>
         </View>
-        <Text style={[styles.sectionTotal, { color: investmentAccent }]}>
-          {formatMoneyCurrency(epfTotal, baseCurrency)}
-        </Text>
-      </View>
-
-      {epfAssets.length === 0 && !adding && (
-        <Text style={styles.epfEmpty}>
-          Track your EPF passbook balance here. If you changed jobs, add each UAN as its own row.
-        </Text>
       )}
 
-      {epfAssets.map((item) => {
-        const isEditing = editingId === item.id;
-        if (isEditing) {
-          return (
-            <ItemForm
-              key={item.id}
-              initial={item}
-              amountKey="value"
-              amountLabel="Current EPF balance"
-              namePlaceholder="e.g. EPF — Acme Corp"
-              categories={assetCategories}
-              submitLabel="Save EPF"
-              accent={investmentAccent}
-              epfMode
-              existingEpfAssets={allAssets}
-              onCancel={() => setEditingId(null)}
-              onSubmit={(patch) => {
-                onUpdate(item.id, patch);
-                setEditingId(null);
-              }}
-              onDelete={() => {
-                setEditingId(null);
-                onDelete(item);
-              }}
-              baseCurrency={baseCurrency}
-              fxRates={fxRates}
-            />
-          );
-        }
-
-        const uanLabel = formatUanDisplay(item.epfUan);
-        const lastContribution = lastEpfContribution(item);
-        return (
-          <View key={item.id} style={styles.epfItemRow}>
-            <TouchableOpacity
-              style={styles.epfItemMain}
-              activeOpacity={0.7}
-              onPress={() => {
-                setContributingId(null);
-                setEditingId(item.id);
-              }}
-            >
-              <View style={[styles.itemDot, { backgroundColor: epfCategory?.color ?? investmentAccent }]} />
-              <Text style={styles.itemEmoji}>{epfCategory?.emoji ?? '🏢'}</Text>
-              <View style={styles.itemMiddle}>
-                <Text style={styles.itemName}>{item.name}</Text>
-                <Text style={styles.itemCategory}>
-                  EPF{uanLabel ? ` · ${uanLabel}` : ''}
-                  {lastContribution ? ` · ${formatEpfPeriodLabel(lastContribution.period)} recorded` : ''}
-                </Text>
-                {item.note ? (
-                  <Text style={styles.itemNote} numberOfLines={1}>{item.note}</Text>
-                ) : null}
-              </View>
-              <Text style={styles.itemAmount}>
-                {formatMoneyCurrency(item.value, item.currency ?? baseCurrency)}
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.epfContribBtn}
-              activeOpacity={0.8}
-              onPress={() => openContribution(item.id)}
-              accessibilityRole="button"
-              accessibilityLabel={`Record monthly contribution for ${item.name}`}
-            >
-              <AppIcon name="calendar" size={16} color={investmentAccent} strokeWidth={2.2} />
-            </TouchableOpacity>
-          </View>
-        );
-      })}
-
-      {contributingId ? (
-        <EpfContributionForm
-          initialAssetId={contributingId}
-          epfAssets={epfAssets}
-          accent={investmentAccent}
-          onCancel={() => setContributingId(null)}
-          onSubmit={handleContribution}
-          baseCurrency={baseCurrency}
-        />
-      ) : adding ? (
-        <ItemForm
-          amountKey="value"
-          amountLabel="Current EPF balance"
-          namePlaceholder="e.g. EPF — Acme Corp"
-          categories={assetCategories}
-          submitLabel="Add EPF"
-          accent={investmentAccent}
-          epfMode
-          existingEpfAssets={allAssets}
-          suggestedName={suggestEpfName(epfAssets.length)}
-          onCancel={() => setAdding(false)}
-          onSubmit={(data) => {
-            const result = onAdd(data);
-            if (result) setAdding(false);
-          }}
-          baseCurrency={baseCurrency}
-          fxRates={fxRates}
-        />
+      {epfAssets.length === 0 ? (
+        <Text style={styles.epfEmpty}>
+          Track your EPF passbook balance here. If you changed jobs, add each UAN as its own account.
+        </Text>
       ) : (
-        <View style={styles.epfActions}>
-          {epfAssets.length > 0 && (
-            <TouchableOpacity
-              style={styles.epfSecondaryBtn}
-              onPress={() => openContribution()}
-              activeOpacity={0.8}
-              accessibilityRole="button"
-              accessibilityLabel="Record monthly EPF contribution"
-            >
-              <AppIcon name="calendar" size={16} color={investmentAccent} strokeWidth={2.2} />
-              <Text style={[styles.epfSecondaryBtnText, { color: investmentAccent }]}>
-                Record monthly contribution
-              </Text>
-            </TouchableOpacity>
-          )}
-          <TouchableOpacity
-            style={styles.epfPrimaryBtn}
-            onPress={openAdd}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel={epfAssets.length ? 'Add another EPF UAN account' : 'Add EPF account'}
-          >
-            <AppIcon name="plus" size={16} color={themeColors.text.onHero} strokeWidth={2.4} />
-            <Text style={styles.epfPrimaryBtnText}>
-              {epfAssets.length ? 'Add another UAN' : 'Add EPF account'}
-            </Text>
-          </TouchableOpacity>
-          {epfAssets.length > 0 && (
-            <Text style={styles.epfHint}>
-              {epfAssets.length} UAN account{epfAssets.length === 1 ? '' : 's'} · totals roll into net worth
-            </Text>
-          )}
+        <View>
+          {epfAssets.map((item, index) => {
+            const uanLabel = formatUanDisplay(item.epfUan);
+            const lastContribution = lastEpfContribution(item);
+            const meta = [
+              uanLabel ? `UAN ${uanLabel}` : null,
+              lastContribution ? `${formatEpfPeriodLabel(lastContribution.period)} recorded` : null,
+              item.note || null,
+            ].filter(Boolean).join(' · ');
+            return (
+              <View key={item.id} style={[styles.epfRow, index > 0 && styles.epfRowDivider]}>
+                <TouchableOpacity
+                  style={styles.epfRowMain}
+                  activeOpacity={0.7}
+                  onPress={() => {
+                    setContributingId(null);
+                    setEditingId(item.id);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit ${item.name}`}
+                >
+                  <CategoryIcon category={epfCategory ?? { label: 'EPF' }} size={36} />
+                  <View style={styles.itemMiddle}>
+                    <Text style={styles.epfName} numberOfLines={1}>{item.name}</Text>
+                    <Text style={styles.epfMeta} numberOfLines={1}>{meta || 'No UAN added'}</Text>
+                  </View>
+                  <Text style={styles.epfAmount}>
+                    {formatMoneyCurrency(item.value, item.currency ?? baseCurrency)}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.epfContribBtn}
+                  activeOpacity={0.8}
+                  onPress={() => openContribution(item.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Record monthly contribution for ${item.name}`}
+                >
+                  <AppIcon name="calendar" size={15} color={accent} strokeWidth={2.2} />
+                </TouchableOpacity>
+              </View>
+            );
+          })}
         </View>
       )}
+
+      <View style={styles.epfActions}>
+        {epfAssets.length > 0 ? (
+          <AppButton variant="secondary" label="Record monthly contribution" onPress={() => openContribution()} />
+        ) : null}
+        <AppButton label={epfAssets.length ? 'Add another UAN' : 'Add EPF account'} onPress={openAdd} />
+      </View>
+      {epfAssets.length > 0 ? (
+        <Text style={styles.epfHint}>One account per UAN. Totals roll into your net worth.</Text>
+      ) : null}
+
+      {adding ? (
+        <FormSheet title="Add EPF account" onClose={closeSheet}>
+          <ItemForm
+            plain
+            amountKey="value"
+            amountLabel="Current EPF balance"
+            namePlaceholder="e.g. EPF, Acme Corp"
+            categories={assetCategories}
+            submitLabel="Add EPF"
+            accent={accent}
+            epfMode
+            existingEpfAssets={allAssets}
+            suggestedName={suggestEpfName(epfAssets.length)}
+            onCancel={closeSheet}
+            onSubmit={(data) => {
+              const result = onAdd(data);
+              if (result) setAdding(false);
+            }}
+            baseCurrency={baseCurrency}
+            fxRates={fxRates}
+          />
+        </FormSheet>
+      ) : null}
+
+      {editingItem ? (
+        <FormSheet title="Edit EPF account" onClose={closeSheet}>
+          <ItemForm
+            plain
+            initial={editingItem}
+            amountKey="value"
+            amountLabel="Current EPF balance"
+            namePlaceholder="e.g. EPF, Acme Corp"
+            categories={assetCategories}
+            submitLabel="Save"
+            accent={accent}
+            epfMode
+            existingEpfAssets={allAssets}
+            onCancel={closeSheet}
+            onSubmit={(patch) => {
+              onUpdate(editingItem.id, patch);
+              setEditingId(null);
+            }}
+            onDelete={() => {
+              setEditingId(null);
+              onDelete(editingItem);
+            }}
+            baseCurrency={baseCurrency}
+            fxRates={fxRates}
+          />
+        </FormSheet>
+      ) : null}
+
+      {contributingId ? (
+        <FormSheet title="Record contribution" onClose={closeSheet}>
+          <EpfContributionForm
+            plain
+            initialAssetId={contributingId}
+            epfAssets={epfAssets}
+            accent={accent}
+            onCancel={closeSheet}
+            onSubmit={handleContribution}
+            baseCurrency={baseCurrency}
+          />
+        </FormSheet>
+      ) : null}
     </View>
   );
 }
@@ -1192,49 +1310,43 @@ function ItemSection({
   baseCurrency,
   fxRates,
   grouped = false,
-  addRequest = null,
+  epfRow = null,
+  cardUsePct = null,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [folded, setFolded] = useState(() => new Set());
+  const [openBlock, setOpenBlock] = useState(null);
+  // Gold pledged against a loan that is still open (lib/goldPledge.js).
+  const { loans } = useLoans();
+  const pledged = useMemo(() => pledgedAssetIds(loans), [loans]);
 
-  // The screen's single Add button asks this section to open its form.
-  useEffect(() => {
-    if (addRequest) { setEditingId(null); setAdding(true); }
-  }, [addRequest?.nonce]);
-
-  // Items by category, in the category list's order, with a subtotal each.
-  const groups = useMemo(() => {
+  // The grouped list: roll-ups first, then EPF, then each remaining item in
+  // category order.
+  const blocks = useMemo(() => {
     if (!grouped) return [];
-    const byId = new Map();
+    const rollups = new Map();
+    const singles = [];
     for (const item of items) {
-      const list = byId.get(item.categoryId) ?? [];
-      list.push(item);
-      byId.set(item.categoryId, list);
+      const key = rollupKey(item, amountKey);
+      if (key) rollups.set(key, [...(rollups.get(key) ?? []), item]);
+      else singles.push(item);
     }
-    const ordered = [];
-    for (const cat of categories) {
-      if (byId.has(cat.id)) { ordered.push({ cat, list: byId.get(cat.id) }); byId.delete(cat.id); }
-    }
-    for (const [id, list] of byId) ordered.push({ cat: findCategory(id) ?? { id, label: 'Other', emoji: '📦' }, list });
-    return ordered.map((g) => ({
-      ...g,
-      subtotal: g.list.reduce((sum, it) => {
-        const v = Number(it[`${amountKey}InBase`] ?? it[amountKey]);
-        return sum + (Number.isFinite(v) ? v : 0);
-      }, 0),
-    }));
-  }, [grouped, items, categories, amountKey, findCategory]);
+    const rollupBlocks = Object.keys(ROLLUP_META)
+      .filter((key) => rollups.has(key))
+      .map((key) => ({ kind: 'rollup', key, list: rollups.get(key) }));
+    const categoryOrder = new Map(categories.map((cat, index) => [cat.id, index]));
+    const singleBlocks = singles
+      .sort((a, b) => (categoryOrder.get(a.categoryId) ?? 99) - (categoryOrder.get(b.categoryId) ?? 99))
+      .map((item) => ({ kind: 'single', key: item.id, item }));
+    return [...rollupBlocks, ...(epfRow ? [{ kind: 'epf', key: 'epf' }] : []), ...singleBlocks];
+  }, [grouped, items, categories, amountKey, epfRow != null]);
 
-  const renderItem = (item) => {
-        const cat = findCategory(item.categoryId);
-        const isEditing = editingId === item.id;
-        if (isEditing) {
-          return (
+  const renderEditForm = (item) => (
             <ItemForm
               key={item.id}
+              plain={grouped}
               initial={item}
               amountKey={amountKey}
               amountLabel={amountLabel}
@@ -1273,14 +1385,14 @@ function ItemSection({
               }}
               onDelete={() => {
                 if (item.linkedAccountId) {
-                  Alert.alert(
+                  showDialog(
                     'Synced from account',
                     'This asset is linked to a bank/cash account. Delete or edit the account instead.',
                   );
                   return;
                 }
                 if (item.linkedPortfolioSync) {
-                  Alert.alert(
+                  showDialog(
                     'Remove from balance sheet?',
                     `Remove "${item.name}" from Net Worth and Portfolio? Your investment logs stay unchanged. Use Undo to bring it back.`,
                     [
@@ -1298,7 +1410,7 @@ function ItemSection({
                   return;
                 }
                 if (item.chitOpen) {
-                  Alert.alert(
+                  showDialog(
                     'Open gold chit',
                     'This asset tracks an open gold chit from Invest. Log pay-ins there, or use Close chit when you receive physical gold.',
                   );
@@ -1313,8 +1425,10 @@ function ItemSection({
               baseCurrency={baseCurrency}
               fxRates={fxRates}
             />
-          );
-        }
+  );
+
+  // Ungrouped layout: one rounded row per item.
+  const renderRow = (item, cat) => {
         const rowCurrency = item.currency ?? baseCurrency;
         const isForeign = rowCurrency !== baseCurrency;
         return (
@@ -1325,7 +1439,7 @@ function ItemSection({
             onPress={() => setEditingId(item.id)}
           >
             <View style={[styles.itemDot, { backgroundColor: cat?.color ?? themeColors.text.muted }]} />
-            <Text style={styles.itemEmoji}>{cat?.emoji ?? '📦'}</Text>
+            <View style={styles.itemGlyph}><CategoryIcon category={cat ?? { label: item.name }} size={40} /></View>
             <View style={styles.itemMiddle}>
               <Text style={styles.itemName}>{item.name}</Text>
               <Text style={styles.itemCategory}>
@@ -1346,6 +1460,7 @@ function ItemSection({
               {(item.linkedAccountId || item.linkedPortfolioSync || item.chitOpen) ? (
                 <StatusBadge status="synced" />
               ) : null}
+              {pledged.has(item.id) ? <StatusBadge label="Pledged" tone="warning" icon="lock" /> : null}
               {item.linkedPortfolioSync && item.portfolioInvestedValue > 0 ? (
                 <Text style={styles.itemNote}>
                   Invested {formatMoneyCurrency(item.portfolioInvestedValue, baseCurrency)}
@@ -1385,8 +1500,16 @@ function ItemSection({
         );
   };
 
+  const renderItem = (item) => {
+        const cat = findCategory(item.categoryId);
+        const isEditing = editingId === item.id;
+        if (isEditing) return renderEditForm(item);
+        return renderRow(item, cat);
+  };
+
   const addForm = (
     <ItemForm
+      plain={grouped}
       amountKey={amountKey}
       amountLabel={amountLabel}
       namePlaceholder={namePlaceholder}
@@ -1403,6 +1526,158 @@ function ItemSection({
     />
   );
 
+  if (grouped) {
+    const singular = title.toLowerCase().replace(/s$/, '');
+    const editingItem = editingId ? items.find((item) => item.id === editingId) ?? null : null;
+
+    const sublineFor = (item, cat) => {
+      const parts = [
+        item.linkedAccountId
+          ? `${cat?.label ?? 'Other'} · from account`
+          : item.linkedPortfolioSync
+            ? `${portfolioKindLabel(item.portfolioInstrumentKind)} · from portfolio`
+            : item.chitOpen
+              ? `${cat?.label ?? 'Gold'} · open chit`
+              : (cat?.label ?? 'Other'),
+      ];
+      if (item.valuationMethod === 'metal_spot') {
+        parts.push(`${item.metal === 'silver' ? 'Silver' : 'Gold'} ${item.purity} · ${item.weightGrams} g`);
+      }
+      if (pledged.has(item.id)) parts.push('Pledged for a loan');
+      if (item.linkedPortfolioSync && item.portfolioInvestedValue > 0) {
+        parts.push(`Invested ${formatMoneyDisplay(item.portfolioInvestedValue, baseCurrency)}`);
+      }
+      if (item.note) parts.push(item.note);
+      return parts.join(' · ');
+    };
+
+    const renderGroupedRow = (item, isFirst, nested) => {
+      const cat = findCategory(item.categoryId);
+      const rowCurrency = item.currency ?? baseCurrency;
+      const isForeign = rowCurrency !== baseCurrency;
+      const fresh = valueFreshness(item);
+      return (
+        <TouchableOpacity
+          key={item.id}
+          style={[styles.listRow, !isFirst && styles.listDivider, nested && styles.listRowNested]}
+          activeOpacity={0.7}
+          onPress={() => setEditingId(item.id)}
+          accessibilityRole="button"
+          accessibilityLabel={`Edit ${item.name}`}
+        >
+          {nested ? null : <CategoryIcon category={cat ?? { label: item.name }} size={40} />}
+          <View style={styles.listCopy}>
+            <Text style={styles.listName} numberOfLines={1}>{item.name}</Text>
+            <Text style={styles.listSub} numberOfLines={2}>{sublineFor(item, cat)}</Text>
+            {fresh?.stale ? <Text style={[styles.itemFresh, styles.itemFreshStale]}>{fresh.text}</Text> : null}
+          </View>
+          <View style={styles.listAmountWrap}>
+            <Text style={styles.listAmount}>{formatMoneyDisplay(item[amountKey], rowCurrency)}</Text>
+            {isForeign ? (
+              <Text style={styles.listSub}>≈ {formatMoneyDisplay(item[`${amountKey}InBase`] ?? item[amountKey], baseCurrency)}</Text>
+            ) : null}
+            {isForeign && !(Number(fxRates?.[rowCurrency]?.rate) > 0) ? <StatusBadge status="missing_fx_rate" /> : null}
+          </View>
+        </TouchableOpacity>
+      );
+    };
+
+    const rowHead = ({ key, isFirst, name, sub, amount, tile, open, onPress }) => (
+      <TouchableOpacity
+        key={key}
+        style={[styles.listRow, !isFirst && styles.listDivider]}
+        activeOpacity={0.7}
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={name}
+      >
+        {tile}
+        <View style={styles.listCopy}>
+          <Text style={styles.listName} numberOfLines={1}>{name}</Text>
+          <Text style={styles.listSub} numberOfLines={2}>{sub}</Text>
+        </View>
+        <Text style={styles.listAmount}>{amount}</Text>
+      </TouchableOpacity>
+    );
+
+    const iconTile = (icon, tint) => (
+      <View style={[styles.listTile, { backgroundColor: withAlpha(tint, 0.12) }]}>
+        <AppIcon name={icon} size={20} color={tint} />
+      </View>
+    );
+
+    const toggle = (key) => setOpenBlock((prev) => (prev === key ? null : key));
+
+    return (
+      <View style={styles.listSection}>
+        <View style={styles.listHead}>
+          <Text style={styles.listLabel} accessibilityRole="header">{title}</Text>
+          <TouchableOpacity
+            onPress={() => { setEditingId(null); setAdding(true); }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Add ${singular}`}
+          >
+            <Text style={styles.addLink}>Add</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={styles.listCard}>
+          {blocks.length === 0 ? <Text style={styles.listEmpty}>{emptyMessage}</Text> : null}
+          {blocks.map((block, index) => {
+            const isFirst = index === 0;
+            if (block.kind === 'single') return renderGroupedRow(block.item, isFirst, false);
+            if (block.kind === 'epf') {
+              const open = openBlock === 'epf';
+              return (
+                <View key="epf">
+                  {rowHead({
+                    key: 'epf-head',
+                    isFirst,
+                    name: 'EPF',
+                    sub: epfRow.hasAccounts ? 'Your share and employer share' : 'Track your passbook balance',
+                    amount: epfRow.hasAccounts ? formatMoneyDisplay(epfRow.total, baseCurrency) : 'Add',
+                    tile: iconTile('shield', themeColors.accent.teal),
+                    open,
+                    onPress: () => toggle('epf'),
+                  })}
+                  {open ? epfRow.panel : null}
+                </View>
+              );
+            }
+            const meta = ROLLUP_META[block.key];
+            const open = openBlock === block.key;
+            const rollupTotal = block.list.reduce((sum, it) => {
+              const v = Number(it[`${amountKey}InBase`] ?? it[amountKey]);
+              return sum + (Number.isFinite(v) ? v : 0);
+            }, 0);
+            return (
+              <View key={block.key}>
+                {rowHead({
+                  key: `${block.key}-head`,
+                  isFirst,
+                  name: meta.label,
+                  sub: rollupSubline(block.key, block.list, findCategory, cardUsePct),
+                  amount: formatMoneyDisplay(rollupTotal, baseCurrency),
+                  tile: iconTile(meta.icon, meta.tint(themeColors)),
+                  open,
+                  onPress: () => toggle(block.key),
+                })}
+                {open ? block.list.map((item) => renderGroupedRow(item, false, true)) : null}
+              </View>
+            );
+          })}
+        </View>
+
+        {adding ? (
+          <FormSheet title={`Add ${singular}`} onClose={() => setAdding(false)}>{addForm}</FormSheet>
+        ) : editingItem ? (
+          <FormSheet title={`Edit ${singular}`} onClose={() => setEditingId(null)}>{renderEditForm(editingItem)}</FormSheet>
+        ) : null}
+      </View>
+    );
+  }
+
   return (
     <View style={styles.section}>
       <View style={styles.sectionHeader}>
@@ -1413,7 +1688,7 @@ function ItemSection({
         <Text style={[styles.sectionTotal, { color: accent }]}>
           {formatMoneyCurrency(total, baseCurrency)}
         </Text>
-        {!adding && !grouped ? (
+        {!adding ? (
           <TouchableOpacity
             onPress={() => { setEditingId(null); setAdding(true); }}
             hitSlop={6}
@@ -1438,46 +1713,9 @@ function ItemSection({
         <Text style={styles.emptyMessage}>{emptyMessage}</Text>
       )}
 
-      {grouped
-        ? groups.map((g) => {
-          const isFolded = folded.has(g.cat.id);
-          return (
-            <View key={g.cat.id} style={styles.groupBlock}>
-              <TouchableOpacity
-                style={styles.groupHead}
-                onPress={() => setFolded((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(g.cat.id)) next.delete(g.cat.id); else next.add(g.cat.id);
-                  return next;
-                })}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: !isFolded }}
-                accessibilityLabel={`${g.cat.label}, ${g.list.length} item${g.list.length === 1 ? '' : 's'}`}
-              >
-                <Text style={styles.groupHeadTitle} numberOfLines={1}>{g.cat.emoji} {g.cat.label}</Text>
-                <Text style={styles.groupHeadCount}>{g.list.length}</Text>
-                <Text style={styles.groupHeadTotal}>{formatMoneyDisplay(g.subtotal, baseCurrency)}</Text>
-                <AppIcon name={isFolded ? 'chevron-right' : 'chevron-down'} size={15} color={themeColors.text.muted} strokeWidth={2.2} />
-              </TouchableOpacity>
-              {isFolded ? null : g.list.map(renderItem)}
-            </View>
-          );
-        })
-        : items.map(renderItem)}
+      {items.map(renderItem)}
 
-      {adding ? (
-        grouped ? (
-          <Modal visible transparent animationType="slide" onRequestClose={() => setAdding(false)}>
-            <KeyboardAvoidingView style={styles.sheetWrap} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-              <Pressable style={styles.sheetBackdrop} onPress={() => setAdding(false)} accessibilityRole="button" accessibilityLabel="Close" />
-              <View style={styles.sheet}>
-                <ScrollView keyboardShouldPersistTaps="handled">{addForm}</ScrollView>
-              </View>
-            </KeyboardAvoidingView>
-          </Modal>
-        ) : addForm
-      ) : null}
+      {adding ? addForm : null}
     </View>
   );
 }
@@ -1488,6 +1726,7 @@ function ItemSection({
 // ----------------------------------------------------------------------------
 function ItemForm({
   initial,
+  plain = false,
   amountKey,
   amountLabel,
   namePlaceholder,
@@ -1595,7 +1834,7 @@ function ItemForm({
   const handleSubmit = () => {
     const parsed = Number(amount);
     if (!name.trim()) {
-      Alert.alert('Missing name', epfMode
+      showDialog('Missing name', epfMode
         ? 'Give this EPF account a label (e.g. employer name).'
         : 'Please give this a name.');
       return;
@@ -1603,12 +1842,12 @@ function ItemForm({
     if (epfMode) {
       const normalizedUan = normalizeUan(epfUan);
       if (normalizedUan && !isValidUan(normalizedUan)) {
-        Alert.alert('Invalid UAN', 'UAN should be 12 digits. You can leave it blank if unsure.');
+        showDialog('Invalid UAN', 'UAN should be 12 digits. You can leave it blank if unsure.');
         return;
       }
       const duplicate = findDuplicateUan(existingEpfAssets, normalizedUan, initial?.id);
       if (duplicate) {
-        Alert.alert(
+        showDialog(
           'UAN already added',
           `"${duplicate.name}" already uses this UAN. Edit that row or use a different UAN.`,
         );
@@ -1616,24 +1855,24 @@ function ItemForm({
       }
     }
     if (!isFinite(parsed) || parsed < 0) {
-      Alert.alert('Invalid amount', 'Please enter a valid positive number.');
+      showDialog('Invalid amount', 'Please enter a valid positive number.');
       return;
     }
     if (isEstimatedRealEstate && (!(Number(purchasePrice) > 0) || !isFinite(Number(annualGrowthPct)) || Number(annualGrowthPct) <= -100)) {
-      Alert.alert('Invalid property estimate', 'Enter a positive purchase price and a growth rate greater than -100%.');
+      showDialog('Invalid property estimate', 'Enter a positive purchase price and a growth rate greater than -100%.');
       return;
     }
     if (isPhysicalMetal && !(Number(weightGrams) > 0)) {
-      Alert.alert('Invalid weight', 'Enter the physical metal weight in grams.');
+      showDialog('Invalid weight', 'Enter the physical metal weight in grams.');
       return;
     }
 
     const cur  = String(currency ?? baseCurrency).toUpperCase();
     const rate = cur === baseCurrency ? 1 : parseFloat(fxRate);
     if (cur !== baseCurrency && (!isFinite(rate) || rate <= 0)) {
-      Alert.alert(
+      showDialog(
         'Missing FX rate',
-        `Set an FX rate for ${cur} → ${baseCurrency} (either here or in Settings → Accounts & data).`,
+        `Set an FX rate for ${cur} → ${baseCurrency} (either here or in Menu → Currency).`,
       );
       return;
     }
@@ -1676,10 +1915,10 @@ function ItemForm({
   };
 
   return (
-    <View style={styles.form}>
+    <View style={[styles.form, plain && styles.formPlain]}>
       {epfMode && (
         <Text style={styles.epfFormIntro}>
-          Enter the total from your EPFO passbook (employee + employer share). Add a separate row for each UAN.
+          Enter the total from your EPFO passbook, your share and your employer's. Add each UAN as its own account.
         </Text>
       )}
       <Text style={styles.formLabel}>Name</Text>
@@ -1731,15 +1970,15 @@ function ItemForm({
                 key={c.id}
                 style={[
                   styles.chip,
-                  active && { borderColor: c.color, backgroundColor: c.color + '20' },
+                  active && styles.chipSelected,
                 ]}
                 onPress={() => {
                   setCategoryId(c.id);
                   if (!initial && c.id === 'realestate') setRealEstateValuationMode('estimated');
                 }}
               >
-                <Text style={[styles.chipText, active && { color: c.color, fontWeight: '700' }]}>
-                  {c.emoji}  {c.label}
+                <Text style={[styles.chipText, active && styles.chipTextSelected]}>
+                  {c.label}
                 </Text>
               </TouchableOpacity>
             );
@@ -1756,10 +1995,10 @@ function ItemForm({
             {[['estimated', 'Estimate from growth'], ['manual', 'Manual value']].map(([id, label]) => (
               <TouchableOpacity
                 key={id}
-                style={[styles.chip, realEstateValuationMode === id && { borderColor: accent, backgroundColor: accent + '20' }]}
+                style={[styles.chip, realEstateValuationMode === id && styles.chipSelected]}
                 onPress={() => setRealEstateValuationMode(id)}
               >
-                <Text style={styles.chipText}>{label}</Text>
+                <Text style={[styles.chipText, realEstateValuationMode === id && styles.chipTextSelected]}>{label}</Text>
               </TouchableOpacity>
             ))}
           </View>
@@ -1815,9 +2054,9 @@ function ItemForm({
           <Text style={styles.formLabel}>Valuation</Text>
           <View style={styles.chipRow}>
             {[['physical', 'Live metal value'], ['manual', 'Manual value']].map(([id, label]) => (
-              <TouchableOpacity key={id} style={[styles.chip, goldValuationMode === id && { borderColor: accent, backgroundColor: accent + '20' }]}
+              <TouchableOpacity key={id} style={[styles.chip, goldValuationMode === id && styles.chipSelected]}
                 onPress={() => setGoldValuationMode(id)}>
-                <Text style={styles.chipText}>{label}</Text>
+                <Text style={[styles.chipText, goldValuationMode === id && styles.chipTextSelected]}>{label}</Text>
               </TouchableOpacity>
             ))}
           </View>
@@ -1825,18 +2064,18 @@ function ItemForm({
           <Text style={styles.formLabel}>Physical metal</Text>
           <View style={styles.chipRow}>
             {[['gold', 'Gold'], ['silver', 'Silver']].map(([id, label]) => (
-              <TouchableOpacity key={id} style={[styles.chip, metal === id && { borderColor: accent, backgroundColor: accent + '20' }]}
+              <TouchableOpacity key={id} style={[styles.chip, metal === id && styles.chipSelected]}
                 onPress={() => { setMetal(id); setPurity(id === 'gold' ? '24k' : '999'); }}>
-                <Text style={styles.chipText}>{label}</Text>
+                <Text style={[styles.chipText, metal === id && styles.chipTextSelected]}>{label}</Text>
               </TouchableOpacity>
             ))}
           </View>
           <Text style={styles.formLabel}>Purity</Text>
           <View style={styles.chipRow}>
             {METAL_PURITY[metal].map((item) => (
-              <TouchableOpacity key={item.id} style={[styles.chip, purity === item.id && { borderColor: accent, backgroundColor: accent + '20' }]}
+              <TouchableOpacity key={item.id} style={[styles.chip, purity === item.id && styles.chipSelected]}
                 onPress={() => setPurity(item.id)}>
-                <Text style={styles.chipText}>{item.label}</Text>
+                <Text style={[styles.chipText, purity === item.id && styles.chipTextSelected]}>{item.label}</Text>
               </TouchableOpacity>
             ))}
           </View>
@@ -1976,42 +2215,76 @@ function ItemForm({
 const makeStyles = (c) => ({
   root: { flex: 1, backgroundColor: c.bg.canvas },
   container: { padding: 16, paddingBottom: 60 },
-  containerV2: { paddingBottom: 110 },
-  heroChange: { fontSize: 13, fontWeight: '700', marginTop: 4 },
+  containerV2: { paddingTop: 4, paddingBottom: 110 },
+  wealthHero: { backgroundColor: c.bg.heroGold, borderRadius: 24, padding: 20, gap: 12, marginBottom: 16 },
+  wealthLabel: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, color: c.bg.heroGoldMuted },
+  wealthValue: { fontSize: 40, lineHeight: 44, fontWeight: '800', letterSpacing: -1.2, color: c.bg.heroGoldValue, fontVariant: ['tabular-nums'] },
+  wealthChangeRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  wealthChip: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3, backgroundColor: c.bg.heroGoldChip },
+  wealthChipText: { fontSize: 13.5, fontWeight: '700', color: c.bg.heroGoldValue },
+  wealthChangeLabel: { fontSize: 13.5, color: c.bg.heroGoldMuted },
+  wealthTiles: { flexDirection: 'row', gap: 10 },
+  wealthTile: { flex: 1, minWidth: 0, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 12, backgroundColor: c.bg.heroGoldTile },
+  wealthTileLabel: { fontSize: 11.5, fontWeight: '600', color: c.bg.heroGoldMuted },
+  wealthTileValue: { fontSize: 16, fontWeight: '700', marginTop: 2, fontVariant: ['tabular-nums'] },
+  protectionLabel: { marginBottom: 8 },
 
   // Allocation
   allocCard: {
-    backgroundColor: c.bg.surface, borderRadius: 16, padding: 16, marginBottom: 16,
-    borderWidth: 1, borderColor: c.border.subtle, gap: 8,
+    backgroundColor: c.bg.surface, borderRadius: 18, padding: 16, marginBottom: 16,
+    borderWidth: 1, borderColor: c.border.subtle, gap: 12,
   },
-  allocTitle: { fontSize: 15, fontWeight: '700', color: c.text.primary },
-  allocBar: { flexDirection: 'row', height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: c.bg.surfaceAlt },
+  allocHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  allocTitle: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', color: c.text.muted },
+  allocBar: { flexDirection: 'row', height: 12, borderRadius: 6, overflow: 'hidden', gap: 2 },
+  allocLegend: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 16, rowGap: 8 },
+  allocLegendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  allocLegendDot: { width: 9, height: 9, borderRadius: 3 },
+  allocLegendText: { fontSize: 12.5, color: c.text.secondary },
   allocRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   allocDot: { width: 10, height: 10, borderRadius: 5 },
   allocLabel: { flex: 1, fontSize: 13, color: c.text.primary },
   allocPct: { width: 40, textAlign: 'right', fontSize: 12, color: c.text.secondary, fontWeight: '700' },
   allocValue: { minWidth: 84, textAlign: 'right', fontSize: 13, fontWeight: '700', color: c.text.primary },
-  allocFoot: { fontSize: 11, color: c.text.muted, marginTop: 2 },
+  allocFoot: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
 
-  // EPF folded row
-  epfRow: {
-    flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingHorizontal: 16,
-    backgroundColor: c.bg.surface, borderRadius: 16, borderWidth: 1, borderColor: c.border.subtle, marginBottom: 16,
+  // Folded detail rows
+  moreTitle: { marginTop: 16 },
+  foldRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 52, paddingHorizontal: 16,
+    backgroundColor: c.bg.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle, marginBottom: 12,
   },
-  epfRowTitle: { flex: 1, fontSize: 15, fontWeight: '700', color: c.text.primary },
-  epfRowMeta: { fontSize: 14, fontWeight: '700', color: c.text.secondary },
+  foldTitle: { flex: 1, fontSize: 15, fontWeight: '600', color: c.text.primary },
+  foldMeta: { fontSize: 12.5, fontWeight: '700', color: c.text.secondary, fontVariant: ['tabular-nums'] },
+
+  // Assets and liabilities: one card, hairline rows
+  listSection: { marginBottom: 16 },
+  listHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  listLabel: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', color: c.text.muted },
+  addLink: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
+  listCard: { backgroundColor: c.bg.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle, overflow: 'hidden' },
+  listRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14 },
+  listDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  listRowNested: { paddingLeft: 66 },
+  listTile: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  listCopy: { flex: 1, minWidth: 0 },
+  listName: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  listSub: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  listAmountWrap: { alignItems: 'flex-end' },
+  listAmount: { fontSize: 15, fontWeight: '700', color: c.text.primary, fontVariant: ['tabular-nums'] },
+  listEmpty: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary, padding: 14 },
 
   // Stale values
   itemFresh: { fontSize: 11, color: c.text.muted, marginTop: 2 },
   itemFreshStale: { color: c.accent.gold, fontWeight: '700' },
   staleNote: {
-    flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, marginBottom: 16, borderRadius: 12,
+    flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, marginBottom: 16, borderRadius: radii.lg,
     backgroundColor: c.state.warningSurface ?? c.bg.surfaceAlt, borderWidth: 1, borderColor: c.border.subtle,
   },
   staleNoteText: { flex: 1, fontSize: 12, lineHeight: 17, color: c.state.warningSurfaceText ?? c.text.secondary },
 
   // What moved it
-  moveTitle: { fontSize: 18, fontWeight: '800', color: c.text.primary },
+  moveTitle: { fontSize: 22, fontWeight: '800', color: c.text.primary },
   moveTotal: { fontSize: 15, fontWeight: '800', marginTop: 4, marginBottom: 8 },
   moveHead: { fontSize: 12, fontWeight: '800', color: c.text.muted, textTransform: 'uppercase', letterSpacing: 0.6, marginTop: 14, marginBottom: 6 },
   moveRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36 },
@@ -2020,52 +2293,38 @@ const makeStyles = (c) => ({
   moveHint: { fontSize: 11, color: c.text.muted, marginTop: 1 },
   moveValue: { fontSize: 14, fontWeight: '800' },
   moveFoot: { fontSize: 11, lineHeight: 16, color: c.text.muted, marginTop: 16 },
-  moveClose: { marginTop: 10, minHeight: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: c.border.strong },
-  moveCloseText: { fontSize: 14, fontWeight: '700', color: c.text.primary },
-
-  // Grouped lists
-  groupBlock: { marginBottom: 6 },
-  groupHead: {
-    flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingVertical: 6,
-    borderBottomWidth: 1, borderBottomColor: c.border.subtle, marginBottom: 6,
-  },
-  groupHeadTitle: { flex: 1, fontSize: 13, fontWeight: '800', color: c.text.secondary },
-  groupHeadCount: { fontSize: 12, fontWeight: '700', color: c.text.muted },
-  groupHeadTotal: { fontSize: 13, fontWeight: '800', color: c.text.primary },
+  moveClose: { marginTop: 10, minHeight: 54, borderRadius: 16, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: c.border.subtle },
+  moveCloseText: { fontSize: 15, fontWeight: '700', color: c.text.primary },
 
   // Add sheet
   sheetWrap: { flex: 1, justifyContent: 'flex-end' },
-  sheetBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.45)' },
+  sheetBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: c.bg.scrim },
   sheet: {
-    maxHeight: '88%', backgroundColor: c.bg.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20,
-    padding: 12, paddingBottom: Platform.OS === 'ios' ? 30 : 16,
+    maxHeight: '88%', backgroundColor: c.bg.surface, borderTopLeftRadius: 28, borderTopRightRadius: 28,
+    paddingHorizontal: 20, paddingTop: 10, paddingBottom: Platform.OS === 'ios' ? 30 : 16,
   },
+  sheetHandle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: c.border.subtle, marginBottom: 14 },
+  sheetTitle: { fontSize: 22, fontWeight: '800', color: c.text.primary, marginBottom: 12 },
 
   // Investment tools + add button
+  protection: { marginTop: 8 },
   toolsTitle: { fontSize: 12, fontWeight: '700', color: c.text.secondary, letterSpacing: 0.8, textTransform: 'uppercase', marginBottom: 8, paddingHorizontal: 4 },
   toolsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   toolChip: {
-    flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 999,
+    flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 9, borderRadius: radii.pill,
     borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface,
   },
   toolChipText: { fontSize: 13, fontWeight: '700', color: c.text.primary },
-  fab: {
-    position: 'absolute', right: 20, bottom: 24, width: 56, height: 56, borderRadius: 28,
-    alignItems: 'center', justifyContent: 'center',
-    shadowColor: '#000', shadowOpacity: 0.25, shadowRadius: 6, shadowOffset: { width: 0, height: 3 }, elevation: 6,
-  },
 
   // Hero
   heroCard: {
-    backgroundColor: c.bg.surface,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
+    backgroundColor: c.bg.heroGold,
+    borderRadius: 24,
     padding: 18,
     marginBottom: 16,
   },
-  heroLabel: { color: c.text.secondary, fontSize: 11, letterSpacing: 0.8, fontWeight: '600' },
-  heroValue: { ...moneyText.hero, color: c.text.primary, marginTop: 4 },
+  heroLabel: { color: c.bg.heroGoldMuted, fontSize: 11.5, letterSpacing: 1, fontWeight: '600' },
+  heroValue: { ...moneyText.hero, color: c.bg.heroGoldText, marginTop: 4 },
   heroBreakdownRow: {
     flexDirection: 'row',
     alignItems: 'stretch',
@@ -2075,18 +2334,18 @@ const makeStyles = (c) => ({
   heroPill: {
     flex: 1,
     minWidth: 0,
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 10,
+    backgroundColor: c.bg.heroGoldOverlay,
+    borderRadius: radii.md,
     paddingVertical: 8,
     paddingHorizontal: 12,
   },
-  heroPillLabel: { color: c.text.secondary, fontSize: 11, fontWeight: '600' },
-  heroPillValue: { ...moneyText.row, marginTop: 2 },
+  heroPillLabel: { color: c.bg.heroGoldMuted, fontSize: 11, fontWeight: '600' },
+  heroPillValue: { ...moneyText.row, color: c.bg.heroGoldText, marginTop: 2 },
   classificationCard: {
     flexDirection: 'row',
     alignItems: 'stretch',
     backgroundColor: c.bg.surface,
-    borderRadius: 16,
+    borderRadius: radii.xl,
     borderWidth: 1,
     borderColor: c.border.subtle,
     padding: 14,
@@ -2101,7 +2360,7 @@ const makeStyles = (c) => ({
   // Section
   section: {
     backgroundColor: c.bg.surface,
-    borderRadius: 16,
+    borderRadius: radii.xl,
     padding: 16,
     marginBottom: 16,
     borderWidth: 1, borderColor: c.border.subtle,
@@ -2111,7 +2370,7 @@ const makeStyles = (c) => ({
   // between the hero and the Assets card without a jarring style break.
   chartCard: {
     backgroundColor: c.bg.surface,
-    borderRadius: 16,
+    borderRadius: radii.xl,
     padding: 16,
     marginBottom: 16,
     borderWidth: 1, borderColor: c.border.subtle,
@@ -2129,7 +2388,7 @@ const makeStyles = (c) => ({
   groupTitle:      { fontSize: 12, fontWeight: '600', color: c.text.secondary, letterSpacing: 0.8, textTransform: 'uppercase', marginBottom: 8, paddingHorizontal: 4 },
   groupGap:        { height: 16 },
   sectionSubtitle: { fontSize: 12, color: c.text.secondary, marginTop: 2 },
-  sectionTotal:    { fontSize: 16, fontWeight: '800' },
+  sectionTotal:    { fontSize: 16, fontWeight: '800', color: c.text.primary },
   sectionAddBtn: {
     width: 28,
     height: 28,
@@ -2153,13 +2412,13 @@ const makeStyles = (c) => ({
     flexDirection: 'row',
     alignItems: 'flex-start',
     backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 12,
+    borderRadius: radii.lg,
     paddingHorizontal: 12,
     paddingVertical: 12,
     marginBottom: 8,
   },
-  itemDot:   { width: 8, height: 8, borderRadius: 4, marginRight: 10, marginTop: 5, flexShrink: 0 },
-  itemEmoji: { fontSize: 20, marginRight: 10, marginTop: 1 },
+  itemDot:   { width: 8, height: 8, borderRadius: radii.xs, marginRight: 10, marginTop: 5, flexShrink: 0 },
+  itemGlyph: { marginRight: 10 },
   itemMiddle: { flex: 1 },
   itemName:     { fontSize: 14, fontWeight: '700', color: c.text.primary },
   itemCategory: { fontSize: 11, color: c.text.secondary, marginTop: 1 },
@@ -2168,35 +2427,39 @@ const makeStyles = (c) => ({
   itemAmountSub:{ fontSize: 11, color: c.text.secondary, fontStyle: 'italic', marginTop: 2 },
 
   // Form (add/edit)
+  formPlain: { backgroundColor: 'transparent', borderWidth: 0, padding: 0, marginBottom: 0 },
   form: {
     backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 12,
+    borderRadius: radii.lg,
     padding: 12,
     marginBottom: 8,
     borderWidth: 1, borderColor: c.border.subtle,
     gap: 6,
   },
-  formLabel: { fontSize: 11, fontWeight: '700', color: c.text.secondary, textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 4 },
+  formLabel: { fontSize: 12.5, fontWeight: '600', color: c.text.muted, marginTop: 6 },
   input: {
     backgroundColor: c.bg.surface,
-    borderRadius: 10,
-    paddingHorizontal: 12, paddingVertical: 10,
-    fontSize: 15, color: c.text.primary,
+    minHeight: 50,
+    justifyContent: 'center',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    fontSize: 16, color: c.text.primary,
     borderWidth: 1, borderColor: c.border.subtle,
   },
 
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
   chip: {
     flexDirection: 'row', alignItems: 'center',
-    borderWidth: 1.5, borderColor: c.border.subtle,
+    borderWidth: 1, borderColor: c.border.subtle,
     backgroundColor: c.bg.surface,
-    borderRadius: 999,
-    paddingHorizontal: 10, paddingVertical: 6,
-    marginRight: 6, marginBottom: 6,
+    borderRadius: radii.pill,
+    paddingHorizontal: 14, paddingVertical: 8,
   },
-  chipText: { fontSize: 12, fontWeight: '600', color: c.text.secondary },
+  chipSelected: { backgroundColor: c.accent.primarySoft, borderColor: c.accent.primary },
+  chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
+  chipTextSelected: { color: c.accent.primary, fontWeight: '700' },
   metalPanel: {
-    marginTop: 6, padding: 10, borderRadius: 10,
+    marginTop: 6, padding: 10, borderRadius: radii.md,
     borderWidth: 1, borderColor: c.border.subtle, backgroundColor: c.bg.surface,
   },
   metalHint: { marginTop: 7, fontSize: 11, lineHeight: 16, color: c.text.secondary },
@@ -2208,21 +2471,22 @@ const makeStyles = (c) => ({
   },
   formBtn: {
     flex: 1,
-    paddingVertical: 11,
-    borderRadius: 10,
+    minHeight: 54,
+    borderRadius: 16,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  formBtnCancel:      { backgroundColor: c.bg.surfaceAlt },
+  formBtnCancel:      { backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle },
   formBtnCancelText:  { color: c.text.secondary, fontWeight: '600' },
   formBtnDelete:      { backgroundColor: c.state.errorSurface },
-  formBtnDeleteText:  { color: c.state.errorText, fontWeight: '700' },
-  formBtnPrimaryText: { color: c.text.onHero, fontWeight: '700' },
+  formBtnDeleteText:  { color: c.state.errorSurfaceText, fontWeight: '700' },
+  formBtnPrimaryText: { color: c.text.inverse, fontWeight: '700' },
 
   currencyChip: {
     minWidth: 64,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 10,
+    borderRadius: radii.md,
     borderWidth: 1,
     borderColor: c.border.subtle,
     backgroundColor: c.bg.surfaceAlt,
@@ -2251,7 +2515,7 @@ const makeStyles = (c) => ({
     alignItems: 'flex-start',
     gap: 8,
     backgroundColor: c.state.infoBg,
-    borderRadius: 12,
+    borderRadius: radii.lg,
     borderWidth: 1,
     borderColor: c.accent.primary + '33',
     paddingHorizontal: 12,
@@ -2275,84 +2539,34 @@ const makeStyles = (c) => ({
   },
 
   epfSection: {
-    borderColor: c.accent.investmentStrong + '33',
+    borderColor: c.border.subtle,
   },
-  epfEmpty: {
-    fontSize: 13,
-    color: c.text.secondary,
-    fontStyle: 'italic',
-    textAlign: 'center',
+  epfEmbedded: {
+    borderTopWidth: 1,
+    borderTopColor: c.border.subtle,
+    paddingHorizontal: 14,
     paddingVertical: 12,
-    paddingHorizontal: 8,
-    lineHeight: 18,
+    gap: 12,
   },
-  epfActions: {
-    gap: 8,
-    marginTop: 4,
-  },
-  epfItemRow: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    gap: 8,
-    marginBottom: 8,
-  },
-  epfItemMain: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-  },
+  epfEmpty: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  epfRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
+  epfRowDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  epfRowMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  epfName: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  epfMeta: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  epfAmount: { fontSize: 15, fontWeight: '700', color: c.text.primary, fontVariant: ['tabular-nums'] },
   epfContribBtn: {
-    width: 44,
+    width: 32,
+    height: 32,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: c.accent.investmentStrong + '44',
+    backgroundColor: c.accent.primarySoft,
   },
-  epfSecondaryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: c.bg.surface,
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderWidth: 1,
-    borderColor: c.accent.investmentStrong + '55',
-  },
-  epfSecondaryBtnText: {
-    fontWeight: '800',
-    fontSize: 14,
-  },
-  epfPrimaryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: c.accent.investmentStrong,
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-  },
-  epfPrimaryBtnText: {
-    color: c.text.onHero,
-    fontWeight: '800',
-    fontSize: 14,
-  },
-  epfHint: {
-    fontSize: 11,
-    color: c.text.muted,
-    textAlign: 'center',
-  },
+  epfActions: { gap: 10 },
+  epfHint: { fontSize: 12.5, lineHeight: 17, color: c.text.muted, textAlign: 'center' },
   epfFormIntro: {
-    fontSize: 12,
+    fontSize: 12.5,
     lineHeight: 17,
     color: c.text.secondary,
     marginBottom: 4,

@@ -1,23 +1,26 @@
 import { useMemo, useState } from 'react';
 import {
-  Platform,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 
-import AmountCalculatorButton from './AmountCalculatorButton';
-import DateTimePicker from './DatePicker';
+import AppButton from './AppButton';
+import SegmentedControl from './SegmentedControl';
 import TagInput from './TagInput';
+import { CurrencyField, DateSelectField } from './FormFields';
 import {
   POLICY_TYPES,
   PREMIUM_FREQUENCIES,
+  coverLabel,
   defaultExpenseCategoriesForType,
+  renewalDayKey,
   policyTypeMeta,
   premiumTransactionType,
 } from '../lib/insurancePolicies';
-import { radii, spacing } from '../lib/theme';
+import { formInput, radii } from '../lib/theme';
+import { parseDay } from '../lib/dueReminders';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 
 export default function InsurancePolicyForm({
@@ -30,7 +33,6 @@ export default function InsurancePolicyForm({
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const isEdit = !!initialValues;
 
   const [name, setName] = useState(initialValues?.name ?? '');
   const [type, setType] = useState(initialValues?.type ?? 'health');
@@ -43,9 +45,8 @@ export default function InsurancePolicyForm({
     initialValues?.premiumFrequency ?? 'yearly',
   );
   const [renewalDate, setRenewalDate] = useState(
-    initialValues?.renewalDate ? new Date(initialValues.renewalDate) : null,
+    initialValues?.renewalDate ? parseDay(initialValues.renewalDate) : null,
   );
-  const [showRenewalPicker, setShowRenewalPicker] = useState(false);
   const [coverAmount, setCoverAmount] = useState(
     initialValues?.coverAmount != null ? String(initialValues.coverAmount) : '',
   );
@@ -76,7 +77,7 @@ export default function InsurancePolicyForm({
   // decides it.
   const subLabel = subCategories.find((sub) => sub.id === expenseSubCategoryId)?.label;
   const categoryLine = selectedCategory
-    ? `${selectedCategory.emoji ? `${selectedCategory.emoji} ` : ''}${selectedCategory.label}${subLabel ? ` › ${subLabel}` : ''}`
+    ? `${selectedCategory.label}${subLabel ? ` › ${subLabel}` : ''}`
     : 'the matching category';
 
   const changeType = (nextType) => {
@@ -99,7 +100,7 @@ export default function InsurancePolicyForm({
     }
     const cover = coverAmount.trim() ? Number(coverAmount) : null;
     if (cover != null && (!Number.isFinite(cover) || cover <= 0)) {
-      setError('Sum assured must be a positive number, or leave it blank.');
+      setError(`${coverLabel(type)} must be a positive number, or leave it blank.`);
       return;
     }
     setError(null);
@@ -110,7 +111,7 @@ export default function InsurancePolicyForm({
       policyNumber: policyNumber.trim(),
       premiumAmount: premium,
       premiumFrequency,
-      renewalDate: renewalDate ? renewalDate.toISOString() : null,
+      renewalDate: renewalDate ? renewalDayKey(renewalDate) : null,
       coverAmount: cover,
       expenseCategoryId,
       expenseSubCategoryId: subCategories.length ? expenseSubCategoryId : null,
@@ -118,15 +119,14 @@ export default function InsurancePolicyForm({
       notes: notes.trim(),
     });
   };
-
   return (
-    <View style={styles.card}>
+    <View>
       <Text style={styles.label}>Policy name</Text>
       <TextInput
         style={styles.input}
         value={name}
         onChangeText={setName}
-        placeholder="e.g. Star Health Family Floater"
+        placeholder="e.g. Star Family Health"
         placeholderTextColor={themeColors.text.muted}
       />
 
@@ -140,9 +140,11 @@ export default function InsurancePolicyForm({
               onPress={() => changeType(t.id)}
               activeOpacity={0.7}
               style={[styles.chip, selected && styles.chipSelected]}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
             >
               <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                {t.emoji} {t.label}
+                {t.label}
               </Text>
             </TouchableOpacity>
           );
@@ -153,100 +155,64 @@ export default function InsurancePolicyForm({
         Premiums are logged as {txType === 'investment' ? 'investments' : 'expenses'} under {categoryLine}.
       </Text>
 
-      <Text style={styles.label}>Insurer (optional)</Text>
-      <TextInput
-        style={styles.input}
-        value={insurer}
-        onChangeText={setInsurer}
-        placeholder="e.g. HDFC ERGO"
-        placeholderTextColor={themeColors.text.muted}
-      />
-
-      <Text style={styles.label}>Policy number (optional)</Text>
-      <TextInput
-        style={styles.input}
-        value={policyNumber}
-        onChangeText={setPolicyNumber}
-        placeholder="Policy / certificate no."
-        placeholderTextColor={themeColors.text.muted}
-        autoCapitalize="characters"
-      />
-
-      <Text style={styles.label}>Premium amount</Text>
-      {/* Wrapper form: the calculator button is absolutely positioned over the
-          input. Used standalone it has no size and can't be tapped. */}
-      <AmountCalculatorButton value={premiumAmount} onChangeText={setPremiumAmount}>
-        <TextInput
-          style={styles.input}
-          value={premiumAmount}
-          onChangeText={setPremiumAmount}
-          keyboardType={Platform.OS === 'ios' ? 'decimal-pad' : 'numeric'}
-          placeholder="0"
-          placeholderTextColor={themeColors.text.muted}
-        />
-      </AmountCalculatorButton>
-
-      <Text style={styles.label}>Premium frequency</Text>
-      <View style={styles.chipRow}>
-        {PREMIUM_FREQUENCIES.map((f) => {
-          const selected = premiumFrequency === f.id;
-          return (
-            <TouchableOpacity
-              key={f.id}
-              onPress={() => setPremiumFrequency(f.id)}
-              activeOpacity={0.7}
-              style={[styles.chip, selected && styles.chipSelected]}
-            >
-              <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                {f.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
+      <View style={styles.row2}>
+        <View style={styles.col}>
+          <Text style={styles.label}>Insurer (optional)</Text>
+          <TextInput
+            style={[styles.input, styles.inputCompact]}
+            value={insurer}
+            onChangeText={setInsurer}
+            placeholder="e.g. HDFC ERGO"
+            placeholderTextColor={themeColors.text.muted}
+          />
+        </View>
+        <View style={styles.col}>
+          <Text style={styles.label}>Policy number (optional)</Text>
+          <TextInput
+            style={[styles.input, styles.inputCompact]}
+            value={policyNumber}
+            onChangeText={setPolicyNumber}
+            placeholder="Policy no."
+            placeholderTextColor={themeColors.text.muted}
+            autoCapitalize="characters"
+          />
+        </View>
       </View>
 
-      <Text style={styles.label}>Next renewal date</Text>
-      <TouchableOpacity
-        onPress={() => setShowRenewalPicker(true)}
-        style={styles.dateBtn}
-        activeOpacity={0.7}
-      >
-        <Text style={styles.dateBtnText}>
-          {renewalDate
-            ? renewalDate.toLocaleDateString(undefined, {
-                day: 'numeric',
-                month: 'short',
-                year: 'numeric',
-              })
-            : 'Pick renewal date'}
-        </Text>
-      </TouchableOpacity>
-      {showRenewalPicker && (
-        <DateTimePicker
-          value={renewalDate ?? new Date()}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={(event, d) => {
-            setShowRenewalPicker(Platform.OS === 'ios');
-            if (event.type !== 'dismissed' && d) setRenewalDate(d);
-          }}
-        />
-      )}
+      <Text style={styles.label}>Premium amount</Text>
+      <CurrencyField
+        value={premiumAmount}
+        onChangeText={setPremiumAmount}
+        accessibilityLabel="Premium amount"
+      />
 
-      <Text style={styles.label}>Sum assured (optional)</Text>
-      <TextInput
-        style={styles.input}
+      <Text style={styles.label}>Premium frequency</Text>
+      <SegmentedControl
+        options={PREMIUM_FREQUENCIES.map((f) => ({ key: f.id, label: f.label }))}
+        value={premiumFrequency}
+        onChange={setPremiumFrequency}
+      />
+
+      <Text style={styles.label}>Next renewal date</Text>
+      <DateSelectField
+        value={renewalDate}
+        onChange={setRenewalDate}
+        placeholder="Pick renewal date"
+        accessibilityLabel="Next renewal date"
+      />
+
+      <Text style={styles.label}>{coverLabel(type)} (optional)</Text>
+      <CurrencyField
         value={coverAmount}
         onChangeText={setCoverAmount}
-        keyboardType={Platform.OS === 'ios' ? 'decimal-pad' : 'numeric'}
         placeholder="Cover amount"
-        placeholderTextColor={themeColors.text.muted}
+        accessibilityLabel={coverLabel(type)}
       />
 
       <Text style={styles.label}>Tags (optional)</Text>
       <TagInput
-        tags={tags}
-        onChangeTags={setTags}
+        value={tags}
+        onChange={setTags}
         placeholder="e.g. family-floater"
       />
 
@@ -263,118 +229,75 @@ export default function InsurancePolicyForm({
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       <View style={styles.actions}>
-        {onCancel ? (
-          <TouchableOpacity onPress={onCancel} style={styles.cancelBtn}>
-            <Text style={styles.cancelText}>Cancel</Text>
-          </TouchableOpacity>
-        ) : null}
-        <TouchableOpacity onPress={handleSubmit} style={styles.submitBtn}>
-          <Text style={styles.submitText}>{submitLabel}</Text>
-        </TouchableOpacity>
+        {onCancel ? <AppButton variant="secondary" fullWidth={false} label="Cancel" onPress={onCancel} /> : null}
+        <View style={styles.actionMain}>
+          <AppButton label={submitLabel} onPress={handleSubmit} />
+        </View>
       </View>
     </View>
   );
 }
 
 const makeStyles = (c) => ({
-  card: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.lg,
-    padding: spacing.lg,
-    gap: spacing.sm,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
   label: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '600',
-    color: c.text.secondary,
-    marginTop: spacing.xs,
+    color: c.text.muted,
+    marginTop: 14,
+    marginBottom: 6,
   },
   hint: {
-    fontSize: 12,
-    color: c.text.muted,
+    fontSize: 12.5,
+    color: c.text.secondary,
     lineHeight: 17,
+    marginTop: 8,
   },
-  input: {
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: Platform.OS === 'ios' ? 12 : 10,
-    fontSize: 16,
-    color: c.text.primary,
-    backgroundColor: c.bg.surfaceAlt,
-  },
+  input: { ...formInput(c), minHeight: 50, paddingVertical: 0, fontWeight: '600' },
+  inputCompact: { fontSize: 14.5 },
   notesInput: {
+    height: undefined,
     minHeight: 72,
+    paddingVertical: 12,
     textAlignVertical: 'top',
   },
+  row2: { flexDirection: 'row', gap: 10 },
+  col: { flex: 1, minWidth: 0 },
   chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: spacing.sm,
+    gap: 8,
   },
   chip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.full,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radii.pill,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
+    backgroundColor: c.bg.surface,
   },
   chipSelected: {
-    backgroundColor: c.accent.teal,
-    borderColor: c.accent.teal,
+    backgroundColor: c.accent.primarySoft,
+    borderColor: c.accent.primary,
   },
   chipText: {
     fontSize: 13,
-    color: c.text.primary,
+    fontWeight: '600',
+    color: c.text.secondary,
   },
   chipTextSelected: {
-    color: c.text.onHero,
-    fontWeight: '600',
-  },
-  dateBtn: {
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  dateBtnText: {
-    fontSize: 16,
-    color: c.text.primary,
+    color: c.accent.primary,
+    fontWeight: '700',
   },
   error: {
-    color: c.accent.expense,
-    fontSize: 13,
-    marginTop: spacing.xs,
+    color: c.state.errorText,
+    fontSize: 12.5,
+    fontWeight: '600',
+    marginTop: 8,
   },
   actions: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: spacing.md,
-    marginTop: spacing.md,
+    gap: 10,
+    marginTop: 20,
   },
-  cancelBtn: {
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
-  },
-  cancelText: {
-    fontSize: 15,
-    color: c.text.secondary,
-  },
-  submitBtn: {
-    backgroundColor: '#0d9488',
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.lg,
-    borderRadius: radii.md,
-  },
-  submitText: {
-    color: c.text.onHero,
-    fontSize: 15,
-    fontWeight: '600',
-  },
+  actionMain: { flex: 1 },
 });

@@ -59,7 +59,7 @@ import {
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Platform, StatusBar as RNStatusBar, Text, View } from 'react-native';
+import { Platform, Text, View } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
 
 import { elevation } from './lib/theme';
@@ -72,7 +72,10 @@ import AdvancedSettingsScreen from './screens/SettingsScreen';
 import SettingsAppearanceScreen from './screens/SettingsAppearanceScreen';
 import SettingsAccountsDataScreen from './screens/SettingsAccountsDataScreen';
 import SettingsAIScreen       from './screens/SettingsAIScreen';
+import PrivacyScreen          from './screens/PrivacyScreen';
 import CategoriesScreen       from './screens/CategoriesScreen';
+import CategoryDetailScreen   from './screens/CategoryDetailScreen';
+import CategoryEditScreen     from './screens/CategoryEditScreen';
 import AccountsScreen         from './screens/AccountsScreen';
 import AccountActivityScreen  from './screens/AccountActivityScreen';
 import DataHealthScreen       from './screens/DataHealthScreen';
@@ -86,6 +89,9 @@ import SettingsRemindersScreen from './screens/SettingsRemindersScreen';
 import MoreMenuScreen             from './screens/MoreMenuScreen';
 import SettingsHubScreen          from './screens/SettingsHubScreen';
 import SettingsPeriodsScreen      from './screens/SettingsPeriodsScreen';
+import DeleteByPeriodScreen       from './screens/DeleteByPeriodScreen';
+import BudgetHistoryScreen        from './screens/BudgetHistoryScreen';
+import GoalHistoryScreen          from './screens/GoalHistoryScreen';
 import FinancialToolsScreen       from './screens/FinancialToolsScreen';
 import InsightsScreen             from './screens/InsightsScreen';
 import EMICalculatorScreenBase   from './screens/EMICalculatorScreen';
@@ -111,6 +117,8 @@ import StockMarketScreen         from './screens/StockMarketScreen';
 import StockHistoryScreen        from './screens/StockHistoryScreen';
 import MarketBoardScreen         from './screens/MarketBoardScreen';
 import PortfolioScreen        from './screens/PortfolioScreen';
+import SipsScreen             from './screens/SipsScreen';
+import SipFormScreen          from './screens/SipFormScreen';
 import PortfolioBalanceScreen from './screens/PortfolioBalanceScreen';
 import MarketAllocationScreen from './screens/MarketAllocationScreen';
 import ImportHoldingsScreen   from './screens/ImportHoldingsScreen';
@@ -123,13 +131,13 @@ import SetupWizardScreen      from './screens/SetupWizardScreen';
 
 import AppIcon                  from './components/AppIcon';
 import AccountNetWorthSync      from './components/AccountNetWorthSync';
+import RecurringTransferSync    from './components/RecurringTransferSync';
 import PortfolioNetWorthSync    from './components/PortfolioNetWorthSync';
 import GoldChitNetWorthSync     from './components/GoldChitNetWorthSync';
 import DriveBackupSync          from './components/DriveBackupSync';
 import RemindersSync            from './components/RemindersSync';
 import AppLockGate              from './components/AppLockGate';
 import BudgetAlertsSync         from './components/BudgetAlertsSync';
-import HeaderTitleWithIcon      from './components/HeaderTitleWithIcon';
 import { DateFilterProvider }   from './contexts/DateFilterContext';
 import { SettingsProvider }     from './contexts/SettingsContext';
 import { TransactionsProvider } from './contexts/TransactionsContext';
@@ -160,40 +168,42 @@ const FireCalculatorScreen     = withCalculatorGate(FireCalculatorScreenBase);
 const SWPCalculatorScreen      = withCalculatorGate(SWPCalculatorScreenBase);
 const MISCalculatorScreen      = withCalculatorGate(MISCalculatorScreenBase);
 const GratuityCalculatorScreen = withCalculatorGate(GratuityCalculatorScreenBase);
-import { SCAN_UPLOAD_ENABLED, STORAGE_KEYS, WEALTH_SEGMENTS_ENABLED } from './constants';
+import { APP_DISPLAY_NAME, SCAN_UPLOAD_ENABLED, STORAGE_KEYS, WEALTH_SEGMENTS_ENABLED } from './constants';
 
 const Tab   = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
 
+const TAB_PILL_WIDTH = 52;
+const TAB_PILL_HEIGHT = 30;
+
 // Vector-icon renderer for the tab bar.
 //
-// Icons take the colour react-navigation resolves for the tab: the theme
-// accent when focused, muted text otherwise. Colour is reserved for meaning
-// elsewhere in the app (green/red = money direction), so the strip stays
-// neutral and the active tab is the only coloured item. Focus is also shown
-// by a small size + stroke bump.
-// `tint`, when given, is applied directly instead of the framework-computed
-// `color` — React Navigation's bottom-tabs (v7.18) does not honour a
-// per-screen tabBarActiveTintColor/tabBarInactiveTintColor override on web
-// (every route falls back to the navigator-level default regardless of its
-// own options), so per-tab colour identity has to be driven off `focused`
-// ourselves rather than trusting the `color` the render prop hands us.
-// Full-strength always (not dimmed when inactive) — focus is shown by the
-// icon getting a touch bigger/bolder instead, so the bar reads as colourful
-// at a glance rather than only lighting up on tap.
-function tabIcon(name, tint) {
-  return ({ focused, color }) => (
-    <AppIcon
-      name={name}
-      size={focused ? 24 : 22}
-      color={tint ?? color}
-      strokeWidth={focused ? 2.4 : 2}
-    />
+// Every tab keeps its own colour (emerald Today and Menu, blue Money, gold
+// Wealth, green Plan) whether or not it is focused. The focused tab also
+// gets a tinted pill behind the icon. `tint` is applied directly instead of
+// the framework-computed `color` — React Navigation's bottom-tabs (v7.18)
+// does not honour a per-screen tabBarActiveTintColor override, so per-tab
+// colour has to be driven off `focused` ourselves.
+function tabIcon(name, tint, softTint) {
+  return ({ focused }) => (
+    <View
+      style={{
+        width: TAB_PILL_WIDTH,
+        height: TAB_PILL_HEIGHT,
+        borderRadius: TAB_PILL_HEIGHT / 2,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: focused ? softTint : 'transparent',
+      }}
+    >
+      <AppIcon name={name} size={20} color={tint} strokeWidth={2} />
+    </View>
   );
 }
 
-// Same work-around as tabIcon above, for the label text under it.
-function tabLabel(text, tint, fontFamilyBold) {
+// Same work-around as tabIcon above, for the label text under it: the tab's
+// colour when focused, muted otherwise.
+function tabLabel(text, tint, mutedTint, fontFamilyBold) {
   return ({ focused }) => (
     <Text
       style={{
@@ -201,8 +211,8 @@ function tabLabel(text, tint, fontFamilyBold) {
         fontWeight: fontFamilyBold ? undefined : (focused ? '700' : '600'),
         fontFamily: fontFamilyBold || undefined,
         letterSpacing: 0.15,
-        marginTop: 2,
-        color: tint,
+        marginTop: 3,
+        color: focused ? tint : mutedTint,
       }}
     >
       {text}
@@ -210,28 +220,29 @@ function tabLabel(text, tint, fontFamilyBold) {
   );
 }
 
-// Sugar helper for the stack screens' headerTitle: icon + label. `tint` is
-// optional — omit it for the theme's neutral text colour, or pass a color
-// (usually reused from wherever this screen is linked from elsewhere in the
-// app — its MenuRow tint, its tab color — so the header doesn't introduce
-// a color that means something different one tap away).
-//
-//   options={{ headerTitle: hdr('wallet', 'Income', colors.accent.income) }}
-function hdr(icon, label, tint) {
-  return () => <HeaderTitleWithIcon icon={icon} label={label} tint={tint} />;
+// Large title used on the first screen of a tab.
+function tabRootTitleStyle(colors, fontFamilyBold) {
+  return {
+    fontSize: 22,
+    fontWeight: fontFamilyBold ? undefined : '800',
+    fontFamily: fontFamilyBold,
+    color: colors.text.primary,
+  };
 }
 
 // Shared header look for both stacks — computed from the active theme so
 // dark mode picks up dark headers / titles without any per-screen edits.
 function makeStackScreenOptions(colors, fontFamilyBold, isDark) {
   return {
-    headerStyle: { backgroundColor: colors.bg.surface },
+    headerStyle: { backgroundColor: colors.bg.canvas },
     headerTitleStyle: {
-      fontWeight: fontFamilyBold ? undefined : '700',
+      fontSize: 20,
+      fontWeight: fontFamilyBold ? undefined : '800',
       fontFamily: fontFamilyBold,
       color: colors.text.primary,
     },
-    headerTintColor: colors.text.primary,
+    headerTintColor: colors.accent.primary,
+    headerShadowVisible: false,
     contentStyle: { backgroundColor: colors.bg.canvas },
     // Android 15 / edge-to-edge reports topInset 0 inside nested stacks,
     // which disables native header padding and hides the back button
@@ -241,6 +252,33 @@ function makeStackScreenOptions(colors, fontFamilyBold, isDark) {
   };
 }
 
+function HomeStack() {
+  const { colors, fontFamilyBold, isDark } = useTheme();
+  return (
+    <Stack.Navigator screenOptions={makeStackScreenOptions(colors, fontFamilyBold, isDark)}>
+      <Stack.Screen
+        name="DashboardHome"
+        component={DashboardScreen}
+        options={{
+          headerTitle: () => (
+            <Text
+              style={{
+                fontSize: 22,
+                fontWeight: fontFamilyBold ? undefined : '800',
+                fontFamily: fontFamilyBold || undefined,
+                letterSpacing: -0.4,
+                color: colors.accent.primary,
+              }}
+            >
+              {APP_DISPLAY_NAME}
+            </Text>
+          ),
+        }}
+      />
+    </Stack.Navigator>
+  );
+}
+
 function TransactionsStack() {
   const { colors, fontFamilyBold, isDark } = useTheme();
   return (
@@ -248,18 +286,23 @@ function TransactionsStack() {
       <Stack.Screen
         name="TransactionsHome"
         component={TransactionsScreen}
-        options={{ headerTitle: hdr('arrow-down-up', 'Transactions', colors.accent.expense) }}
-      />
-      <Stack.Screen
-        name="LoanDetail"
-        component={LoanDetailScreen}
-        options={{ headerTitle: hdr('landmark', 'Loan', colors.accent.expense) }}
-      />
-      {/* 'Open in Calc' on a loan opened from this tab. */}
-      <Stack.Screen
-        name="EMICalculator"
-        component={EMICalculatorScreen}
-        options={{ headerTitle: hdr('calculator', 'Loan Planner', colors.accent.orange) }}
+        options={{
+          headerTitle: () => (
+            <Text
+              style={{
+                fontSize: 22,
+                fontWeight: fontFamilyBold ? undefined : '800',
+                fontFamily: fontFamilyBold || undefined,
+                letterSpacing: -0.4,
+                color: colors.text.primary,
+              }}
+            >
+              Money
+            </Text>
+          ),
+          headerStyle: { backgroundColor: colors.bg.canvas },
+          headerShadowVisible: false,
+        }}
       />
     </Stack.Navigator>
   );
@@ -276,34 +319,9 @@ function InvestmentsStack() {
       screenOptions={makeStackScreenOptions(colors, fontFamilyBold, isDark)}
     >
       <Stack.Screen
-        name="InvestmentsHome"
-        component={InvestmentsScreen}
-        options={{ headerTitle: hdr('pie-chart', 'Investments', colors.accent.investment) }}
-      />
-      <Stack.Screen
-        name="Portfolio"
-        component={PortfolioScreen}
-        options={{ headerTitle: hdr('bar-chart-2', 'Portfolio', colors.accent.income) }}
-      />
-      <Stack.Screen
-        name="PortfolioBalance"
-        component={PortfolioBalanceScreen}
-        options={{ headerTitle: hdr('pie-chart', 'Balance Portfolio', colors.accent.orange) }}
-      />
-      <Stack.Screen
-        name="MarketAllocation"
-        component={MarketAllocationScreen}
-        options={{ headerTitle: hdr('bar-chart-2', 'Market Allocation', colors.accent.primary) }}
-      />
-      <Stack.Screen
-        name="ImportHoldings"
-        component={ImportHoldingsScreen}
-        options={{ headerTitle: hdr('download', 'Import Holdings', colors.accent.investment) }}
-      />
-      <Stack.Screen
         name="NetWorth"
         component={WEALTH_SEGMENTS_ENABLED ? WealthScreen : NetWorthScreen}
-        options={{ headerTitle: hdr('wealth', WEALTH_SEGMENTS_ENABLED ? 'Wealth' : 'Net Worth', colors.accent.wealth) }}
+        options={{ headerTitle: WEALTH_SEGMENTS_ENABLED ? 'Wealth' : 'Net Worth', headerTitleStyle: tabRootTitleStyle(colors, fontFamilyBold) }}
       />
     </Stack.Navigator>
   );
@@ -323,46 +341,13 @@ function InsightsStack() {
       <Stack.Screen
         name="PlanHome"
         component={PlanScreen}
-        options={{ headerTitle: hdr('target', 'Plan', colors.accent.income) }}
-      />
-      <Stack.Screen
-        name="Plans"
-        component={PlansScreen}
-        options={{ headerTitle: hdr('compass', 'Plans', colors.accent.income) }}
-      />
-      <Stack.Screen
-        name="PlanChooser"
-        component={PlansScreen}
-        initialParams={{ promptCreate: true }}
-        options={{ headerTitle: hdr('compass', 'Plans', colors.accent.income) }}
-      />
-      <Stack.Screen
-        name="Budgets"
-        component={PlansScreen}
-        initialParams={{ tab: 'budgets' }}
-        options={{ headerTitle: hdr('target', 'Plans', colors.accent.expense) }}
-      />
-      <Stack.Screen
-        name="Goals"
-        component={PlansScreen}
-        initialParams={{ tab: 'goals' }}
-        options={{ headerTitle: hdr('flag', 'Plans', colors.accent.income) }}
-      />
-      <Stack.Screen
-        name="InsightsHome"
-        component={InsightsScreen}
-        options={{ headerTitle: hdr('sparkles', 'AI Insights', colors.accent.investment) }}
+        options={{ headerTitle: 'Plan', headerTitleStyle: tabRootTitleStyle(colors, fontFamilyBold) }}
       />
     </Stack.Navigator>
   );
 }
 
-// More tab — absorbs the previous Analysis + Tools + Settings tabs into
-// one hub. Route names are preserved (Budgets, Loans, Reports, CashFlow,
-// etc.) so cross-tab navigation calls only need to switch the target
-// TAB name from 'Tools'/'Analysis'/'Settings' → 'More'; the sub-screen
-// name stays the same. This keeps deep-link tables (see
-// screens/InsightsScreen.js → ROUTE_TO_TAB) a one-line swap per entry.
+// More tab — the Menu hub. The pages it links to are in the root stack.
 function MoreStack() {
   const { colors, fontFamilyBold, isDark } = useTheme();
   return (
@@ -370,95 +355,182 @@ function MoreStack() {
       <Stack.Screen
         name="MoreMenu"
         component={MoreMenuScreen}
-        options={{ headerTitle: hdr('layout-grid', 'More', colors.accent.teal) }}
+        options={{ headerTitle: 'Menu', headerTitleStyle: tabRootTitleStyle(colors, fontFamilyBold) }}
+      />
+    </Stack.Navigator>
+  );
+}
+
+// Every page other than a tab's home sits in the root stack, above the tabs.
+// It opens on top of whichever screen linked to it, so Back returns there.
+function renderDetailScreens() {
+  return (
+    <>
+      <Stack.Screen
+        name="InvestmentsHome"
+        component={InvestmentsScreen}
+        options={{ headerTitle: 'Investments' }}
+      />
+      <Stack.Screen
+        name="Portfolio"
+        component={PortfolioScreen}
+        options={{ headerTitle: 'Portfolio' }}
+      />
+      <Stack.Screen
+        name="PortfolioBalance"
+        component={PortfolioBalanceScreen}
+        options={{ headerTitle: 'Allocation', animation: 'none' }}
+      />
+      <Stack.Screen
+        name="MarketAllocation"
+        component={MarketAllocationScreen}
+        options={{ headerTitle: 'Allocation', animation: 'none' }}
+      />
+      <Stack.Screen
+        name="ImportHoldings"
+        component={ImportHoldingsScreen}
+        options={{ headerTitle: 'Import holdings' }}
+      />
+      <Stack.Screen
+        name="SIPs"
+        component={SipsScreen}
+        options={{ headerTitle: 'SIPs' }}
+      />
+      <Stack.Screen
+        name="SipForm"
+        component={SipFormScreen}
+        options={{ headerTitle: 'Add SIP' }}
+      />
+      <Stack.Screen
+        name="Plans"
+        component={PlansScreen}
+        options={{ headerTitle: 'Plans' }}
+      />
+      <Stack.Screen
+        name="PlanChooser"
+        component={PlansScreen}
+        initialParams={{ promptCreate: true }}
+        options={{ headerTitle: 'Plans' }}
+      />
+      <Stack.Screen
+        name="Budgets"
+        component={PlansScreen}
+        initialParams={{ tab: 'budgets' }}
+        options={{ headerTitle: 'Plans' }}
+      />
+      <Stack.Screen
+        name="GoalHistory"
+        component={GoalHistoryScreen}
+        options={{ headerTitle: 'Goal history' }}
+      />
+      <Stack.Screen
+        name="BudgetHistory"
+        component={BudgetHistoryScreen}
+        options={{ headerTitle: 'Budget history' }}
+      />
+      <Stack.Screen
+        name="Goals"
+        component={PlansScreen}
+        initialParams={{ tab: 'goals' }}
+        options={{ headerTitle: 'Plans' }}
+      />
+      <Stack.Screen
+        name="InsightsHome"
+        component={InsightsScreen}
+        options={{ headerTitle: 'AI review' }}
       />
       <Stack.Screen
         name="SettingsHub"
         component={SettingsHubScreen}
-        options={{ headerTitle: hdr('settings', 'Settings', colors.accent.teal) }}
+        options={{ headerTitle: 'Settings' }}
       />
       <Stack.Screen
         name="SettingsPeriods"
         component={SettingsPeriodsScreen}
-        options={{ headerTitle: hdr('calendar', 'Week & month start', colors.accent.teal) }}
+        options={{ headerTitle: 'Week and month start' }}
+      />
+      <Stack.Screen
+        name="DeleteByPeriod"
+        component={DeleteByPeriodScreen}
+        options={{ headerTitle: 'Delete by period' }}
       />
 
       {/* ---- Analyze (was AnalysisStack) ---- */}
       <Stack.Screen
         name="DataHealth"
         component={DataHealthScreen}
-        options={{ headerTitle: hdr('activity', 'Data check', colors.accent.gold) }}
+        options={{ headerTitle: 'Health check' }}
       />
       <Stack.Screen
         name="ActivityTimeline"
         component={ActivityTimelineScreen}
-        options={{ headerTitle: hdr('activity', 'Activity & search', colors.accent.primary) }}
+        options={{ headerTitle: 'Activity and search' }}
       />
       <Stack.Screen
         name="Reports"
         component={ReportsScreen}
-        options={{ headerTitle: hdr('bar-chart-2', 'Reports', colors.accent.investment) }}
+        options={{ headerTitle: 'Reports' }}
       />
       <Stack.Screen
         name="CashFlow"
         component={CashFlowScreen}
-        options={{ headerTitle: hdr('activity', 'Cash Flow Forecast', colors.accent.orange) }}
+        options={{ headerTitle: 'Cash flow forecast' }}
       />
       <Stack.Screen
         name="Search"
         component={ActivityTimelineScreen}
         initialParams={{ mode: 'search' }}
-        options={{ headerTitle: hdr('search', 'Activity & search', colors.accent.primary) }}
+        options={{ headerTitle: 'Activity and search' }}
       />
 
       {/* ---- Track & rules (was ToolsStack) ---- */}
       <Stack.Screen
         name="Loans"
         component={LoansScreen}
-        options={{ headerTitle: hdr('landmark', 'Loans', colors.accent.expense) }}
+        options={{ headerTitle: 'Loans' }}
       />
       <Stack.Screen
         name="LoanDetail"
         component={LoanDetailScreen}
-        options={{ headerTitle: hdr('landmark', 'Loan', colors.accent.expense) }}
+        options={{ headerTitle: 'Loan' }}
       />
       <Stack.Screen
         name="InsurancePolicies"
         component={InsurancePoliciesScreen}
-        options={{ headerTitle: hdr('shield', 'Insurance', colors.accent.income) }}
+        options={{ headerTitle: 'Insurance' }}
       />
       <Stack.Screen
         name="RecurringTransactions"
         component={RecurringTransactionsScreen}
-        options={{ headerTitle: hdr('repeat', 'Recurring', colors.accent.primary) }}
+        options={{ headerTitle: 'Upcoming', animation: 'none' }}
       />
       <Stack.Screen
         name="PlannedPayments"
         component={PlannedPaymentsScreen}
-        options={{ headerTitle: hdr('calendar', 'Planned payments', colors.accent.primary) }}
+        options={{ headerTitle: 'Upcoming', animation: 'none' }}
       />
       <Stack.Screen
         name="Transfers"
         component={TransfersRedirectScreen}
-        options={{ headerTitle: hdr('arrow-right-left', 'Transfers', colors.accent.primary) }}
+        options={{ headerTitle: 'Transfers' }}
       />
 
       {/* ---- Import ---- */}
       <Stack.Screen
         name="ImportBankStatement"
         component={ImportBankStatementScreen}
-        options={{ headerTitle: hdr('landmark', 'Bank Statement Import', colors.accent.investment) }}
+        options={{ headerTitle: 'Import bank statement' }}
       />
       <Stack.Screen
         name="ImportTransactions"
         component={ImportTransactionsScreen}
-        options={{ headerTitle: hdr('download', 'Import Transactions', colors.accent.primary) }}
+        options={{ headerTitle: 'Import transactions' }}
       />
       {SCAN_UPLOAD_ENABLED && (
         <Stack.Screen
           name="ReceiptImport"
           component={ReceiptImportScreen}
-          options={{ headerTitle: hdr('receipt', 'Receipts to Transactions', colors.accent.primary) }}
+          options={{ headerTitle: 'Receipts' }}
         />
       )}
 
@@ -469,75 +541,75 @@ function MoreStack() {
       <Stack.Screen
         name="FinancialTools"
         component={FinancialToolsScreen}
-        options={{ headerTitle: hdr('calculator', 'Financial Tools', colors.accent.orange) }}
+        options={{ headerTitle: 'Calculators' }}
       />
       <Stack.Screen
         name="EMICalculator"
         component={EMICalculatorScreen}
-        options={{ headerTitle: hdr('calculator', 'Loan Planner', colors.accent.primary) }}
+        options={{ headerTitle: 'Loan planner' }}
       />
       <Stack.Screen
         name="SIPCalculator"
         component={SIPCalculatorScreen}
-        options={{ headerTitle: hdr('trending-up', 'SIP Planner', colors.accent.income) }}
+        options={{ headerTitle: 'SIP planner' }}
       />
       <Stack.Screen
         name="TaxCalculator"
         component={TaxCalculatorScreen}
-        options={{ headerTitle: hdr('receipt', 'Tax Estimator', colors.accent.investment) }}
+        options={{ headerTitle: 'Tax estimator' }}
       />
       <Stack.Screen
         name="FireCalculator"
         component={FireCalculatorScreen}
-        options={{ headerTitle: hdr('flame', 'FIRE Planner', colors.accent.expense) }}
+        options={{ headerTitle: 'FIRE planner' }}
       />
       <Stack.Screen
         name="SWPCalculator"
         component={SWPCalculatorScreen}
-        options={{ headerTitle: hdr('trending-down', 'Withdrawal Planner', colors.accent.income) }}
+        options={{ headerTitle: 'Withdrawal planner' }}
       />
       <Stack.Screen
         name="MISCalculator"
         component={MISCalculatorScreen}
-        options={{ headerTitle: hdr('wallet', 'Fixed Income Estimator', colors.accent.income) }}
+        options={{ headerTitle: 'Fixed income estimator' }}
       />
       <Stack.Screen
         name="GratuityCalculator"
         component={GratuityCalculatorScreen}
-        options={{ headerTitle: hdr('receipt', 'Gratuity Estimator', colors.accent.income) }}
+        options={{ headerTitle: 'Gratuity estimator' }}
       />
       <Stack.Screen
         name="FundamentalAnalysis"
         component={FundamentalAnalysisScreen}
-        options={{ headerTitle: hdr('search', 'Fundamentals', colors.accent.investment) }}
+        options={{ headerTitle: 'Fundamentals' }}
       />
       <Stack.Screen
         name="StockMarket"
         component={StockMarketScreen}
-        options={{ headerTitle: hdr('trending-up', 'Stock Market', colors.accent.investment) }}
+        options={{ headerTitle: 'Markets' }}
       />
       <Stack.Screen
         name="StockHistory"
         component={StockHistoryScreen}
-        options={{ headerTitle: hdr('bar-chart-2', 'Price History', colors.accent.primary) }}
+        options={{ headerTitle: 'Price history' }}
       />
       <Stack.Screen
         name="MarketIndices"
         component={MarketBoardScreen}
         initialParams={{ board: 'indices' }}
-        options={{ headerTitle: hdr('bar-chart-2', 'Nifty Indices', colors.accent.primary) }}
+        options={{ headerTitle: 'Nifty indices' }}
       />
       <Stack.Screen
         name="MarketGainers"
         component={MarketBoardScreen}
         initialParams={{ board: 'gainers' }}
-        options={{ headerTitle: hdr('trending-up', 'Top Gainers', colors.accent.income) }}
+        options={{ headerTitle: 'Top gainers' }}
       />
       <Stack.Screen
         name="MarketLosers"
         component={MarketBoardScreen}
         initialParams={{ board: 'losers' }}
-        options={{ headerTitle: hdr('trending-down', 'Top Losers', colors.accent.expense) }}
+        options={{ headerTitle: 'Top losers' }}
       />
 
       {/* ---- App ----
@@ -551,23 +623,28 @@ function MoreStack() {
       <Stack.Screen
         name={'SettingsAppearance'}
         component={SettingsAppearanceScreen}
-        options={{ headerTitle: hdr('sun', 'Appearance', colors.accent.violet) }}
+        options={{ headerTitle: 'Appearance' }}
       />
       <Stack.Screen
         name={'SettingsAccountsData'}
         component={SettingsAccountsDataScreen}
-        options={{ headerTitle: hdr('wallet', 'Accounts & data', colors.accent.sky) }}
+        options={{ headerTitle: 'Accounts and data' }}
       />
       <Stack.Screen
         name={'SettingsAI'}
         component={SettingsAIScreen}
-        options={{ headerTitle: hdr('sparkles', 'AI', colors.accent.cyan) }}
+        options={{ headerTitle: 'AI' }}
+      />
+      <Stack.Screen
+        name={'Privacy'}
+        component={PrivacyScreen}
+        options={{ headerTitle: 'Privacy and your data' }}
       />
       <Stack.Screen
         name={'SettingsAdvanced'}
         component={AdvancedSettingsScreen}
         initialParams={{ section: 'advanced' }}
-        options={{ headerTitle: hdr('wrench', 'Advanced', colors.accent.orange) }}
+        options={{ headerTitle: 'Advanced' }}
       />
       {/* Categories were extracted out of Settings in the v4 polish
           pass — Settings now shows a compact hub card that pushes
@@ -576,8 +653,10 @@ function MoreStack() {
       <Stack.Screen
         name="Categories"
         component={CategoriesScreen}
-        options={{ headerTitle: hdr('tag', 'Categories', '#0891b2') }}
+        options={{ headerTitle: 'Categories' }}
       />
+      <Stack.Screen name="CategoryDetail" component={CategoryDetailScreen} />
+      <Stack.Screen name="CategoryEdit" component={CategoryEditScreen} />
       {/* Accounts got the same treatment as Categories — the two-level
           group-card UI moved out of Settings into its own screen with
           swipe-to-delete on account rows and a header + button for
@@ -585,12 +664,12 @@ function MoreStack() {
       <Stack.Screen
         name="Accounts"
         component={AccountsScreen}
-        options={{ headerTitle: hdr('wallet', 'Accounts', '#0ea5e9') }}
+        options={{ headerTitle: 'Accounts' }}
       />
       <Stack.Screen
         name="AccountActivity"
         component={AccountActivityScreen}
-        options={{ headerTitle: hdr('activity', 'Account Activity', colors.accent.income) }}
+        options={{ headerTitle: 'Statements' }}
       />
       {/* Brokers — the same v4-polish pattern applied to broker
           management. Accounts hold CASH (HDFC Savings, Cash wallet);
@@ -602,7 +681,7 @@ function MoreStack() {
       <Stack.Screen
         name="Brokers"
         component={BrokersScreen}
-        options={{ headerTitle: hdr('trending-up', 'Brokers', colors.accent.orange) }}
+        options={{ headerTitle: 'Brokers' }}
       />
       {/* Currency — same v4-polish extraction, applied to the base-
           currency picker + FX rate table that used to live inline on
@@ -610,14 +689,128 @@ function MoreStack() {
       <Stack.Screen
         name="Currency"
         component={SettingsCurrencyScreen}
-        options={{ headerTitle: hdr('repeat', 'Currency', '#059669') }}
+        options={{ headerTitle: 'Currency' }}
       />
       <Stack.Screen
         name="SettingsReminders"
         component={SettingsRemindersScreen}
-        options={{ headerTitle: hdr('bell', 'Alarm setting', colors.accent.orange) }}
+        options={{ headerTitle: 'Reminders' }}
       />
-    </Stack.Navigator>
+    </>
+  );
+}
+
+// The five tabs. Each tab's stack holds only its home screen.
+function MainTabs() {
+  const { colors, fontFamilyBold } = useTheme();
+  const insets = useSafeAreaInsets();
+  // Android edge-to-edge (app.json) draws behind the system nav bar — pad the
+  // tab bar by the real bottom inset so icons/labels aren't covered.
+  const tabBarPadTop = 8;
+  const tabBarPadBottom = Math.max(
+    insets.bottom,
+    Platform.OS === 'ios' ? 20 : Platform.OS === 'android' ? 10 : 8,
+  );
+  const tabBarHeight = 56 + tabBarPadTop + tabBarPadBottom;
+
+  return (
+    <Tab.Navigator
+      screenOptions={{
+        lazy: true,
+        tabBarActiveTintColor:   colors.accent.primary,
+        tabBarInactiveTintColor: colors.text.muted,
+        tabBarIconStyle: { width: TAB_PILL_WIDTH, height: TAB_PILL_HEIGHT },
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: fontFamilyBold ? undefined : '600',
+          fontFamily: fontFamilyBold || undefined,
+          letterSpacing: 0.15,
+          marginTop: 2,
+        },
+        tabBarStyle: {
+          backgroundColor: colors.bg.surface,
+          borderTopColor: colors.border.subtle,
+          borderTopWidth: 1,
+          paddingTop: tabBarPadTop,
+          paddingBottom: tabBarPadBottom,
+          height: tabBarHeight,
+          ...elevation.none,
+        },
+        headerStyle: {
+          backgroundColor: colors.bg.surface,
+          ...elevation.none,
+        },
+        headerTitleStyle: {
+          fontWeight: fontFamilyBold ? undefined : '700',
+          fontFamily: fontFamilyBold,
+          color: colors.text.primary,
+        },
+        headerTintColor:  colors.text.primary,
+      }}
+    >
+      <Tab.Screen
+        name="Dashboard"
+        component={HomeStack}
+        listeners={stackTabListeners('DashboardHome')}
+        options={{
+          headerShown: false,
+          tabBarLabel: tabLabel('Today', colors.accent.primary, colors.text.muted, fontFamilyBold),
+          tabBarIcon: tabIcon('home', colors.accent.primary, colors.accent.primarySoft),
+        }}
+      />
+      {/* Consolidated Income + Expense + Transfer into a single tab.
+          See screens/TransactionsScreen.js. */}
+      <Tab.Screen
+        name="Transactions"
+        component={TransactionsStack}
+        listeners={stackTabListeners('TransactionsHome')}
+        options={{
+          headerShown: false,
+          tabBarLabel: tabLabel('Money', colors.accent.transfer, colors.text.muted, fontFamilyBold),
+          tabBarIcon: tabIcon('arrow-down-up', colors.accent.transfer, colors.state.infoSurface),
+        }}
+      />
+      <Tab.Screen
+        name="Invest"
+        component={InvestmentsStack}
+        listeners={stackTabListeners('NetWorth')}
+        options={{
+          headerShown: false,
+          tabBarLabel: tabLabel('Wealth', colors.accent.wealth, colors.text.muted, fontFamilyBold),
+          tabBarIcon: tabIcon('pie-chart', colors.accent.wealth, colors.accent.goldSoft),
+        }}
+      />
+      {/* Insights — AI-generated financial coach. Kept as its own
+          tab (not folded into More) since the user just built it out
+          and it's the headline "new" feature. Also promoted via a
+          hero card on Home for redundancy — either surface gets
+          them here. */}
+      <Tab.Screen
+        name="Insights"
+        component={InsightsStack}
+        listeners={stackTabListeners('PlanHome')}
+        options={{
+          headerShown: false,
+          tabBarLabel: tabLabel('Plan', colors.accent.income, colors.text.muted, fontFamilyBold),
+          tabBarIcon: tabIcon('clipboard-check', colors.accent.income, colors.state.successSurface),
+        }}
+      />
+      {/* More — the catch-all hub. Absorbs the old Analysis + Tools +
+          Settings bottom tabs into one sectioned menu. Icon is the
+          4-cell grid the previous Tools tab used, so returning users
+          still find "everything else" in roughly the same visual
+          slot. */}
+      <Tab.Screen
+        name="More"
+        component={MoreStack}
+        listeners={stackTabListeners('MoreMenu')}
+        options={{
+          headerShown: false,
+          tabBarLabel: tabLabel('Menu', colors.accent.primary, colors.text.muted, fontFamilyBold),
+          tabBarIcon: tabIcon('layout-grid', colors.accent.primary, colors.accent.primarySoft),
+        }}
+      />
+    </Tab.Navigator>
   );
 }
 
@@ -640,7 +833,6 @@ function MoreStack() {
 // -----------------------------------------------------------------------------
 function ThemedApp() {
   const { colors, isDark, ready, fontsLoaded, fontFamilyBold } = useTheme();
-  const insets = useSafeAreaInsets();
 
   // Whether the one-time Welcome screen has already been dismissed on this
   // device. `null` = not yet loaded from storage (don't flash either state
@@ -673,8 +865,8 @@ function ThemedApp() {
       AsyncStorage.setItem(STORAGE_KEYS.setup_currency_confirmed, '1').catch(() => {});
     }
     AsyncStorage.removeItem(STORAGE_KEYS.setup_wizard_pending).catch(() => {});
-    // Finished or skipped, the wizard has run: the Dashboard tour must not
-    // pop up again on top of it.
+    // Finished or skipped, the wizard has run (Home hides the "Get started"
+    // card after a finished wizard).
     AsyncStorage.setItem(STORAGE_KEYS.setup_wizard_done, confirmed ? 'finished' : 'skipped').catch(() => {});
     setWizardOpen(false);
   };
@@ -698,15 +890,6 @@ function ThemedApp() {
     return <SetupWizardScreen onDone={handleWizardDone} />;
   }
 
-  // Android edge-to-edge (app.json) draws behind the system nav bar — pad the
-  // tab bar by the real bottom inset so icons/labels aren't covered.
-  const tabBarPadTop = 8;
-  const tabBarPadBottom = Math.max(
-    insets.bottom,
-    Platform.OS === 'ios' ? 20 : Platform.OS === 'android' ? 10 : 8,
-  );
-  const tabBarHeight = 56 + tabBarPadTop + tabBarPadBottom;
-
   const navTheme = {
     ...(isDark ? NavDarkTheme : NavLightTheme),
     colors: {
@@ -723,120 +906,10 @@ function ThemedApp() {
     <View style={{ flex: 1, backgroundColor: colors.bg.canvas }}>
       <NavigationContainer theme={navTheme}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
-        <Tab.Navigator
-          screenOptions={{
-            lazy: true,
-            // One accent for the active tab, muted text for the rest.
-            tabBarActiveTintColor:   colors.accent.primary,
-            tabBarInactiveTintColor: colors.text.secondary,
-            tabBarLabelStyle: {
-              fontSize: 11,
-              fontWeight: fontFamilyBold ? undefined : '600',
-              fontFamily: fontFamilyBold || undefined,
-              letterSpacing: 0.15,
-              marginTop: 2,
-            },
-            tabBarStyle: {
-              backgroundColor: colors.bg.surface,
-              borderTopColor: colors.border.subtle,
-              borderTopWidth: 0,
-              paddingTop: tabBarPadTop,
-              paddingBottom: tabBarPadBottom,
-              height: tabBarHeight,
-              ...elevation.tabBar,
-            },
-            headerStyle: {
-              backgroundColor: colors.bg.surface,
-              ...elevation.none,
-            },
-            headerTitleStyle: {
-              fontWeight: fontFamilyBold ? undefined : '700',
-              fontFamily: fontFamilyBold,
-              color: colors.text.primary,
-            },
-            headerTintColor:  colors.text.primary,
-          }}
-        >
-          <Tab.Screen
-            name="Dashboard"
-            component={DashboardScreen}
-            options={{
-              headerTitle: hdr('home', 'Home', colors.accent.primary),
-              tabBarLabel: tabLabel('Home', colors.accent.primary, fontFamilyBold),
-              tabBarIcon: tabIcon('home', colors.accent.primary),
-              safeAreaInsets: {
-                top: Math.max(
-                  insets.top,
-                  Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 0) : 0,
-                ),
-              },
-            }}
-          />
-          {/* Consolidated Income + Expense + Transfer into a single tab.
-              See screens/TransactionsScreen.js. */}
-          <Tab.Screen
-            name="Transactions"
-            component={TransactionsStack}
-            listeners={stackTabListeners('TransactionsHome')}
-            options={{
-              headerShown: false,
-              // Own color identity (same red the transactions list already
-              // uses for its date-group chips), full-strength always rather
-              // than falling back to flat gray like the un-themed tabs —
-              // matches the colour identity the Home cards got. Driven
-              // explicitly through tabIcon/tabLabel's `tint` argument, not
-              // tabBarActiveTintColor — see the note on tabIcon.
-              tabBarLabel: tabLabel('Transactions', colors.accent.expense, fontFamilyBold),
-              // A scalloped receipt glyph — one clear silhouette that
-              // reads as "your ledger of entries" at 24 dp. Chosen over
-              // the previous `arrow-down-up` (two thin arrows) because
-              // the double-arrow was fiddly at tab-bar size and got
-              // visually lost next to the bolder single-glyph icons on
-              // the other tabs (home, pie-chart, sparkles, layout-grid).
-              tabBarIcon: tabIcon('receipt', colors.accent.expense),
-            }}
-          />
-          <Tab.Screen
-            name="Invest"
-            component={InvestmentsStack}
-            listeners={stackTabListeners('NetWorth')}
-            options={{
-              headerShown: false,
-              tabBarLabel: tabLabel('Wealth', colors.accent.wealth, fontFamilyBold),
-              tabBarIcon: tabIcon('wealth', colors.accent.wealth),
-            }}
-          />
-          {/* Insights — AI-generated financial coach. Kept as its own
-              tab (not folded into More) since the user just built it out
-              and it's the headline "new" feature. Also promoted via a
-              hero card on Home for redundancy — either surface gets
-              them here. */}
-          <Tab.Screen
-            name="Insights"
-            component={InsightsStack}
-            listeners={stackTabListeners('PlanHome')}
-            options={{
-              headerShown: false,
-              tabBarLabel: tabLabel('Plan', colors.accent.income, fontFamilyBold),
-              tabBarIcon: tabIcon('target', colors.accent.income),
-            }}
-          />
-          {/* More — the catch-all hub. Absorbs the old Analysis + Tools +
-              Settings bottom tabs into one sectioned menu. Icon is the
-              4-cell grid the previous Tools tab used, so returning users
-              still find "everything else" in roughly the same visual
-              slot. */}
-          <Tab.Screen
-            name="More"
-            component={MoreStack}
-            listeners={stackTabListeners('MoreMenu')}
-            options={{
-              headerShown: false,
-              tabBarLabel: tabLabel('More', colors.accent.teal, fontFamilyBold),
-              tabBarIcon: tabIcon('layout-grid', colors.accent.teal),
-            }}
-          />
-        </Tab.Navigator>
+        <Stack.Navigator screenOptions={makeStackScreenOptions(colors, fontFamilyBold, isDark)}>
+          <Stack.Screen name="Tabs" component={MainTabs} options={{ headerShown: false }} />
+          {renderDetailScreens()}
+        </Stack.Navigator>
       </NavigationContainer>
     </View>
   );
@@ -870,6 +943,7 @@ export default function App() {
                           <AiInsightsProvider>
                             <DateFilterProvider>
                               <AccountNetWorthSync />
+                              <RecurringTransferSync />
                               <PortfolioNetWorthSync />
                               <GoldChitNetWorthSync />
                               <DriveBackupSync />

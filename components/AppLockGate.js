@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, BackHandler, Modal, Text, TouchableOpacity, View } from 'react-native';
 
 import AppIcon from './AppIcon';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { authenticate, useAppLock } from '../lib/appLock';
+import { radii } from '../lib/theme';
 
 // Coming back sooner than this does not ask again (a quick look at a message).
 const GRACE_MS = 30 * 1000;
@@ -59,10 +60,27 @@ export default function AppLockGate({ children }) {
 
   const covered = !loaded || (enabled && locked);
 
+  // The cover is a full-screen Modal, not an overlay View: an overlay sits in
+  // the same window as the navigator, whose native screens can draw above it,
+  // which left the app showing with "App locked" at the bottom. A Modal is its
+  // own window on top of everything. Back leaves the app instead of revealing
+  // it, and the app underneath is hidden from screen readers while locked.
   return (
     <View style={styles.fill}>
-      {children}
-      {covered ? (
+      <View
+        style={styles.fill}
+        importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={covered}
+      >
+        {children}
+      </View>
+      <Modal
+        visible={covered}
+        animationType="none"
+        statusBarTranslucent
+        navigationBarTranslucent
+        onRequestClose={() => BackHandler.exitApp()}
+      >
         <View style={styles.cover} accessibilityViewIsModal>
           {loaded ? (
             <>
@@ -80,7 +98,7 @@ export default function AppLockGate({ children }) {
             </>
           ) : null}
         </View>
-      ) : null}
+      </Modal>
     </View>
   );
 }
@@ -88,17 +106,15 @@ export default function AppLockGate({ children }) {
 const makeStyles = (c) => ({
   fill: { flex: 1 },
   cover: {
-    ...StyleSheet.absoluteFillObject,
+    flex: 1,
     backgroundColor: c.bg.canvas,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 12,
     padding: 24,
-    zIndex: 1000,
-    elevation: 1000,
   },
   title: { fontSize: 20, fontWeight: '800', color: c.text.primary },
   message: { fontSize: 13, color: c.text.secondary, textAlign: 'center' },
-  button: { marginTop: 8, paddingHorizontal: 28, paddingVertical: 12, borderRadius: 12, backgroundColor: c.accent.primary },
+  button: { marginTop: 8, paddingHorizontal: 28, paddingVertical: 12, borderRadius: radii.lg, backgroundColor: c.accent.primary },
   buttonText: { fontSize: 15, fontWeight: '800', color: c.text.inverse },
 });

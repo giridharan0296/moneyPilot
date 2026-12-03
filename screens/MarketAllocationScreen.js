@@ -1,6 +1,7 @@
 // Market allocation — stocks / MF / ETFs only (holdings + category targets).
+// The Market half of Allocation; PortfolioBalanceScreen is the Assets half.
 
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useState } from 'react';
 import {
   ScrollView,
   Text,
@@ -11,15 +12,17 @@ import {
 
 import AppIcon from '../components/AppIcon';
 import { PieBreakdownView } from '../components/CategoryPieChart';
+import SegmentedControl from '../components/SegmentedControl';
 import { useAllocation } from '../contexts/AllocationContext';
 import { useNetWorth } from '../contexts/NetWorthContext';
 import { usePortfolio } from '../contexts/PortfolioContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 import { useToast } from '../contexts/ToastContext';
 import { useTransactions } from '../contexts/TransactionsContext';
-import { formatMoney as formatMoneyCurrency } from '../lib/currency';
+import { formatMoneyDisplay } from '../lib/currency';
 import { instrumentDisplayLabel } from '../lib/instrumentMemory';
 import {
   computeAllocationDrift,
@@ -38,46 +41,37 @@ import {
 } from '../lib/marketAllocation';
 import { radii, spacing } from '../lib/theme';
 
-const TABS = [
+const ALLOCATION_TABS = [
+  { key: 'assets', label: 'Assets' },
+  { key: 'market', label: 'Market' },
+];
+
+const GROUPS = [
   { id: 'stocks', label: 'Stocks' },
-  { id: 'mutual_funds', label: 'MF' },
+  { id: 'mutual_funds', label: 'Funds' },
   { id: 'etfs', label: 'ETFs' },
 ];
 
-function DriftRow({ row, baseCurrency, styles }) {
-  const actionColor =
-    row.action === 'over' ? '#dc2626'
-      : row.action === 'under' ? '#d97706'
-        : '#059669';
-  const fillPct = Math.min(100, Math.max(0, row.currentPercent));
-  const targetPct = Math.min(100, Math.max(0, row.targetPercent));
-
+function DriftPill({ row, styles }) {
+  const c = useThemeColors();
+  if (!row) {
+    return (
+      <View style={[styles.driftPill, { backgroundColor: c.bg.surfaceAlt }]}>
+        <Text style={[styles.driftPillText, { color: c.text.secondary }]}>—</Text>
+      </View>
+    );
+  }
+  const tone = row.action === 'over'
+    ? { bg: c.state.errorSurface, fg: c.accent.expense }
+    : row.action === 'under'
+      ? { bg: c.state.warningSurface, fg: c.state.warningSurfaceText }
+      : { bg: c.bg.surfaceAlt, fg: c.text.secondary };
+  const value = Math.round(row.driftPercent);
   return (
-    <View style={styles.driftCard}>
-      <View style={styles.driftHeader}>
-        <Text style={styles.driftLabel} numberOfLines={1}>
-          {row.emoji} {row.label}
-        </Text>
-        <Text style={[styles.driftBadge, { color: actionColor }]}>
-          {row.driftPercent >= 0 ? '+' : ''}
-          {row.driftPercent.toFixed(1)}%
-        </Text>
-      </View>
-      <View style={styles.driftMeta}>
-        <Text style={styles.driftMetaText}>Target {row.targetPercent.toFixed(0)}%</Text>
-        <Text style={styles.driftMetaText}>Actual {row.currentPercent.toFixed(1)}%</Text>
-      </View>
-      <View style={styles.driftTrack}>
-        <View style={[styles.driftFill, { width: `${fillPct}%`, backgroundColor: row.color }]} />
-        <View style={[styles.driftMarker, { left: `${targetPct}%` }]} />
-      </View>
-      {row.action !== 'ok' && (
-        <Text style={[styles.driftHint, { color: actionColor }]}>
-          {row.action === 'over'
-            ? `Over by ${formatMoneyCurrency(Math.abs(row.driftValue), baseCurrency)}`
-            : `Under by ${formatMoneyCurrency(Math.abs(row.driftValue), baseCurrency)}`}
-        </Text>
-      )}
+    <View style={[styles.driftPill, { backgroundColor: tone.bg }]}>
+      <Text style={[styles.driftPillText, { color: tone.fg }]}>
+        {value > 0 ? '+' : value < 0 ? '−' : ''}{Math.abs(value)}
+      </Text>
     </View>
   );
 }
@@ -103,36 +97,35 @@ function HoldingRow({ row, baseCurrency, styles }) {
   const enteredLabel = formatEntryDate(row.lastEnteredAt);
 
   return (
-    <View style={styles.holdingRow}>
-      <View style={[styles.holdingDot, { backgroundColor: row.color }]} />
-      <View style={styles.holdingBody}>
-        <Text style={styles.holdingName} numberOfLines={1}>{primary}</Text>
+    <View style={[styles.row, styles.rowDivider]}>
+      <View style={styles.flexCopy}>
+        <Text style={styles.name} numberOfLines={1}>{primary}</Text>
         {secondary ? (
-          <Text style={styles.holdingSymbol} numberOfLines={1}>{secondary}</Text>
+          <Text style={styles.small} numberOfLines={1}>{secondary}</Text>
         ) : null}
         {enteredLabel ? (
-          <Text style={styles.holdingEntered}>Added {enteredLabel}</Text>
+          <Text style={styles.small}>Added {enteredLabel}</Text>
         ) : null}
       </View>
       <View style={styles.holdingRight}>
         <Text style={styles.holdingValue}>
-          {formatMoneyCurrency(row.value, baseCurrency)}
+          {formatMoneyDisplay(row.value, baseCurrency)}
         </Text>
         <Text style={styles.holdingPct}>
-          {row.percentOfCategory.toFixed(1)}% of tab · {row.percentOfMarket.toFixed(1)}% total
+          {row.percentOfCategory.toFixed(1)}% of group · {row.percentOfMarket.toFixed(1)}% total
         </Text>
       </View>
     </View>
   );
 }
 
-export default function MarketAllocationScreen() {
+export default function MarketAllocationScreen({ navigation }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const { showToast } = useToast();
   const { categories, baseCurrency } = useSettings();
   const { investments } = useTransactions();
-  const { holdings } = usePortfolio();
+  const { holdings, instrumentPrefs } = usePortfolio();
   const { isPortfolioSymbolHidden } = useNetWorth();
   const { targets, upsertTarget, setTargetsBulk } = useAllocation();
 
@@ -142,15 +135,19 @@ export default function MarketAllocationScreen() {
     [investmentCategories],
   );
 
-  const [activeTab, setActiveTab] = useState('stocks');
+  const [openGroup, setOpenGroup] = useState(null);
   const [draftPercents, setDraftPercents] = useState({});
   const [activePresetId, setActivePresetId] = useState(null);
+
+  useLayoutEffect(() => {
+    navigation.setOptions({ headerTitle: 'Allocation' });
+  }, [navigation]);
 
   // Same live quotes Net Worth and Portfolio use, so the totals agree.
   const quotes = useCachedQuotes();
   const displayHoldings = useMemo(
-    () => buildDisplayHoldings(holdings, investments, quotes, { isSymbolHidden: isPortfolioSymbolHidden }),
-    [holdings, investments, quotes, isPortfolioSymbolHidden],
+    () => buildDisplayHoldings(holdings, investments, quotes, { isSymbolHidden: isPortfolioSymbolHidden, instrumentPrefs }),
+    [holdings, investments, quotes, isPortfolioSymbolHidden, instrumentPrefs],
   );
 
   const { rows: currentRows, totalValue } = useMemo(
@@ -193,19 +190,28 @@ export default function MarketAllocationScreen() {
     () => new Map(targets.map((t) => [t.categoryId, t])),
     [targets],
   );
-
-  const activeCategory = marketCategories.find((c) => c.id === activeTab);
-  const activeCategoryValue = currentRows.find((r) => r.categoryId === activeTab)?.value ?? 0;
-  const holdingRows = useMemo(
-    () => computeHoldingsInCategory({
-      holdings: displayHoldings,
-      investments,
-      categoryId: activeTab,
-      categoryTotal: activeCategoryValue,
-      marketTotal: totalValue,
-    }),
-    [displayHoldings, investments, activeTab, activeCategoryValue, totalValue],
+  const driftByCategory = useMemo(
+    () => new Map(driftRows.map((r) => [r.categoryId, r])),
+    [driftRows],
   );
+  const currentByCategory = useMemo(
+    () => new Map(currentRows.map((r) => [r.categoryId, r])),
+    [currentRows],
+  );
+
+  const holdingsByGroup = useMemo(() => {
+    const byGroup = {};
+    for (const group of GROUPS) {
+      byGroup[group.id] = computeHoldingsInCategory({
+        holdings: displayHoldings,
+        investments,
+        categoryId: group.id,
+        categoryTotal: currentRows.find((r) => r.categoryId === group.id)?.value ?? 0,
+        marketTotal: totalValue,
+      });
+    }
+    return byGroup;
+  }, [displayHoldings, investments, currentRows, totalValue]);
 
   const getDraftPercent = (categoryId) => {
     if (draftPercents[categoryId] !== undefined) return draftPercents[categoryId];
@@ -249,372 +255,282 @@ export default function MarketAllocationScreen() {
     showToast(`Applied ${preset.label} mix`);
   };
 
+  // Switching halves unmounts this screen before onBlur can run.
+  const switchTab = (key) => {
+    if (key !== 'assets') return;
+    Object.entries(draftPercents).forEach(([id, value]) => commitPercent(id, value));
+    navigation.replace('PortfolioBalance');
+  };
+
   const activePreset = MARKET_ALLOCATION_PRESETS.find((p) => p.id === activePresetId);
   const targetValid = Math.abs(marketTargetSum - 100) < 0.5;
+  const barRows = currentRows.filter((r) => r.percent > 0);
 
   return (
-    <ScrollView
-      style={styles.root}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-    >
-      <View style={styles.hero}>
-        <Text style={styles.heroLabel}>MARKET HOLDINGS</Text>
-        <Text style={styles.heroValue}>
-          {formatMoneyCurrency(totalValue, baseCurrency)}
-        </Text>
-        <Text style={styles.heroSub}>
-          Stocks, mutual funds & ETFs from your portfolio holdings
-        </Text>
-        <View style={styles.heroRow}>
-          <View style={[styles.sumPill, targetValid ? styles.sumPillOk : styles.sumPillWarn]}>
-            <Text style={[styles.sumPillText, targetValid ? styles.sumPillTextOk : styles.sumPillTextWarn]}>
-              Targets: {marketTargetSum.toFixed(0)}%
-              {!targetValid ? ' (should be 100%)' : ''}
-            </Text>
-          </View>
-        </View>
-      </View>
+    <KeyboardSafeView>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
+        <SegmentedControl options={ALLOCATION_TABS} value="market" onChange={switchTab} />
 
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Quick presets</Text>
-        <Text style={styles.sectionHint}>Mix targets for Stocks · MF · ETFs only.</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.presetScroll}>
-          {MARKET_ALLOCATION_PRESETS.map((preset) => {
-            const selected = activePresetId === preset.id;
-            return (
-              <TouchableOpacity
-                key={preset.id}
-                onPress={() => handleApplyPreset(preset)}
-                activeOpacity={0.85}
-                style={[styles.presetChip, selected && styles.presetChipSelected]}
-              >
-                <Text style={styles.presetEmoji}>{preset.emoji}</Text>
-                <Text style={[styles.presetLabel, selected && styles.presetLabelSelected]}>
-                  {preset.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-        {activePreset ? (
-          <View style={styles.presetDetail}>
-            <Text style={styles.presetDetailHint}>{activePreset.hint}</Text>
-            <Text style={styles.presetDetailMix}>
-              {marketPresetSummary(activePreset.id, investmentCategories)}
+        <View>
+          <Text style={[styles.sectionLabel, styles.labelGap]}>Quick presets</Text>
+          <View style={styles.chips}>
+            {MARKET_ALLOCATION_PRESETS.map((preset) => {
+              const selected = activePresetId === preset.id;
+              return (
+                <TouchableOpacity
+                  key={preset.id}
+                  onPress={() => handleApplyPreset(preset)}
+                  activeOpacity={0.85}
+                  style={[styles.chip, selected && styles.chipSelected]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                >
+                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                    {preset.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          {activePreset ? (
+            <Text style={[styles.small, styles.presetDetail]}>
+              {activePreset.hint}. {marketPresetSummary(activePreset.id, investmentCategories)}
             </Text>
+          ) : null}
+        </View>
+
+        {currentRows.length > 0 ? (
+          <View style={styles.summaryCard}>
+            <Text style={styles.sectionLabel}>Current mix</Text>
+            <View style={styles.bar}>
+              {barRows.map((r) => <View key={r.categoryId} style={{ flex: r.percent, backgroundColor: r.color }} />)}
+            </View>
+            <Text style={styles.small}>
+              {barRows.map((r) => `${r.label} ${Math.round(r.percent)}%`).join(' · ')}
+            </Text>
+            <Text style={styles.small}>{formatMoneyDisplay(totalValue, baseCurrency)} across your portfolio holdings</Text>
           </View>
         ) : null}
-      </View>
 
-      <View style={styles.section}>
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Target mix</Text>
-          <TouchableOpacity onPress={handleEqualSplit} style={styles.linkBtn}>
-            <Text style={styles.linkBtnText}>Split evenly</Text>
-          </TouchableOpacity>
-        </View>
-        {marketCategories.map((cat) => (
-          <View key={cat.id} style={styles.targetRow}>
-            <Text style={styles.targetLabel} numberOfLines={1}>
-              {cat.emoji} {cat.label}
-            </Text>
-            <TextInput
-              style={styles.targetInput}
-              value={getDraftPercent(cat.id)}
-              onChangeText={(v) => {
-                setDraftPercents((p) => ({ ...p, [cat.id]: v }));
-                setActivePresetId(null);
-              }}
-              onBlur={() => {
-                commitPercent(cat.id, getDraftPercent(cat.id));
-                setDraftPercents((p) => {
-                  const next = { ...p };
-                  delete next[cat.id];
-                  return next;
-                });
-              }}
-              keyboardType="decimal-pad"
-              placeholder="0"
-              placeholderTextColor={themeColors.text.muted}
-              maxLength={5}
-            />
-            <Text style={styles.targetSuffix}>%</Text>
+        <View>
+          <View style={[styles.spread, styles.labelGap]}>
+            <Text style={styles.sectionLabel}>Target mix and drift</Text>
+            <TouchableOpacity onPress={handleEqualSplit} hitSlop={8} accessibilityRole="button">
+              <Text style={styles.link}>Split evenly</Text>
+            </TouchableOpacity>
           </View>
-        ))}
-      </View>
-
-      {currentRows.length > 0 ? (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Current mix</Text>
-          <PieBreakdownView rows={currentRows} baseCurrency={baseCurrency} maxLegend={3} />
-        </View>
-      ) : null}
-
-      {marketTargets.some((t) => t.active !== false && t.targetPercent > 0) ? (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Drift from target</Text>
-          {!targetValid ? (
-            <Text style={styles.warnBanner}>Stocks + MF + ETF targets should total 100%.</Text>
-          ) : null}
-          {driftRows.map((row) => (
-            <DriftRow key={row.categoryId} row={row} baseCurrency={baseCurrency} styles={styles} />
-          ))}
-        </View>
-      ) : null}
-
-      {suggestions.length > 0 && targetValid && totalValue > 0 ? (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Rebalance hints</Text>
-          {suggestions.map((s) => (
-            <View key={s.categoryId} style={styles.suggestRow}>
-              <View style={[styles.suggestDot, { backgroundColor: s.color }]} />
-              <View style={styles.suggestBody}>
-                <Text style={styles.suggestLabel}>{s.emoji} {s.label}</Text>
-                <Text style={styles.suggestAction}>
-                  {s.action === 'over'
-                    ? `Trim ~${formatMoneyCurrency(Math.abs(s.driftValue), baseCurrency)}`
-                    : `Add ~${formatMoneyCurrency(Math.abs(s.driftValue), baseCurrency)}`}
-                </Text>
+          <View style={styles.card}>
+            {marketCategories.map((cat, index) => (
+              <View key={cat.id} style={[styles.row, index > 0 && styles.rowDivider]}>
+                <View style={styles.flexCopy}>
+                  <Text style={styles.name} numberOfLines={1}>{cat.label}</Text>
+                  <Text style={styles.small}>Now {Math.round(currentByCategory.get(cat.id)?.percent ?? 0)}%</Text>
+                </View>
+                <View style={styles.targetBox}>
+                  <TextInput
+                    style={styles.targetInput}
+                    value={getDraftPercent(cat.id)}
+                    onChangeText={(v) => {
+                      setDraftPercents((p) => ({ ...p, [cat.id]: v }));
+                      setActivePresetId(null);
+                    }}
+                    onBlur={() => {
+                      commitPercent(cat.id, getDraftPercent(cat.id));
+                      setDraftPercents((p) => {
+                        const next = { ...p };
+                        delete next[cat.id];
+                        return next;
+                      });
+                    }}
+                    keyboardType="decimal-pad"
+                    placeholder="0"
+                    placeholderTextColor={themeColors.text.muted}
+                    maxLength={5}
+                    accessibilityLabel={`${cat.label} target percent`}
+                  />
+                  <Text style={styles.targetSuffix}>%</Text>
+                </View>
+                <DriftPill row={driftByCategory.get(cat.id)} styles={styles} />
               </View>
-            </View>
-          ))}
-        </View>
-      ) : null}
-
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Holdings breakdown</Text>
-        <Text style={styles.sectionHint}>Newest entries first · allocation % within each asset class.</Text>
-        <View style={styles.tabRow}>
-          {TABS.map((tab) => {
-            const selected = activeTab === tab.id;
-            const tabValue = currentRows.find((r) => r.categoryId === tab.id)?.value ?? 0;
-            return (
-              <TouchableOpacity
-                key={tab.id}
-                onPress={() => setActiveTab(tab.id)}
-                style={[styles.tabChip, selected && styles.tabChipSelected]}
-              >
-                <Text style={[styles.tabChipText, selected && styles.tabChipTextSelected]}>
-                  {tab.label}
-                </Text>
-                {tabValue > 0 ? (
-                  <Text style={[styles.tabChipSub, selected && styles.tabChipSubSelected]}>
-                    {formatMoneyCurrency(tabValue, baseCurrency)}
-                  </Text>
-                ) : null}
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        {holdingRows.length > 0 ? (
-          <>
-            <PieBreakdownView rows={holdingRows} baseCurrency={baseCurrency} maxLegend={6} />
-            {holdingRows.map((row) => (
-              <HoldingRow key={row.symbol} row={row} baseCurrency={baseCurrency} styles={styles} />
             ))}
-          </>
-        ) : (
-          <Text style={styles.emptyHint}>
-            No {activeCategory?.label?.toLowerCase() ?? 'holdings'} in portfolio yet.
-            Log investments with a symbol or import broker holdings.
-          </Text>
-        )}
-      </View>
+          </View>
+          {!targetValid ? (
+            <Text style={styles.warnBanner}>
+              Targets add up to {marketTargetSum.toFixed(0)}%. Stocks, funds and ETFs should total 100%.
+            </Text>
+          ) : null}
+        </View>
 
-      {totalValue <= 0 ? (
-        <VisualEmptyState
-          hero
-          icon="trending-up"
-          title="No market holdings yet"
-          body="Import holdings or log purchases to see your mix."
-          hint="Import from your broker or add an investment to begin."
-        />
-      ) : null}
-    </ScrollView>
+        {suggestions.length > 0 && targetValid && totalValue > 0 ? (
+          <View>
+            <Text style={[styles.sectionLabel, styles.labelGap]}>Rebalance hints</Text>
+            <View style={styles.card}>
+              {suggestions.map((s, index) => {
+                const over = s.action === 'over';
+                return (
+                  <View key={s.categoryId} style={[styles.row, index > 0 && styles.rowDivider]}>
+                    <Text style={[styles.name, styles.flexCopy]}>{over ? 'Trim' : 'Add to'} {s.label.toLowerCase()}</Text>
+                    <Text style={[styles.amount, { color: over ? themeColors.accent.expense : themeColors.accent.income }]}>
+                      {over ? '−' : '+'}{formatMoneyDisplay(Math.abs(s.driftValue), baseCurrency)}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
+        <View>
+          <Text style={[styles.sectionLabel, styles.labelGap]}>Holdings breakdown</Text>
+          <View style={styles.card}>
+            {GROUPS.map((group, index) => {
+              const open = openGroup === group.id;
+              const rows = holdingsByGroup[group.id] ?? [];
+              const value = currentRows.find((r) => r.categoryId === group.id)?.value ?? 0;
+              return (
+                <View key={group.id}>
+                  <TouchableOpacity
+                    style={[styles.keyRow, index > 0 && styles.rowDivider]}
+                    onPress={() => setOpenGroup(open ? null : group.id)}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: open }}
+                  >
+                    <Text style={styles.keyLabel}>{group.label} · {rows.length} holding{rows.length === 1 ? '' : 's'}</Text>
+                    <Text style={styles.keyValue}>{formatMoneyDisplay(value, baseCurrency)}</Text>
+                    <AppIcon name={open ? 'chevron-up' : 'chevron-down'} size={16} color={themeColors.text.muted} />
+                  </TouchableOpacity>
+                  {open ? (
+                    rows.length > 0 ? (
+                      <>
+                        <View style={styles.chartWrap}>
+                          <PieBreakdownView rows={rows} baseCurrency={baseCurrency} maxLegend={6} />
+                        </View>
+                        {rows.map((row) => (
+                          <HoldingRow key={row.symbol} row={row} baseCurrency={baseCurrency} styles={styles} />
+                        ))}
+                      </>
+                    ) : (
+                      <Text style={[styles.small, styles.emptyHint]}>
+                        No {group.label.toLowerCase()} in portfolio yet. Log investments with a symbol or import broker holdings.
+                      </Text>
+                    )
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        </View>
+
+        {totalValue <= 0 ? (
+          <VisualEmptyState
+            hero
+            illustration="market"
+            icon="trending-up"
+            title="No market holdings yet"
+            body="Import holdings or log purchases to see your mix."
+            hint="Import from your broker or add an investment to begin."
+          />
+        ) : null}
+      </ScrollView>
+    </KeyboardSafeView>
   );
 }
 
 const makeStyles = (c) => ({
   root: { flex: 1, backgroundColor: c.bg.canvas },
-  content: { padding: spacing.lg, paddingBottom: spacing['4xl'], gap: spacing.xl },
+  content: { padding: spacing.lg, paddingTop: spacing.xs, paddingBottom: spacing['4xl'], gap: spacing.lg },
+  flexCopy: { flex: 1, minWidth: 0 },
+  spread: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
 
-  hero: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    padding: spacing.lg + 2,
-    alignItems: 'flex-start',
-  },
-  heroLabel: { color: c.text.secondary, fontSize: 11, fontWeight: '600', letterSpacing: 0.8 },
-  heroValue: { color: c.text.primary, fontSize: 28, fontWeight: '700', marginTop: spacing.xs },
-  heroSub: { color: c.text.secondary, fontSize: 12, marginTop: spacing.xs },
-  heroRow: { marginTop: spacing.md },
-  sumPill: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radii.pill },
-  sumPillOk: { backgroundColor: c.bg.surfaceAlt },
-  sumPillWarn: { backgroundColor: c.banner.recurringBg },
-  sumPillText: { fontSize: 12, fontWeight: '700' },
-  sumPillTextOk: { color: c.text.secondary },
-  sumPillTextWarn: { color: c.banner.recurringTitle },
+  sectionLabel: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', color: c.text.muted },
+  labelGap: { marginBottom: 8 },
+  link: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
+  name: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  small: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  amount: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
 
-  section: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    gap: spacing.sm,
-  },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  sectionTitle: { fontSize: 15, fontWeight: '800', color: c.text.primary },
-  sectionHint: { fontSize: 12, color: c.text.secondary, lineHeight: 17, marginBottom: spacing.xs },
-  linkBtn: { paddingVertical: 4, paddingHorizontal: 6 },
-  linkBtnText: { fontSize: 12, fontWeight: '700', color: c.accent.investment },
-
-  presetScroll: { gap: spacing.sm, paddingVertical: spacing.xs },
-  presetChip: {
-    alignItems: 'center',
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: c.border.strong,
-    backgroundColor: c.bg.surfaceAlt,
-    minWidth: 88,
-  },
-  presetChipSelected: { borderColor: c.accent.investment, backgroundColor: `${c.accent.investment}18` },
-  presetEmoji: { fontSize: 20, marginBottom: 2 },
-  presetLabel: { fontSize: 11, fontWeight: '700', color: c.text.secondary, textAlign: 'center' },
-  presetLabelSelected: { color: c.accent.investment },
-  presetDetail: {
-    marginTop: spacing.sm,
-    padding: spacing.sm,
-    borderRadius: radii.md,
-    backgroundColor: c.bg.surfaceAlt,
-    gap: 4,
-  },
-  presetDetailHint: { fontSize: 12, color: c.text.secondary, fontWeight: '600' },
-  presetDetailMix: { fontSize: 11, color: c.text.muted, lineHeight: 16 },
-
-  targetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.subtle,
-  },
-  targetLabel: { flex: 1, fontSize: 14, fontWeight: '600', color: c.text.primary },
-  targetInput: {
-    width: 56,
-    textAlign: 'right',
-    fontSize: 15,
-    fontWeight: '700',
-    color: c.text.primary,
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-    borderRadius: radii.sm,
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  targetSuffix: { fontSize: 14, fontWeight: '700', color: c.text.secondary, width: 16 },
-
-  tabRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm },
-  tabChip: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 10,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: c.border.strong,
-    backgroundColor: c.bg.surfaceAlt,
-    gap: 2,
-  },
-  tabChipSelected: { borderColor: c.accent.investment, backgroundColor: `${c.accent.investment}14` },
-  tabChipText: { fontSize: 12, fontWeight: '800', color: c.text.secondary },
-  tabChipTextSelected: { color: c.accent.investment },
-  tabChipSub: { fontSize: 10, fontWeight: '600', color: c.text.muted },
-  tabChipSubSelected: { color: c.accent.investment },
-
-  holdingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.subtle,
-  },
-  holdingDot: { width: 8, height: 8, borderRadius: 4 },
-  holdingBody: { flex: 1, minWidth: 0 },
-  holdingName: { fontSize: 14, fontWeight: '700', color: c.text.primary },
-  holdingSymbol: { fontSize: 11, color: c.text.muted, marginTop: 2 },
-  holdingEntered: { fontSize: 10, color: c.text.muted, marginTop: 2 },
-  holdingRight: { alignItems: 'flex-end', maxWidth: '42%' },
-  holdingValue: { fontSize: 13, fontWeight: '800', color: c.text.primary },
-  holdingPct: { fontSize: 10, color: c.text.secondary, marginTop: 2, textAlign: 'right' },
-
-  driftCard: {
-    padding: spacing.md,
-    borderRadius: radii.lg,
-    backgroundColor: c.bg.surfaceAlt,
-    gap: 6,
-    marginTop: spacing.xs,
-  },
-  driftHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  driftLabel: { flex: 1, fontSize: 14, fontWeight: '700', color: c.text.primary },
-  driftBadge: { fontSize: 13, fontWeight: '800' },
-  driftMeta: { flexDirection: 'row', justifyContent: 'space-between' },
-  driftMetaText: { fontSize: 11, color: c.text.secondary, fontWeight: '600' },
-  driftTrack: {
-    height: 8,
-    borderRadius: radii.pill,
-    backgroundColor: c.border.subtle,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  driftFill: { height: '100%', borderRadius: radii.pill },
-  driftMarker: {
-    position: 'absolute',
-    top: -2,
-    width: 2,
-    height: 12,
-    marginLeft: -1,
-    backgroundColor: c.text.primary,
-  },
-  driftHint: { fontSize: 11, fontWeight: '600' },
-
-  suggestRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    paddingHorizontal: 14,
     paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.subtle,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
   },
-  suggestDot: { width: 8, height: 8, borderRadius: 4 },
-  suggestBody: { flex: 1 },
-  suggestLabel: { fontSize: 13, fontWeight: '700', color: c.text.primary },
-  suggestAction: { fontSize: 11, color: c.text.secondary, marginTop: 2 },
+  chipSelected: { borderColor: c.accent.primary, backgroundColor: c.accent.primarySoft },
+  chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
+  chipTextSelected: { fontWeight: '700', color: c.accent.primary },
+  presetDetail: { marginTop: 8 },
+
+  summaryCard: {
+    backgroundColor: c.bg.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    padding: 16,
+    gap: 12,
+  },
+  bar: { flexDirection: 'row', height: 12, borderRadius: 6, overflow: 'hidden', gap: 2 },
+
+  card: {
+    backgroundColor: c.bg.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14 },
+  rowDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  targetBox: {
+    width: 76,
+    height: 42,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    borderRadius: 14,
+    backgroundColor: c.bg.surface,
+  },
+  targetInput: {
+    minWidth: 26,
+    padding: 0,
+    fontSize: 16,
+    fontWeight: '600',
+    color: c.text.primary,
+    textAlign: 'right',
+  },
+  targetSuffix: { fontSize: 16, fontWeight: '600', color: c.text.primary },
+  driftPill: {
+    width: 44,
+    alignItems: 'center',
+    borderRadius: radii.pill,
+    paddingVertical: 3,
+  },
+  driftPillText: { fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+
+  keyRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 11, paddingHorizontal: 14 },
+  keyLabel: { flex: 1, minWidth: 0, fontSize: 14, color: c.text.secondary },
+  keyValue: { fontSize: 14, fontWeight: '700', color: c.text.primary, fontVariant: ['tabular-nums'] },
+  chartWrap: { paddingHorizontal: 14, paddingBottom: 12 },
+  emptyHint: { paddingHorizontal: 14, paddingBottom: 12 },
+  holdingRight: { alignItems: 'flex-end', maxWidth: '45%' },
+  holdingValue: { fontSize: 15, fontWeight: '700', color: c.text.primary, fontVariant: ['tabular-nums'] },
+  holdingPct: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary, textAlign: 'right' },
 
   warnBanner: {
-    fontSize: 12,
-    color: c.accent.warningText,
-    fontWeight: '600',
-    padding: spacing.sm,
-    borderRadius: radii.md,
+    marginTop: 8,
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: c.state.warningSurfaceText,
     backgroundColor: c.state.warningSurface,
+    padding: 12,
+    borderRadius: 14,
+    overflow: 'hidden',
   },
-  emptyHint: { fontSize: 13, color: c.text.secondary, lineHeight: 18, paddingVertical: spacing.sm },
-  emptyCard: {
-    alignItems: 'center',
-    padding: spacing.xl,
-    gap: spacing.sm,
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  emptyTitle: { fontSize: 16, fontWeight: '800', color: c.text.primary },
-  emptySub: { fontSize: 13, color: c.text.secondary, textAlign: 'center', lineHeight: 18 },
 });

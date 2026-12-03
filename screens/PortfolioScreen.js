@@ -2,32 +2,39 @@
 // PortfolioScreen — view of imported broker holdings with live price refresh.
 //
 // Layout:
-//   - Big summary card (total current value, P&L, Refresh for live quotes)
-//   - Per-broker cards (Zerodha, Groww, ...) with count + value + last import
-//   - Full holdings list, sorted by entry date desc (newest first)
+//   - Summary card (total current value, P&L, today's change, last refresh);
+//     Refresh in the header. Prices never refresh on their own: the last
+//     refreshed prices are saved and shown until the user taps Refresh.
+//   - Per-broker tiles (Zerodha, Groww, ...) with value + count + last import
+//   - Holdings list, sorted by entry date desc (newest first); a row opens its details
+//   - Imported portfolio checks, folded to one row
 //   - Empty state with an Import button
 //
 // Quantity / avgCost only change via re-import. Live refresh rewrites
-// currentPrice, currentValue, and pnl from Yahoo quotes.
+// currentPrice, currentValue, and pnl from Yahoo quotes. A holding's details
+// sheet sets its display name and Live vs Manual pricing (instrumentPrefs).
 // ----------------------------------------------------------------------------
 
 import { MASKED_AMOUNT, areAmountsHidden } from '../lib/privacyState';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useIsFocused } from '@react-navigation/native';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   DeviceEventEmitter,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
   ScrollView,
+  TextInput,
   View,
   Text,
   TouchableOpacity,
-  Alert,
 } from 'react-native';
 
 import { usePortfolio } from '../contexts/PortfolioContext';
 import { useNetWorth } from '../contexts/NetWorthContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
-import { moneyText } from '../lib/theme';
+import { radii } from '../lib/theme';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useToast } from '../contexts/ToastContext';
@@ -36,6 +43,7 @@ import useCachedQuotes from '../hooks/useCachedQuotes';
 import { fetchLiveQuotes } from '../lib/fundamentals';
 import { mergeCachedQuotes } from '../lib/quoteCache';
 import { instrumentDisplayLabel } from '../lib/instrumentMemory';
+import { getInstrumentPref } from '../lib/instrumentPrefs';
 import {
   computePortfolioSummary,
   holdingPortfolioSymbol,
@@ -43,10 +51,13 @@ import {
   buildHoldingEntryTimeMap,
   compareHoldingsByEntryDesc,
 } from '../lib/portfolioHoldings';
+import AppButton from '../components/AppButton';
 import AppIcon from '../components/AppIcon';
 import ScreenHelpIntro from '../components/ScreenHelpIntro';
 import { EmptyState as VisualEmptyState, StatusBadge } from '../components/UiPrimitives';
 import { HELP_PORTFOLIO } from '../lib/helpContent';
+import { showDialog } from '../lib/dialog';
+import { useSheetPadding } from '../hooks/useSheetPadding';
 
 function formatMoney(n) {
   if (!isFinite(n)) return '—';
@@ -93,13 +104,42 @@ function formatDateTime(iso) {
   }
 }
 
-// Prices older than this are refreshed automatically when the tab is opened.
-const PRICE_STALE_MS = 30 * 60 * 1000;
+function formatShortDate(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+  } catch {
+    return '';
+  }
+}
 
-export default function PortfolioScreen({ navigation }) {
+// How many holdings the list shows before "See all".
+const HOLDINGS_PREVIEW = 5;
+
+// Threshold tiers — small rounding noise (< ₹500) is basically nothing,
+// medium gaps (< 5 %) are worth a gentle yellow tint, and everything else is a
+// red "check this" nudge. Percentages are relative to the larger side so a
+// small holding + no logs still flags.
+function reconTier(r) {
+  const absDelta = Math.abs(r.delta);
+  const denom = Math.max(r.syncedLogged, r.trackedCost, 1);
+  if (absDelta < 500) return 'ok';
+  return absDelta / denom < 0.05 ? 'warn' : 'alert';
+}
+
+export default function PortfolioScreen({ navigation, route }) {
   const styles = useThemedStyles(makeStyles);
+  const sheetPad = useSheetPadding(24);
   const themeColors = useThemeColors();
-  const { holdings, clearAll, refreshLivePrices, pricesUpdatedAt } = usePortfolio();
+  const {
+    holdings,
+    clearAll,
+    refreshLivePrices,
+    pricesUpdatedAt,
+    instrumentPrefs,
+    setInstrumentPref,
+    markPricesRefreshed,
+  } = usePortfolio();
   const { isPortfolioSymbolHidden, unhidePortfolioSymbol } = useNetWorth();
   const { investments, income } = useTransactions();
   const { baseCurrency, fxRates, brokers } = useSettings();
@@ -121,13 +161,9 @@ export default function PortfolioScreen({ navigation }) {
     (id) => brokerById.get(id)?.label ?? id,
     [brokerById],
   );
-  const brokerColor = useCallback(
-    (id) => brokerById.get(id)?.color ?? themeColors.text.secondary,
-    [brokerById],
-  );
 
   const openInvestmentEntry = useCallback((brokerId = null) => {
-    navigation.navigate('Invest', { screen: 'InvestmentsHome', initial: true });
+    navigation.navigate('InvestmentsHome');
     setTimeout(() => {
       DeviceEventEmitter.emit('transactions:openAdd', {
         type: 'investment',
@@ -138,25 +174,9 @@ export default function PortfolioScreen({ navigation }) {
 
   const logMissingInvestment = openInvestmentEntry;
 
-  // Tiny colored dot used everywhere a broker is referenced.
-  const BrokerDot = useCallback(({ id, size = 8 }) => {
-    const c = brokerColor(id);
-    return (
-      <View
-        style={{
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          backgroundColor: c,
-          marginRight: 6,
-        }}
-      />
-    );
-  }, [brokerColor]);
-
   const portfolioVisibility = useMemo(
-    () => ({ isSymbolHidden: isPortfolioSymbolHidden }),
-    [isPortfolioSymbolHidden],
+    () => ({ isSymbolHidden: isPortfolioSymbolHidden, instrumentPrefs }),
+    [isPortfolioSymbolHidden, instrumentPrefs],
   );
 
   const portfolioSummary = useMemo(
@@ -382,7 +402,7 @@ export default function PortfolioScreen({ navigation }) {
   const pnlIsPositive = displaySummary.totalPnL >= 0;
 
   function handleClearAll() {
-    Alert.alert(
+    showDialog(
       'Clear all holdings?',
       'This removes imported holdings and manual opening positions. This cannot be undone.',
       [
@@ -392,9 +412,10 @@ export default function PortfolioScreen({ navigation }) {
     );
   }
 
-  async function handleRefreshPrices({ quiet = false } = {}) {
-    // quiet: no toasts. Used by the automatic refresh when the tab comes into view.
-    const notify = (msg, opts) => { if (!quiet) showToast(msg, opts); };
+  // Prices only change when the user taps Refresh; there is no automatic
+  // refresh, and the last refreshed prices are saved across restarts.
+  async function handleRefreshPrices() {
+    const notify = showToast;
     if (refreshing) return;
     setRefreshing(true);
     try {
@@ -409,6 +430,7 @@ export default function PortfolioScreen({ navigation }) {
         ...(tracked?.failed || []),
       ];
       const failedCount = result.failed?.length || 0;
+      if (result.updated > 0) markPricesRefreshed(new Date().toISOString());
       if (result.updated > 0) {
         const msg = failedCount > 0
           ? `Updated ${result.updated} holding${result.updated === 1 ? '' : 's'} · ${failedCount} unresolved`
@@ -431,20 +453,110 @@ export default function PortfolioScreen({ navigation }) {
     }
   }
 
-  // Refresh prices when the Portfolio tab comes into view, if the last prices
-  // are older than PRICE_STALE_MS. Silent. A separate last-attempt time stops a
-  // failing feed from being retried on every visit.
-  const isFocused = useIsFocused();
-  const lastAutoAttemptRef = useRef(0);
+  // Refresh lives in the header; the ref keeps it calling the latest closure.
+  const refreshPricesRef = useRef(null);
+  refreshPricesRef.current = handleRefreshPrices;
+  useLayoutEffect(() => {
+    navigation.setOptions({
+      headerRight: hasHoldings
+        ? () => (
+          <TouchableOpacity
+            onPress={() => refreshPricesRef.current?.()}
+            disabled={refreshing}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh live prices"
+          >
+            {refreshing ? (
+              <ActivityIndicator size="small" color={themeColors.accent.primary} />
+            ) : (
+              <Text style={styles.link}>Refresh prices</Text>
+            )}
+          </TouchableOpacity>
+        )
+        : undefined,
+    });
+  }, [navigation, hasHoldings, refreshing, themeColors, styles.link]);
+
+  const [showAllHoldings, setShowAllHoldings] = useState(false);
+  const [checksOpen, setChecksOpen] = useState(false);
+  const [detailHolding, setDetailHolding] = useState(null);
+  // Re-read the open holding from the live list so edits show at once.
+  const detail = useMemo(() => {
+    if (!detailHolding) return null;
+    return displayHoldings.find((h) => h.broker === detailHolding.broker && h.symbol === detailHolding.symbol)
+      ?? detailHolding;
+  }, [detailHolding, displayHoldings]);
+  // Opened from a holding on Wealth › Investments: show its details at once.
+  const openHolding = route?.params?.openHolding;
   useEffect(() => {
-    if (!isFocused || refreshing || holdings.length === 0) return;
-    const now = Date.now();
-    const lastPriced = pricesUpdatedAt ? Date.parse(pricesUpdatedAt) : 0;
-    if (now - lastPriced < PRICE_STALE_MS || now - lastAutoAttemptRef.current < PRICE_STALE_MS) return;
-    lastAutoAttemptRef.current = now;
-    handleRefreshPrices({ quiet: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFocused]);
+    if (!openHolding?.symbol) return;
+    setDetailHolding({ broker: openHolding.broker, symbol: openHolding.symbol });
+    navigation.setParams?.({ openHolding: undefined });
+  }, [openHolding?.broker, openHolding?.symbol, navigation]);
+  const [editing, setEditing] = useState(false);
+  const [draftName, setDraftName] = useState('');
+  const [draftMode, setDraftMode] = useState('live');
+  const [draftPrice, setDraftPrice] = useState('');
+
+  const closeDetail = useCallback(() => {
+    setDetailHolding(null);
+    setEditing(false);
+  }, []);
+
+  const startEditing = useCallback(() => {
+    if (!detail) return;
+    const pref = getInstrumentPref(instrumentPrefs, detail.symbol);
+    setDraftName(pref?.displayName ?? '');
+    setDraftMode(pref?.priceMode === 'manual' ? 'manual' : 'live');
+    setDraftPrice(pref?.manualPrice != null
+      ? String(pref.manualPrice)
+      : (Number(detail.currentPrice) > 0 ? String(Number(Number(detail.currentPrice).toFixed(2))) : ''));
+    setEditing(true);
+  }, [detail, instrumentPrefs]);
+
+  const saveEditing = useCallback(() => {
+    if (!detail) return;
+    const price = Number(String(draftPrice).replace(/,/g, ''));
+    if (draftMode === 'manual' && !(Number.isFinite(price) && price > 0)) {
+      showToast('Enter a price above zero for manual pricing.', { variant: 'error' });
+      return;
+    }
+    const pref = getInstrumentPref(instrumentPrefs, detail.symbol);
+    const priceChanged = draftMode === 'manual'
+      && (pref?.priceMode !== 'manual' || pref?.manualPrice !== price);
+    setInstrumentPref(detail.symbol, {
+      displayName: draftName.trim(),
+      priceMode: draftMode,
+      manualPrice: draftMode === 'manual' ? price : null,
+      manualPriceAt: draftMode === 'manual'
+        ? (priceChanged ? new Date().toISOString() : pref?.manualPriceAt)
+        : null,
+    });
+    setEditing(false);
+    showToast(draftMode === 'manual'
+      ? 'Saved. This holding uses your price and is skipped on refresh.'
+      : 'Saved. Tap Refresh prices to fetch its live price.', { variant: 'success' });
+  }, [detail, draftMode, draftName, draftPrice, instrumentPrefs, setInstrumentPref, showToast]);
+
+  const todayChange = useMemo(() => {
+    let sum = 0;
+    let known = 0;
+    for (const h of displayHoldings) {
+      const pct = Number(h.dayChangePct);
+      const value = Number(h.currentValue);
+      if (h.dayChangePct == null || !isFinite(pct) || !isFinite(value) || pct <= -100) continue;
+      sum += value - value / (1 + pct / 100);
+      known += 1;
+    }
+    return known > 0 ? sum : null;
+  }, [displayHoldings]);
+
+  const unpricedHoldings = useMemo(
+    () => displayHoldings.filter((h) => h.priceSource === 'cost' || !(Number(h.currentPrice) > 0)),
+    [displayHoldings],
+  );
+  const brokersToReview = reconciliation.filter((r) => reconTier(r) !== 'ok').length;
 
   // ---- Empty state ----
   if (!hasHoldings) {
@@ -460,6 +572,7 @@ export default function PortfolioScreen({ navigation }) {
         />
         <VisualEmptyState
           hero
+          illustration="holdings"
           icon="pie-chart"
           title="No holdings yet"
           body={hiddenTrackedInvestments.length > 0
@@ -497,404 +610,437 @@ export default function PortfolioScreen({ navigation }) {
   }
 
   // ---- Populated state ----
+  const shownHoldings = showAllHoldings ? sortedHoldings : sortedHoldings.slice(0, HOLDINGS_PREVIEW);
+  const hasChecks = reconciliation.length > 0 || unpricedHoldings.length > 0;
+  const checksNeedAttention = brokersToReview > 0 || unpricedHoldings.length > 0;
+  const checksSummary = [
+    unpricedHoldings.length > 0
+      ? `${unpricedHoldings.length} holding${unpricedHoldings.length === 1 ? ' has' : 's have'} no live price`
+      : null,
+    brokersToReview > 0
+      ? `${brokersToReview} broker${brokersToReview === 1 ? '' : 's'} to review`
+      : null,
+  ].filter(Boolean).join(' · ') || 'Holdings match what you logged';
+  const payouts = [
+    { key: 'swp', title: 'SWP payouts', data: swpIncome, hint: 'Income → Investments → SWP Payout' },
+    { key: 'mis', title: 'MIS interest payouts', data: misIncome, hint: 'Income → Investments → MIS Interest Payout' },
+  ];
+  const renderMoneyChange = (amount) => (
+    `${amount >= 0 ? '+' : '−'}${formatMoneyDisplay(Math.abs(amount), baseCurrency)}`
+  );
+
   return (
+    <>
     <ScrollView
       style={styles.screen}
       contentContainerStyle={styles.container}
     >
-      <ScreenHelpIntro
-        title="Portfolio"
-        subtitle="Market value of stocks and MFs — cash already left via investment logs."
-        help={HELP_PORTFOLIO}
-      />
-      {/* Big summary card */}
-      <View style={styles.heroCard}>
-        <View style={styles.heroTopRow}>
-          <Text style={styles.heroLabel}>Portfolio value</Text>
-          <TouchableOpacity
-            style={[styles.refreshBtn, refreshing && styles.refreshBtnDisabled]}
-            onPress={handleRefreshPrices}
-            disabled={refreshing}
-            hitSlop={8}
-            accessibilityLabel="Refresh live prices"
-          >
-            {refreshing ? (
-              <ActivityIndicator size="small" color={themeColors.text.secondary} />
-            ) : (
-              <>
-                <AppIcon name="refresh-cw" size={14} color={themeColors.text.primary} strokeWidth={2.2} />
-                <Text style={styles.refreshBtnText}>Refresh</Text>
-              </>
-            )}
+      {/* Summary */}
+      <View style={[styles.card, styles.summaryCard]}>
+        <Text style={styles.sectionLabel}>Current value</Text>
+        <Text style={styles.heroValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+          {formatMoneyDisplay(displaySummary.totalValue, baseCurrency)}
+        </Text>
+        <View style={styles.heroPnlRow}>
+          <View style={[styles.pill, { backgroundColor: pnlIsPositive ? themeColors.state.successSurface : themeColors.state.errorSurface }]}>
+            <Text style={[styles.pillText, { color: pnlIsPositive ? themeColors.accent.income : themeColors.accent.expense }]}>
+              {pnlIsPositive ? '▲' : '▼'} {formatMoneyDisplay(Math.abs(displaySummary.totalPnL), baseCurrency)}
+              {` · ${pnlIsPositive ? '+' : '−'}${Math.abs(displaySummary.pnlPct).toFixed(2)}%`}
+            </Text>
+          </View>
+          {todayChange != null ? (
+            <Text style={styles.small}>Today {renderMoneyChange(todayChange)}</Text>
+          ) : null}
+        </View>
+        <Text style={styles.small}>
+          Invested {formatMoneyDisplay(displaySummary.totalCost, baseCurrency)} · {displaySummary.count} holding{displaySummary.count === 1 ? '' : 's'}
+        </Text>
+        <Text style={styles.small}>
+          {pricesUpdatedAt
+            ? `Last refreshed ${formatDateTime(pricesUpdatedAt)} · tap Refresh prices to update`
+            : 'Prices from your last import or entry. Tap Refresh prices for live quotes.'}
+        </Text>
+      </View>
+
+      {/* Per-broker tiles */}
+      <View>
+        <View style={styles.sectionHead}>
+          <Text style={styles.sectionLabel}>By broker</Text>
+          <TouchableOpacity onPress={() => navigation.navigate('ImportHoldings')} hitSlop={8} accessibilityRole="button">
+            <Text style={styles.link}>Import holdings</Text>
           </TouchableOpacity>
         </View>
-        <Text style={styles.heroValue} numberOfLines={1}>{formatMoneyDisplay(displaySummary.totalValue, baseCurrency)}</Text>
-        <View style={styles.heroPnlRow}>
-          <View
-            style={[
-              styles.heroPnlPill,
-              { backgroundColor: pnlIsPositive ? '#dcfce7' : themeColors.state.errorSurface },
-            ]}
-          >
-            <Text
-              style={[
-                styles.heroPnl,
-                { color: pnlIsPositive ? themeColors.state.successSurfaceText : themeColors.state.errorText },
-              ]}
-            >
-              {pnlIsPositive ? '▲' : '▼'} {formatMoney(Math.abs(displaySummary.totalPnL))}
-            </Text>
-            <Text
-              style={[
-                styles.heroPnlPct,
-                { color: pnlIsPositive ? themeColors.state.successSurfaceText : themeColors.state.errorText },
-              ]}
-            >
-              {pnlIsPositive ? '+' : '−'}{Math.abs(displaySummary.pnlPct).toFixed(2)}%
-            </Text>
-          </View>
-        </View>
-        <Text style={styles.heroSub}>
-          Invested {formatMoney(displaySummary.totalCost)} · {displaySummary.count} holdings
-        </Text>
-        <Text style={styles.heroLive}>
-          {pricesUpdatedAt
-            ? `Live prices · ${formatDateTime(pricesUpdatedAt)}`
-            : 'Prices from last import — tap Refresh for live quotes'}
-        </Text>
-      </View>
-
-      <View style={styles.quickActionsRow}>
-        <TouchableOpacity style={styles.quickAction} onPress={() => openInvestmentEntry()}>
-          <AppIcon name="plus" size={16} color={themeColors.accent.violet} strokeWidth={2.4} />
-          <Text style={styles.quickActionText}>Add investment</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.quickAction} onPress={() => navigation.navigate('ImportHoldings')}>
-          <AppIcon name="download" size={16} color={themeColors.accent.violet} strokeWidth={2.4} />
-          <Text style={styles.quickActionText}>Import holdings</Text>
-        </TouchableOpacity>
-      </View>
-
-      <TouchableOpacity
-        style={styles.balanceBanner}
-        onPress={() => navigation.navigate('PortfolioBalance')}
-        activeOpacity={0.85}
-      >
-        <View style={styles.balanceBannerBody}>
-          <Text style={styles.balanceBannerTitle}>Balance allocation</Text>
-          <Text style={styles.balanceBannerSub}>
-            Set target % mix and see what to add or trim
-          </Text>
-        </View>
-        <AppIcon name="target" size={20} color={themeColors.accent.investment} strokeWidth={2.2} />
-      </TouchableOpacity>
-
-      <TouchableOpacity
-        style={[styles.balanceBanner, styles.marketBanner]}
-        onPress={() => navigation.navigate('MarketAllocation')}
-        activeOpacity={0.85}
-      >
-        <View style={styles.balanceBannerBody}>
-          <Text style={styles.balanceBannerTitle}>Market allocation</Text>
-          <Text style={styles.balanceBannerSub}>
-            Stocks · MF · ETFs — holding % within each class
-          </Text>
-        </View>
-        <AppIcon name="bar-chart-2" size={20} color={themeColors.accent.cyan} strokeWidth={2.2} />
-      </TouchableOpacity>
-
-      {/* Actual SWP payouts. Log payouts as Income → Investments → SWP Payout;
-          do not use negative
-          investment entries because investments represent cash contributed. */}
-      <View style={styles.incomeCard}>
-        <View style={styles.incomeHeader}>
-          <View>
-            <Text style={styles.incomeTitle}>SWP payouts</Text>
-            <Text style={styles.incomeSub}>Actual withdrawals received in your cash account</Text>
-          </View>
-          <AppIcon name="wallet" size={18} color={themeColors.accent.income} strokeWidth={2.1} />
-        </View>
-        <View style={styles.incomeMetrics}>
-          <View style={styles.incomeMetric}>
-            <Text style={styles.incomeMetricLabel}>This month</Text>
-            <Text style={styles.incomeMetricValue}>{formatMoney(swpIncome.thisMonth)}</Text>
-          </View>
-          <View style={styles.incomeMetricDivider} />
-          <View style={styles.incomeMetric}>
-            <Text style={styles.incomeMetricLabel}>6-month average</Text>
-            <Text style={styles.incomeMetricValue}>{formatMoney(swpIncome.monthlyAverage)}</Text>
-          </View>
-        </View>
-        <Text style={styles.incomeHint}>
-          {swpIncome.thisMonth > 0
-            ? `${swpIncome.count} SWP payout${swpIncome.count === 1 ? '' : 's'} logged this month.`
-            : 'Log actual payouts as Income → Investments → SWP Payout.'}
-        </Text>
-      </View>
-
-      <View style={[styles.incomeCard, styles.misIncomeCard]}>
-        <View style={styles.incomeHeader}>
-          <View>
-            <Text style={styles.incomeTitle}>MIS interest payouts</Text>
-            <Text style={styles.incomeSub}>Actual fixed-income interest received in your cash account</Text>
-          </View>
-          <AppIcon name="wallet" size={18} color="#0d9488" strokeWidth={2.1} />
-        </View>
-        <View style={styles.incomeMetrics}>
-          <View style={styles.incomeMetric}>
-            <Text style={styles.incomeMetricLabel}>This month</Text>
-            <Text style={[styles.incomeMetricValue, styles.misIncomeValue]}>{formatMoney(misIncome.thisMonth)}</Text>
-          </View>
-          <View style={styles.incomeMetricDivider} />
-          <View style={styles.incomeMetric}>
-            <Text style={styles.incomeMetricLabel}>6-month average</Text>
-            <Text style={[styles.incomeMetricValue, styles.misIncomeValue]}>{formatMoney(misIncome.monthlyAverage)}</Text>
-          </View>
-        </View>
-        <Text style={styles.incomeHint}>
-          {misIncome.thisMonth > 0
-            ? `${misIncome.count} MIS interest payout${misIncome.count === 1 ? '' : 's'} logged this month.`
-            : 'Log actual interest as Income → Investments → MIS Interest Payout.'}
-        </Text>
-      </View>
-
-      {/* Per-broker cards */}
-      <Text style={styles.sectionTitle}>By broker</Text>
-      {brokerCards.map((b) => (
-        <View
-          key={b.broker}
-          style={[styles.brokerCard, { borderLeftColor: brokerColor(b.broker) }]}
-        >
-          <View style={styles.brokerHead}>
-            <View style={styles.brokerNameRow}>
-              <BrokerDot id={b.broker} />
-              <Text style={styles.brokerName}>{brokerLabel(b.broker)}</Text>
-              <StatusBadge
-                status={importedBrokerIds.has(b.broker) ? 'synced' : undefined}
-                label={importedBrokerIds.has(b.broker) ? undefined : 'Manual'}
-                tone="neutral"
-                icon="edit"
-              />
+        <View style={styles.tiles}>
+          {brokerCards.map((b) => (
+            <View key={b.broker} style={styles.tile}>
+              <Text style={styles.small} numberOfLines={1}>{brokerLabel(b.broker)}</Text>
+              <Text style={styles.tileValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+                {formatMoneyDisplay(b.value, baseCurrency)}
+              </Text>
+              <Text style={[styles.tilePnl, { color: b.pnl >= 0 ? themeColors.accent.income : themeColors.accent.expense }]}>
+                {renderMoneyChange(b.pnl)}
+              </Text>
+              <Text style={styles.small}>
+                {b.count} holding{b.count === 1 ? '' : 's'}
+                {b.importedAt ? ` · Imported ${formatShortDate(b.importedAt)}` : ' · Manual'}
+              </Text>
             </View>
-            <Text style={styles.brokerValue}>{formatMoney(b.value)}</Text>
-          </View>
-          <View style={styles.brokerSubRow}>
-            <Text style={styles.brokerMeta}>
-              {b.count} holding{b.count === 1 ? '' : 's'}
-              {b.importedAt ? ` · Imported ${formatDate(b.importedAt)}` : ' · Entered manually'}
-            </Text>
-            <Text
-              style={[
-                styles.brokerPnl,
-                { color: b.pnl >= 0 ? themeColors.accent.income : themeColors.accent.expense },
-              ]}
-            >
-              {b.pnl >= 0 ? '+' : '−'}{formatMoney(Math.abs(b.pnl))}
-            </Text>
-          </View>
+          ))}
         </View>
-      ))}
-
-      {/* Reconciliation: logged transactions vs holdings cost per broker.
-          Hidden until there's at least one broker to compare — otherwise
-          it would be a lone header with no rows on a fresh install. */}
-      {reconciliation.length > 0 && (
-        <>
-          <Text style={styles.sectionTitle}>Imported portfolio checks</Text>
-          <Text style={styles.sectionSub}>
-            Only brokers using imports appear here. Manual-only portfolios do not require reconciliation.
-          </Text>
-          {reconciliation.map((r) => {
-            const absDelta = Math.abs(r.delta);
-            // Threshold tiers — small rounding noise (< ₹500) is
-            // basically nothing, medium gaps (< 5 %) are worth a
-            // gentle yellow tint, and everything else is a red
-            // "check this" nudge. Percentages are relative to the
-            // larger side so a small holding + no logs still flags.
-            const denom = Math.max(r.syncedLogged, r.trackedCost, 1);
-            const pct = absDelta / denom;
-            const tier = absDelta < 500 ? 'ok'
-                       : pct < 0.05 ? 'warn'
-                       : 'alert';
-            const pendingSync = tier === 'ok' && r.pendingCount > 0;
-            const tint = tier === 'ok'    ? themeColors.accent.income
-                       : tier === 'warn'  ? themeColors.accent.warning
-                       : themeColors.accent.expense;
-            return (
-              <View
-                key={r.broker}
-                style={[styles.reconCard, { borderLeftColor: brokerColor(r.broker) }]}
-              >
-                <View style={styles.reconHead}>
-                  <View style={styles.brokerNameRow}>
-                    <BrokerDot id={r.broker} />
-                    <Text style={styles.brokerName}>{brokerLabel(r.broker)}</Text>
-                  </View>
-                  <StatusBadge status={pendingSync ? 'pending_sync' : tier === 'ok' ? 'reconciled' : 'needs_review'} />
-                </View>
-                <Text style={styles.reconExplanation}>
-                  {pendingSync
-                    ? `${r.pendingCount} investment transaction${r.pendingCount === 1 ? '' : 's'} added after the last holdings import.`
-                    : tier === 'ok'
-                      ? `Matched against holdings imported ${formatDate(r.importedAt) || 'recently'}.`
-                      : `This difference remains within transactions dated on or before the latest holdings import${r.importedAt ? ` (${formatDate(r.importedAt)})` : ''}.`}
-                </Text>
-                <View style={styles.reconRow}>
-                  <Text style={styles.reconLabel}>Logged total</Text>
-                  <Text style={styles.reconValue}>
-                    {formatMoney(r.logged)}
-                    {r.loggedCount > 0
-                      ? `  ·  ${r.loggedCount} tx`
-                      : '  ·  no transactions'}
-                  </Text>
-                </View>
-                {r.pendingCount > 0 && (
-                  <View style={styles.reconRow}>
-                    <Text style={styles.reconLabel}>Awaiting import</Text>
-                    <Text style={styles.reconValue}>{formatMoney(r.pendingLogged)} · {r.pendingCount} tx</Text>
-                  </View>
-                )}
-                <View style={styles.reconRow}>
-                  <Text style={styles.reconLabel}>Post-tracking cost</Text>
-                  <Text style={styles.reconValue}>
-                    {r.holdingCount > 0
-                      ? `${formatMoney(r.trackedCost)}  ·  ${r.holdingCount} holding${r.holdingCount === 1 ? '' : 's'}`
-                      : 'no holdings imported'}
-                  </Text>
-                </View>
-                {r.openingCost > 0 ? (
-                  <View style={styles.reconRow}>
-                    <Text style={styles.reconLabel}>Opening cost</Text>
-                    <Text style={styles.reconValue}>{formatMoney(r.openingCost)} · Historical</Text>
-                  </View>
-                ) : null}
-                {absDelta >= 1 && (
-                  <View style={styles.reconRow}>
-                    <Text style={styles.reconLabel}>Gap</Text>
-                    <Text style={[styles.reconValue, { color: tint, fontWeight: '700' }]}>
-                      {r.delta >= 0 ? '+' : '−'}{formatMoney(absDelta)}
-                      {' '}
-                      <Text style={styles.reconHint}>
-                        ({r.delta >= 0 ? 'logged more than holdings' : 'logged less than holdings'})
-                      </Text>
-                    </Text>
-                  </View>
-                )}
-                {r.pendingCount > 0 && (
-                  <TouchableOpacity
-                    onPress={() => navigation.navigate('ImportHoldings')}
-                    style={styles.reconAction}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Import latest holdings for ${brokerLabel(r.broker)}`}
-                  >
-                    <AppIcon name="download" size={14} color={styles.reconActionText.color} strokeWidth={2.4} />
-                    <Text style={styles.reconActionText}>Import latest holdings</Text>
-                  </TouchableOpacity>
-                )}
-                {(r.delta < -0.01 || (r.loggedCount === 0 && r.holdingCount > 0)) && (
-                  <TouchableOpacity
-                    onPress={() => logMissingInvestment(r.broker)}
-                    style={styles.reconAction}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Log missing investment for ${brokerLabel(r.broker)}`}
-                  >
-                    <AppIcon name="plus" size={14} color={styles.reconActionText.color} strokeWidth={2.4} />
-                    <Text style={styles.reconActionText}>Log missing investment</Text>
-                  </TouchableOpacity>
-                )}
-                {!pendingSync && tier !== 'ok' && (
-                  <TouchableOpacity
-                    onPress={() => navigation.navigate('InvestmentsHome')}
-                    style={styles.reconAction}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Review investment transactions for ${brokerLabel(r.broker)}`}
-                  >
-                    <AppIcon name="search" size={14} color={styles.reconActionText.color} strokeWidth={2.4} />
-                    <Text style={styles.reconActionText}>Review transactions</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            );
-          })}
-        </>
-      )}
+      </View>
 
       {/* Holdings list */}
-      <Text style={styles.sectionTitle}>All holdings</Text>
-      <View style={styles.listCard}>
-        {sortedHoldings.map((h, i) => {
-          const pnlPositive = (h.pnl || 0) >= 0;
-          const { primary: holdingLabel, secondary: holdingSymbolHint } = instrumentDisplayLabel(h);
-          return (
+      <View>
+        <View style={styles.sectionHead}>
+          <Text style={styles.sectionLabel}>All holdings</Text>
+          <TouchableOpacity onPress={() => openInvestmentEntry()} hitSlop={8} accessibilityRole="button" accessibilityLabel="Add investment">
+            <Text style={styles.link}>Add</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={styles.card}>
+          {shownHoldings.map((h, i) => {
+            const pnlPositive = (h.pnl || 0) >= 0;
+            const invested = Number(h.investedValue) || 0;
+            const pnlPct = invested > 0 ? ((Number(h.pnl) || 0) / invested) * 100 : null;
+            const { primary: holdingLabel } = instrumentDisplayLabel(h);
+            return (
+              <TouchableOpacity
+                key={`${h.broker}-${h.symbol}-${i}`}
+                style={[styles.row, i > 0 && styles.rowDivider]}
+                activeOpacity={0.7}
+                onPress={() => setDetailHolding(h)}
+                accessibilityRole="button"
+                accessibilityLabel={`${holdingLabel} details`}
+              >
+                <View style={styles.flexCopy}>
+                  <View style={styles.nameRow}>
+                    <Text style={styles.name} numberOfLines={1}>{holdingLabel}</Text>
+                    {String(h.source).startsWith('opening') ? <StatusBadge status="historical" /> : null}
+                  </View>
+                  <Text style={styles.small} numberOfLines={1}>{h.quantity} units · {brokerLabel(h.broker)}</Text>
+                </View>
+                <View style={styles.holdingRight}>
+                  <Text style={styles.holdingValue}>{formatMoneyDisplay(h.currentValue, baseCurrency)}</Text>
+                  <Text style={[styles.holdingPnl, { color: pnlPositive ? themeColors.accent.income : themeColors.accent.expense }]}>
+                    {pnlPct != null
+                      ? `${pnlPositive ? '+' : '−'}${Math.abs(pnlPct).toFixed(1)}%`
+                      : renderMoneyChange(Number(h.pnl) || 0)}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+          {sortedHoldings.length > HOLDINGS_PREVIEW ? (
             <TouchableOpacity
-              key={`${h.broker}-${h.symbol}-${i}`}
-              style={[styles.holdingRow, i > 0 && styles.holdingRowBorder]}
-              activeOpacity={0.7}
-              onPress={() =>
-                navigation.navigate('More', {
-                  screen: 'FundamentalAnalysis',
-                  params: { symbol: h.symbol },
-                })
-              }
+              style={[styles.row, styles.rowDivider]}
+              onPress={() => setShowAllHoldings((v) => !v)}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showAllHoldings }}
             >
-              <View style={styles.holdingLeft}>
-                <View style={styles.holdingSymbolRow}>
-                  <Text style={styles.holdingSymbol} numberOfLines={1}>{holdingLabel}</Text>
-                  {String(h.source).startsWith('opening') ? <StatusBadge status="historical" /> : null}
-                </View>
-                {holdingSymbolHint ? (
-                  <Text style={styles.holdingNameHint} numberOfLines={1}>{holdingSymbolHint}</Text>
-                ) : null}
-                {h.dayChangePct != null && (
-                  <Text style={[styles.holdingPnl, { color: h.dayChangePct >= 0 ? themeColors.accent.income : themeColors.accent.expense }]}>
-                    Today {h.dayChangePct >= 0 ? '+' : ''}{Number(h.dayChangePct).toFixed(2)}%
-                  </Text>
-                )}
-                <View style={styles.holdingMetaRow}>
-                  <BrokerDot id={h.broker} size={7} />
-                  <Text style={styles.holdingMeta}>
-                    {h.quantity} × {formatPrice(h.currentPrice)} · Avg buy {formatPrice(h.avgCost)}
-                  </Text>
-                </View>
-              </View>
-              <View style={styles.holdingRight}>
-                <Text style={styles.holdingValue}>{formatMoney(h.currentValue)}</Text>
-                <Text
-                  style={[
-                    styles.holdingPnl,
-                    { color: pnlPositive ? themeColors.accent.income : themeColors.accent.expense },
-                  ]}
-                >
-                  {pnlPositive ? '+' : '−'}{formatMoney(Math.abs(h.pnl || 0))}
-                </Text>
-              </View>
+              <Text style={styles.link}>
+                {showAllHoldings ? 'Show fewer' : `See all ${sortedHoldings.length} holdings`}
+              </Text>
             </TouchableOpacity>
-          );
-        })}
+          ) : null}
+        </View>
       </View>
 
-      {/* Actions */}
-      <TouchableOpacity
-        style={styles.primaryButton}
-        onPress={() => navigation.navigate('ImportHoldings')}
-      >
-        <Text style={styles.primaryButtonText}>Import / Re-sync broker (optional)</Text>
-      </TouchableOpacity>
-      <TouchableOpacity style={styles.dangerButton} onPress={handleClearAll}>
-        <Text style={styles.dangerButtonText}>Clear all holdings</Text>
+      {/* Reconciliation: logged transactions vs holdings cost per broker. */}
+      {hasChecks ? (
+        <View style={styles.checks}>
+          <TouchableOpacity
+            style={[styles.card, styles.row]}
+            onPress={() => setChecksOpen((v) => !v)}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: checksOpen }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: checksNeedAttention ? themeColors.state.warningSurface : themeColors.state.successSurface }]}>
+              <AppIcon
+                name={checksNeedAttention ? 'alert-triangle' : 'check'}
+                size={20}
+                color={checksNeedAttention ? themeColors.state.warningSurfaceText : themeColors.accent.income}
+              />
+            </View>
+            <View style={styles.flexCopy}>
+              <Text style={styles.name}>Imported portfolio checks</Text>
+              <Text style={styles.small}>{checksSummary}</Text>
+            </View>
+            <AppIcon name={checksOpen ? 'chevron-down' : 'chevron-right'} size={20} color={themeColors.text.muted} />
+          </TouchableOpacity>
+
+          {checksOpen ? (
+            <>
+              {unpricedHoldings.length > 0 ? (
+                <View style={[styles.card, styles.reconCard]}>
+                  <Text style={styles.name}>No live price</Text>
+                  <Text style={styles.small}>
+                    {unpricedHoldings.map((h) => instrumentDisplayLabel(h).primary).join(', ')}. Valued at cost until a price is found.
+                  </Text>
+                </View>
+              ) : null}
+              {reconciliation.length > 0 ? (
+                <Text style={styles.small}>
+                  Only brokers using imports appear here. Manual-only portfolios do not require reconciliation.
+                </Text>
+              ) : null}
+              {reconciliation.map((r) => {
+                const absDelta = Math.abs(r.delta);
+                const tier = reconTier(r);
+                const pendingSync = tier === 'ok' && r.pendingCount > 0;
+                const tint = tier === 'ok'    ? themeColors.accent.income
+                           : tier === 'warn'  ? themeColors.state.warningSurfaceText
+                           : themeColors.accent.expense;
+                return (
+                  <View key={r.broker} style={[styles.card, styles.reconCard]}>
+                    <View style={styles.reconHead}>
+                      <Text style={[styles.name, styles.flexCopy]} numberOfLines={1}>{brokerLabel(r.broker)}</Text>
+                      <StatusBadge status={pendingSync ? 'pending_sync' : tier === 'ok' ? 'reconciled' : 'needs_review'} />
+                    </View>
+                    <Text style={styles.small}>
+                      {pendingSync
+                        ? `${r.pendingCount} investment transaction${r.pendingCount === 1 ? '' : 's'} added after the last holdings import.`
+                        : tier === 'ok'
+                          ? `Matched against holdings imported ${formatDate(r.importedAt) || 'recently'}.`
+                          : `This difference remains within transactions dated on or before the latest holdings import${r.importedAt ? ` (${formatDate(r.importedAt)})` : ''}.`}
+                    </Text>
+                    <View style={styles.reconRow}>
+                      <Text style={styles.reconLabel}>Logged total</Text>
+                      <Text style={styles.reconValue}>
+                        {formatMoney(r.logged)}
+                        {r.loggedCount > 0
+                          ? `  ·  ${r.loggedCount} tx`
+                          : '  ·  no transactions'}
+                      </Text>
+                    </View>
+                    {r.pendingCount > 0 && (
+                      <View style={styles.reconRow}>
+                        <Text style={styles.reconLabel}>Awaiting import</Text>
+                        <Text style={styles.reconValue}>{formatMoney(r.pendingLogged)} · {r.pendingCount} tx</Text>
+                      </View>
+                    )}
+                    <View style={styles.reconRow}>
+                      <Text style={styles.reconLabel}>Post-tracking cost</Text>
+                      <Text style={styles.reconValue}>
+                        {r.holdingCount > 0
+                          ? `${formatMoney(r.trackedCost)}  ·  ${r.holdingCount} holding${r.holdingCount === 1 ? '' : 's'}`
+                          : 'no holdings imported'}
+                      </Text>
+                    </View>
+                    {r.openingCost > 0 ? (
+                      <View style={styles.reconRow}>
+                        <Text style={styles.reconLabel}>Opening cost</Text>
+                        <Text style={styles.reconValue}>{formatMoney(r.openingCost)} · Historical</Text>
+                      </View>
+                    ) : null}
+                    {absDelta >= 1 && (
+                      <View style={styles.reconRow}>
+                        <Text style={styles.reconLabel}>Gap</Text>
+                        <Text style={[styles.reconValue, { color: tint, fontWeight: '700' }]}>
+                          {r.delta >= 0 ? '+' : '−'}{formatMoney(absDelta)}
+                          {' '}
+                          <Text style={styles.reconHint}>
+                            ({r.delta >= 0 ? 'logged more than holdings' : 'logged less than holdings'})
+                          </Text>
+                        </Text>
+                      </View>
+                    )}
+                    {r.pendingCount > 0 && (
+                      <TouchableOpacity
+                        onPress={() => navigation.navigate('ImportHoldings')}
+                        style={styles.reconAction}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Import latest holdings for ${brokerLabel(r.broker)}`}
+                      >
+                        <AppIcon name="download" size={14} color={themeColors.accent.primary} strokeWidth={2.4} />
+                        <Text style={styles.reconActionText}>Import latest holdings</Text>
+                      </TouchableOpacity>
+                    )}
+                    {(r.delta < -0.01 || (r.loggedCount === 0 && r.holdingCount > 0)) && (
+                      <TouchableOpacity
+                        onPress={() => logMissingInvestment(r.broker)}
+                        style={styles.reconAction}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Log missing investment for ${brokerLabel(r.broker)}`}
+                      >
+                        <AppIcon name="plus" size={14} color={themeColors.accent.primary} strokeWidth={2.4} />
+                        <Text style={styles.reconActionText}>Log missing investment</Text>
+                      </TouchableOpacity>
+                    )}
+                    {!pendingSync && tier !== 'ok' && (
+                      <TouchableOpacity
+                        onPress={() => navigation.navigate('InvestmentsHome')}
+                        style={styles.reconAction}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Review investment transactions for ${brokerLabel(r.broker)}`}
+                      >
+                        <AppIcon name="search" size={14} color={themeColors.accent.primary} strokeWidth={2.4} />
+                        <Text style={styles.reconActionText}>Review transactions</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                );
+              })}
+            </>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Actual payouts. Log them as Income → Investments; do not use negative
+          investment entries because investments represent cash contributed. */}
+      <View>
+        <Text style={[styles.sectionLabel, styles.labelGap]}>Payouts this month</Text>
+        <View style={styles.card}>
+          {payouts.map((p, i) => (
+            <View key={p.key} style={[styles.row, i > 0 && styles.rowDivider]}>
+              <View style={styles.flexCopy}>
+                <Text style={styles.name}>{p.title}</Text>
+                <Text style={styles.small}>
+                  {p.data.thisMonth > 0
+                    ? `${p.data.count} logged · 6-month average ${formatMoneyDisplay(p.data.monthlyAverage, baseCurrency)}`
+                    : `Log actual payouts as ${p.hint}`}
+                </Text>
+              </View>
+              <Text style={styles.holdingValue}>{formatMoneyDisplay(p.data.thisMonth, baseCurrency)}</Text>
+            </View>
+          ))}
+        </View>
+      </View>
+
+      <TouchableOpacity style={styles.clearAll} onPress={handleClearAll} accessibilityRole="button">
+        <Text style={styles.clearAllText}>Clear all holdings</Text>
       </TouchableOpacity>
 
-      <Text style={styles.footer}>
-        Tap Refresh for live Yahoo quotes (delayed). Tap a holding for fundamental analysis.
-        {pricesUpdatedAt ? ` Last refresh ${formatDateTime(pricesUpdatedAt)}.` : ''}
-      </Text>
+      <ScreenHelpIntro
+        title="About this page"
+        subtitle="Market value of stocks and MFs — cash already left via investment logs. Live prices are delayed Yahoo quotes."
+        help={HELP_PORTFOLIO}
+      />
     </ScrollView>
+
+    {detail ? (
+      <Modal visible transparent animationType="slide" statusBarTranslucent onRequestClose={closeDetail}>
+        <KeyboardAvoidingView style={styles.sheetWrap} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <Pressable style={styles.sheetBackdrop} onPress={closeDetail} accessibilityRole="button" accessibilityLabel="Close" />
+          <View style={[styles.sheet, sheetPad]}>
+            <View style={styles.sheetHandle} />
+            <Text style={styles.sheetTitle} numberOfLines={2}>{instrumentDisplayLabel(detail).primary}</Text>
+            <Text style={[styles.small, styles.sheetSub]}>
+              {[instrumentDisplayLabel(detail).secondary, brokerLabel(detail.broker)].filter(Boolean).join(' · ')}
+            </Text>
+            {editing ? (
+              <View style={styles.editor}>
+                <Text style={styles.fieldLabel}>Display name</Text>
+                <TextInput
+                  style={styles.input}
+                  value={draftName}
+                  onChangeText={setDraftName}
+                  placeholder={detail.sourceName || detail.name || detail.symbol}
+                  placeholderTextColor={themeColors.text.muted}
+                  accessibilityLabel="Display name"
+                  returnKeyType="done"
+                />
+                <Text style={styles.small}>
+                  {`Leave empty to use the name from ${detail.source === 'transactions' ? 'your entry' : 'Yahoo Finance or the import'}.`}
+                </Text>
+
+                <Text style={[styles.fieldLabel, styles.fieldGap]}>Price source</Text>
+                <View style={styles.segment} accessibilityRole="radiogroup">
+                  {[
+                    { id: 'live', label: 'Live', hint: 'Yahoo / AMFI' },
+                    { id: 'manual', label: 'Manual', hint: 'Your price' },
+                  ].map((opt) => {
+                    const on = draftMode === opt.id;
+                    return (
+                      <TouchableOpacity
+                        key={opt.id}
+                        style={[styles.segmentItem, on && styles.segmentItemOn]}
+                        onPress={() => setDraftMode(opt.id)}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected: on }}
+                      >
+                        <Text style={[styles.segmentText, on && styles.segmentTextOn]}>{opt.label}</Text>
+                        <Text style={[styles.segmentHint, on && styles.segmentTextOn]}>{opt.hint}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                {draftMode === 'manual' ? (
+                  <>
+                    <Text style={[styles.fieldLabel, styles.fieldGap]}>Price per unit (₹)</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={draftPrice}
+                      onChangeText={setDraftPrice}
+                      keyboardType="decimal-pad"
+                      placeholder="0.00"
+                      placeholderTextColor={themeColors.text.muted}
+                      accessibilityLabel="Manual price per unit"
+                    />
+                    <Text style={styles.small}>Refresh prices skips this holding. Update the price here whenever you like.</Text>
+                  </>
+                ) : null}
+                <View style={styles.editActions}>
+                  <View style={styles.flexCopy}>
+                    <AppButton label="Cancel" variant="secondary" onPress={() => setEditing(false)} />
+                  </View>
+                  <View style={styles.flexCopy}>
+                    <AppButton label="Save" onPress={saveEditing} />
+                  </View>
+                </View>
+              </View>
+            ) : (
+              <>
+                {[
+                  ['Units', String(detail.quantity)],
+                  ['Current price', formatPrice(detail.currentPrice)],
+                  ['Price source', detail.priceSource === 'manual'
+                    ? `Manual${detail.priceUpdatedAt ? ` · set ${formatDateTime(detail.priceUpdatedAt)}` : ''}`
+                    : detail.priceSource === 'cost'
+                      ? 'Live · not priced yet (shown at cost)'
+                      : `Live${pricesUpdatedAt ? ` · refreshed ${formatDateTime(pricesUpdatedAt)}` : ''}`],
+                  ['Avg buy', formatPrice(detail.avgCost)],
+                  ['Invested', formatMoney(detail.investedValue)],
+                  ['Current value', formatMoney(detail.currentValue)],
+                  ['Gain or loss', `${(detail.pnl || 0) >= 0 ? '+' : '−'}${formatMoney(Math.abs(detail.pnl || 0))}`],
+                  ...(detail.dayChangePct != null
+                    ? [['Today', `${detail.dayChangePct >= 0 ? '+' : ''}${Number(detail.dayChangePct).toFixed(2)}%`]]
+                    : []),
+                ].map(([label, value]) => (
+                  <View key={label} style={styles.reconRow}>
+                    <Text style={styles.reconLabel}>{label}</Text>
+                    <Text style={styles.reconValue}>{value}</Text>
+                  </View>
+                ))}
+                <View style={[styles.sheetAction, styles.editActions]}>
+                  <View style={styles.flexCopy}>
+                    <AppButton label="Edit name & price" variant="secondary" onPress={startEditing} />
+                  </View>
+                  <View style={styles.flexCopy}>
+                    <AppButton
+                      label="Fundamentals"
+                      onPress={() => {
+                        const { symbol } = detail;
+                        closeDetail();
+                        navigation.navigate('FundamentalAnalysis', { symbol });
+                      }}
+                    />
+                  </View>
+                </View>
+              </>
+            )}
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+    ) : null}
+    </>
   );
 }
 
 const makeStyles = (c) => ({
   screen:    { flex: 1, backgroundColor: c.bg.canvas },
-  container: { padding: 16, paddingBottom: 40 },
+  container: { padding: 16, paddingTop: 4, paddingBottom: 40, gap: 16 },
+  flexCopy:  { flex: 1, minWidth: 0 },
 
   // ---- Empty state ----
   emptyScreen: {
@@ -903,253 +1049,146 @@ const makeStyles = (c) => ({
     padding: 16,
     paddingBottom: 40,
   },
-  emptyBodyWrap: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 32,
-    paddingHorizontal: 16,
-  },
-  emptyEmoji: { marginBottom: 16 },
-  emptyTitle: { fontSize: 20, fontWeight: '700', color: c.text.primary, marginBottom: 8 },
-  emptyBody:  {
-    fontSize: 14, color: c.text.secondary, textAlign: 'center',
-    lineHeight: 20, marginBottom: 24,
-  },
 
-  // ---- Hero card ----
-  heroCard: {
+  // ---- Shared ----
+  card: {
+    backgroundColor: c.bg.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14 },
+  rowDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  sectionLabel: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', color: c.text.muted },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 },
+  labelGap: { marginBottom: 8 },
+  link: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
+  name: { fontSize: 15, fontWeight: '600', color: c.text.primary, flexShrink: 1 },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  small: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  pill: { borderRadius: radii.pill, paddingHorizontal: 9, paddingVertical: 3 },
+  pillText: { fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  tileIcon: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+
+  // ---- Summary ----
+  summaryCard: { padding: 16, gap: 12 },
+  heroValue: { fontSize: 34, lineHeight: 38, fontWeight: '800', letterSpacing: -1, color: c.text.primary, fontVariant: ['tabular-nums'] },
+  heroPnlRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+
+  // ---- Broker tiles ----
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  tile: {
+    flexGrow: 1,
+    flexBasis: '45%',
+    minWidth: 0,
     backgroundColor: c.bg.surface,
     borderRadius: 16,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    padding: 18,
-    marginBottom: 16,
-  },
-  balanceBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: c.bg.surface,
-    borderRadius: 14,
-    padding: 16,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    gap: 12,
-  },
-  marketBanner: {
-    marginBottom: 16,
-    borderColor: c.accent.cyan + '40',
-  },
-  balanceBannerBody: { flex: 1 },
-  balanceBannerTitle: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: c.text.primary,
-  },
-  balanceBannerSub: {
-    fontSize: 12,
-    color: c.text.secondary,
-    marginTop: 2,
-    lineHeight: 16,
-  },
-  heroTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  heroLabel: { color: c.text.secondary, fontSize: 11, fontWeight: '600', letterSpacing: 0.8, textTransform: 'uppercase' },
-  refreshBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: c.bg.surfaceAlt,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    minWidth: 96,
-    justifyContent: 'center',
-  },
-  refreshBtnDisabled: { opacity: 0.7 },
-  refreshBtnText: { color: c.text.primary, fontSize: 12, fontWeight: '700' },
-  heroValue: { ...moneyText.hero, color: c.text.primary, marginTop: 6 },
-  heroPnlRow: { flexDirection: 'row', marginTop: 10 },
-  heroPnlPill: {
-    flexDirection: 'row', alignItems: 'center',
-    paddingHorizontal: 12, paddingVertical: 6,
-    borderRadius: 999,
-  },
-  heroPnl:    { fontSize: 14, fontWeight: '700', marginRight: 8 },
-  heroPnlPct: { fontSize: 12, fontWeight: '700' },
-  heroSub:    { color: c.text.secondary, fontSize: 12, marginTop: 10 },
-  heroLive:   { color: c.text.secondary, fontSize: 11, marginTop: 4, fontWeight: '500' },
-  quickActionsRow: { flexDirection: 'row', gap: 10, marginBottom: 16 },
-  quickAction: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
     paddingVertical: 12,
-    borderRadius: 12,
-    backgroundColor: c.bg.surface,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
+    paddingHorizontal: 14,
   },
-  quickActionText: { color: c.text.primary, fontSize: 12, fontWeight: '700' },
+  tileValue: { fontSize: 18, fontWeight: '800', letterSpacing: -0.4, color: c.text.primary, marginTop: 2, fontVariant: ['tabular-nums'] },
+  tilePnl: { fontSize: 12.5, fontWeight: '700', marginTop: 2, fontVariant: ['tabular-nums'] },
 
-  incomeCard: {
-    backgroundColor: c.bg.surface,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  misIncomeCard: {},
-  incomeHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  incomeTitle: { fontSize: 15, fontWeight: '700', color: c.text.primary },
-  incomeSub: { fontSize: 11, color: c.text.secondary, marginTop: 2 },
-  incomeMetrics: { flexDirection: 'row', marginTop: 14 },
-  incomeMetric: { flex: 1 },
-  incomeMetricLabel: { fontSize: 10, fontWeight: '700', color: c.text.muted, textTransform: 'uppercase', letterSpacing: 0.4 },
-  incomeMetricValue: { fontSize: 17, fontWeight: '800', color: c.accent.income, marginTop: 3 },
-  misIncomeValue: { color: '#0d9488' },
-  incomeMetricDivider: { width: 1, backgroundColor: c.border.subtle, marginHorizontal: 12 },
-  incomeHint: { fontSize: 11, lineHeight: 16, color: c.text.secondary, marginTop: 12 },
+  // ---- Holdings ----
+  holdingRight: { alignItems: 'flex-end' },
+  holdingValue: { fontSize: 15, fontWeight: '700', color: c.text.primary, fontVariant: ['tabular-nums'] },
+  holdingPnl:   { fontSize: 12.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
 
-  // ---- Section titles ----
-  sectionTitle: {
-    fontSize: 12, fontWeight: '700', color: c.text.secondary,
-    textTransform: 'uppercase', letterSpacing: 0.5,
-    marginTop: 8, marginBottom: 8,
-  },
-
-  // ---- Broker cards ----
-  brokerCard: {
-    backgroundColor: c.bg.surface,
-    borderLeftWidth: 4,
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 10,
-  },
-  brokerHead: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-  },
-  brokerName:  { fontSize: 15, fontWeight: '700', color: c.text.primary },
-  brokerNameRow: { flexDirection: 'row', alignItems: 'center' },
-  brokerValue: { fontSize: 15, fontWeight: '700', color: c.text.primary },
-  brokerSubRow: {
-    flexDirection: 'row', justifyContent: 'space-between',
-    marginTop: 4, alignItems: 'center',
-  },
-  brokerMeta: { fontSize: 12, color: c.text.secondary },
-  brokerPnl:  { fontSize: 13, fontWeight: '700' },
-
-  // ---- Reconciliation cards (per-broker: logged vs holdings cost) ----
-  sectionSub: { fontSize: 12, color: c.text.secondary, marginTop: -4, marginBottom: 10 },
-  reconExplanation: { fontSize: 11, lineHeight: 16, color: c.text.secondary, marginBottom: 8 },
-  reconCard: {
-    backgroundColor: c.bg.surface,
-    borderLeftWidth: 4,
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 10,
-  },
-  reconHead: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    marginBottom: 8,
-  },
-  reconChip: {
-    paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999,
-  },
-  reconChipText: {
-    fontSize: 11, color: c.text.onHero, fontWeight: '700', letterSpacing: 0.3,
-  },
+  // ---- Reconciliation (per-broker: logged vs holdings cost) ----
+  checks: { gap: 10 },
+  reconCard: { padding: 14, gap: 4 },
+  reconHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 2 },
   reconRow: {
     flexDirection: 'row', justifyContent: 'space-between',
-    marginTop: 4, alignItems: 'baseline',
+    marginTop: 4, alignItems: 'baseline', gap: 12,
   },
-  reconLabel: { fontSize: 12, color: c.text.secondary, fontWeight: '600' },
-  reconValue: { fontSize: 13, color: c.text.primary, fontWeight: '600', flexShrink: 1, textAlign: 'right' },
-  reconHint:  { fontSize: 11, color: c.text.secondary, fontWeight: '500' },
+  reconLabel: { fontSize: 12.5, color: c.text.secondary },
+  reconValue: { fontSize: 13, color: c.text.primary, fontWeight: '600', flexShrink: 1, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  reconHint:  { fontSize: 12, color: c.text.secondary, fontWeight: '500' },
   reconAction: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    marginTop: 10,
-    paddingVertical: 10,
-    borderRadius: 10,
-    backgroundColor: c.accent.primary + '14',
-    borderWidth: 1,
-    borderColor: c.accent.primary + '33',
-  },
-  reconActionText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.accent.primary,
-  },
-
-  // ---- Holdings list ----
-  listCard: {
-    backgroundColor: c.bg.surface,
+    marginTop: 8,
+    minHeight: 42,
     borderRadius: 14,
-    paddingHorizontal: 14,
-    marginBottom: 16,
+    backgroundColor: c.accent.primarySoft,
   },
-  holdingRow: {
-    flexDirection: 'row', paddingVertical: 12,
-    alignItems: 'center', justifyContent: 'space-between',
-  },
-  holdingRowBorder: { borderTopWidth: 1, borderTopColor: c.border.subtle },
-  holdingLeft:   { flex: 1 },
-  holdingSymbolRow: { flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' },
-  holdingSymbol: { fontSize: 14, fontWeight: '700', color: c.text.primary, flexShrink: 1 },
-  holdingNameHint: { fontSize: 12, color: c.text.secondary, marginTop: 2 },
-  holdingMeta:   { fontSize: 12, color: c.text.secondary },
-  holdingMetaRow: { flexDirection: 'row', alignItems: 'center', marginTop: 2 },
-  holdingRight:  { alignItems: 'flex-end' },
-  holdingValue:  { fontSize: 14, fontWeight: '700', color: c.text.primary },
-  holdingPnl:    { fontSize: 12, fontWeight: '600', marginTop: 2 },
+  reconActionText: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
 
-  // ---- Buttons ----
+  // ---- Clear / buttons ----
+  clearAll: { alignSelf: 'center', paddingVertical: 8, paddingHorizontal: 12 },
+  clearAllText: { color: c.state.errorText, fontSize: 13, fontWeight: '600' },
   primaryButton: {
-    backgroundColor: '#2563eb',
-    borderRadius: 12,
-    paddingVertical: 14,
+    backgroundColor: c.accent.primary,
+    borderRadius: 16,
+    minHeight: 54,
+    justifyContent: 'center',
     alignItems: 'center',
     marginTop: 8,
+    alignSelf: 'stretch',
   },
-  primaryButtonText: { color: c.text.onHero, fontSize: 15, fontWeight: '700' },
+  primaryButtonText: { color: c.text.inverse, fontSize: 15, fontWeight: '700' },
   secondaryButton: {
     backgroundColor: c.bg.surface,
     borderWidth: 1,
-    borderColor: c.border.strong,
-    borderRadius: 12,
-    paddingVertical: 14,
+    borderColor: c.border.subtle,
+    borderRadius: 16,
+    minHeight: 54,
+    justifyContent: 'center',
     alignItems: 'center',
     marginTop: 10,
     alignSelf: 'stretch',
   },
   secondaryButtonText: { color: c.text.primary, fontSize: 15, fontWeight: '700' },
 
-  dangerButton: {
-    backgroundColor: 'transparent',
-    borderWidth: 1,
-    borderColor: c.accent.expense + '55',
-    borderRadius: 12,
-    paddingVertical: 12,
-    alignItems: 'center',
-    marginTop: 8,
+  // ---- Holding details sheet ----
+  sheetWrap: { flex: 1, justifyContent: 'flex-end' },
+  sheetBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: c.bg.scrim },
+  sheet: {
+    backgroundColor: c.bg.surface,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 24,
   },
-  dangerButtonText: { color: c.state.errorText, fontSize: 13, fontWeight: '600' },
+  sheetHandle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: c.border.subtle, marginBottom: 14 },
+  sheetTitle: { fontSize: 22, fontWeight: '800', color: c.text.primary },
+  sheetSub: { marginTop: 2, marginBottom: 10 },
+  sheetAction: { marginTop: 16 },
 
-  footer: {
-    fontSize: 11, color: c.text.muted, textAlign: 'center',
-    marginTop: 12, fontStyle: 'italic',
+  // ---- Name & price editor ----
+  editor: { gap: 6 },
+  fieldLabel: { fontSize: 12.5, fontWeight: '700', color: c.text.secondary },
+  fieldGap: { marginTop: 10 },
+  input: {
+    minHeight: 48,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    backgroundColor: c.bg.canvas,
+    paddingHorizontal: 14,
+    fontSize: 15,
+    color: c.text.primary,
   },
+  segment: { flexDirection: 'row', gap: 8 },
+  segmentItem: {
+    flex: 1,
+    minHeight: 52,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 6,
+  },
+  segmentItemOn: { backgroundColor: c.accent.primarySoft, borderColor: c.accent.primary },
+  segmentText: { fontSize: 14, fontWeight: '700', color: c.text.primary },
+  segmentHint: { fontSize: 11.5, color: c.text.secondary },
+  segmentTextOn: { color: c.accent.primary },
+  editActions: { flexDirection: 'row', gap: 10, marginTop: 16 },
 });

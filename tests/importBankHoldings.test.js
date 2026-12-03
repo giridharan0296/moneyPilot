@@ -207,3 +207,43 @@ describe('holdings import', () => {
     assert.equal(r.holdings[0].quantity, 7);
   });
 });
+
+describe('row review data', () => {
+  it('bank statement: every row says what happens to it, with its cells', () => {
+    const { rows, mapping, headerIdx } = prepare(HDFC);
+    const first = parseBankStatement(args(rows, mapping, { firstRowNum: headerIdx + 2 }));
+    const byRow = Object.fromEntries(first.rowPreviews.map((r) => [r.rowNum, r]));
+    assert.equal(first.rowPreviews.length, rows.length);
+    assert.equal(byRow[5].status, 'ready');
+    assert.equal(byRow[5].kind, 'expense');
+    assert.equal(byRow[5].transaction.amount, 450);
+    assert.equal(byRow[6].kind, 'income');
+    assert.equal(byRow[7].status, 'skipped');
+    assert.match(byRow[7].reason, /opening or closing balance/);
+
+    // Importing the same statement again: the two real rows are duplicates.
+    const again = parseBankStatement(args(rows, mapping, {
+      firstRowNum: headerIdx + 2,
+      existingExpenses: first.expenses,
+      existingIncome: first.income,
+    }));
+    const dupes = again.rowPreviews.filter((r) => r.status === 'duplicate');
+    assert.equal(dupes.length, 2);
+    assert.equal(dupes[0].raw.narration, 'UPI-SWIGGY-1234');
+  });
+
+  it('holdings: skipped rows keep their reason and quantity cell', () => {
+    const rows = [
+      { Symbol: 'INFY', Quantity: '10', 'Average Price': '100' },
+      { Symbol: 'TCS', Quantity: 'abc', 'Average Price': '3600' },
+      { Symbol: '', Quantity: '5' },
+    ];
+    const columns = autoDetectColumns(Object.keys(rows[0]), 'zerodha');
+    const { rowPreviews } = parseHoldings({ rows, broker: 'zerodha', columns });
+    assert.deepEqual(rowPreviews.map((r) => r.status), ['ready', 'skipped', 'skipped']);
+    assert.equal(rowPreviews[0].holding.investedValue, 1000);
+    assert.match(rowPreviews[1].reason, /"abc" is not a positive number/);
+    assert.equal(rowPreviews[1].raw.symbol, 'TCS');
+    assert.match(rowPreviews[2].reason, /No symbol/);
+  });
+});

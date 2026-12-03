@@ -123,8 +123,15 @@ describe('limitMessage', () => {
     assert.doesNotMatch(msg, /this week/);
   });
 
-  it('explains that AI is a Pro feature', () => {
-    assert.match(limitMessage('ai', checkAccess('free', 'ai')), /Pro feature/);
+  it('explains AI is not in the Free plan without pointing at an upgrade', () => {
+    const msg = limitMessage('ai', checkAccess('free', 'ai'));
+    assert.match(msg, /not included in the Free plan/);
+    assert.doesNotMatch(msg, /Pro/);
+  });
+
+  it('never mentions Pro while no plan can be bought', () => {
+    assert.doesNotMatch(limitMessage('imports', checkAccess('free', 'imports', 3)), /Pro/);
+    assert.doesNotMatch(limitMessage('accounts', checkAccess('free', 'accounts', 3)), /Pro/);
   });
 });
 

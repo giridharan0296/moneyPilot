@@ -1,39 +1,44 @@
 // ----------------------------------------------------------------------------
-// Loan Planner (EMI calculator) — full loan-analysis screen.
+// Loan planner (EMI calculator) — full loan-analysis screen.
 //
 // Always visible:
+//   • Result card (EMI, principal vs interest, total)
 //   • Loan type picker
-//   • Base inputs (amount / rate / tenure / method)
-//   • Result hero (EMI + totals)
+//   • Base inputs (amount / rate / tenure / method / when it started)
 //   • Effective rate card (for flat-rate loans)
-//   • Cost breakdown bar
+//   • Paid so far (for loans already running)
+//   • "What if you pay more" (extra each month)
 //
-// Collapsible analysis sections — expand what you need:
-//   1. 💰 Processing Fee & GST
-//   2. ⚡ Prepayment Simulator (huge lever in real life)
-//   3. 🎓 Moratorium (education loans only)
-//   4. 📈 Rate Change What-If (floating rates)
-//   5. 🔄 Balance Transfer (compare with a competitor's offer)
-//   6. 📅 Year-by-year breakdown
+// Expandable what-ifs — the header's "Scenarios" link scrolls to them:
+//   1. Processing Fee & GST
+//   2. Prepayment Simulator (huge lever in real life)
+//   3. Moratorium (education loans only)
+//   4. Rate Change What-If (floating rates)
+//   5. Balance Transfer (compare with a competitor's offer)
+//   6. Year-by-year breakdown
 //
 // The screen is deliberately long but self-navigating — the collapsibles
 // keep each concern isolated. Pure math lives in ../lib/emi.js.
 // ----------------------------------------------------------------------------
 
-import { useMemo, useRef, useState, useEffect } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, useEffect } from 'react';
 import {
   ScrollView,
   View,
   Text,
   TextInput,
   TouchableOpacity,
-  KeyboardAvoidingView,
   Platform,
 } from 'react-native';
 
 import CalculatorField from '../components/CalculatorField';
-import CollapsibleSection from '../components/CollapsibleSection';
+import {
+  BigValue, CalcCard, Disclosure, FieldRow, Note, ProgressBar, SectionLabel,
+  SpacedRow, SplitBar, StatText, TextLink, formatRupeesCompact,
+} from '../components/CalculatorUi';
 import AppIcon from '../components/AppIcon';
+import SegmentedControl from '../components/SegmentedControl';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { withAlpha } from '../lib/colorAlpha';
 import {
@@ -64,17 +69,44 @@ function formatMoney(n) {
   const meta = currencyMeta(getLoanCurrency());
   return `${meta.symbol} ` + Number(n).toLocaleString(meta.locale ?? 'en', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
-function formatPct(n, digits = 2) {
-  if (!isFinite(n) || n == null) return '—';
-  return `${n.toFixed(digits)}%`;
-}
 function formatMonths(m) {
   if (!isFinite(m)) return '—';
   const y = Math.floor(m / 12);
   const rem = m % 12;
+  const years = y === 1 ? '1 yr' : `${y} yrs`;
   if (y === 0) return `${rem} mo`;
-  if (rem === 0) return `${y} yr`;
-  return `${y} yr ${rem} mo`;
+  if (rem === 0) return years;
+  return `${years} ${rem} mo`;
+}
+const monthCount = (m) => `${m} month${m === 1 ? '' : 's'}`;
+function formatTenure(m) {
+  if (m % 12 !== 0) return formatMonths(m);
+  return m === 12 ? '1 year' : `${m / 12} years`;
+}
+function formatMoneyWhole(n) {
+  if (!isFinite(n) || n == null) return '—';
+  const meta = currencyMeta(getLoanCurrency());
+  return `${meta.symbol}${Math.round(n).toLocaleString(meta.locale ?? 'en')}`;
+}
+// Lakh and crore only make sense for rupee amounts.
+function formatMoneyCompact(n) {
+  return getLoanCurrency() === 'INR' ? formatRupeesCompact(n) : formatMoneyWhole(n);
+}
+
+const METHOD_OPTIONS = [
+  { key: 'reducing', label: 'Reducing' },
+  { key: 'flat', label: 'Flat rate' },
+];
+const METHOD_HINTS = {
+  reducing: 'Interest is charged on the remaining balance.',
+  flat: 'Interest is charged on the original amount.',
+};
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function startedLabel(monthsAgo) {
+  const now = new Date();
+  const started = new Date(now.getFullYear(), now.getMonth() - monthsAgo, 1);
+  return `${MONTH_NAMES[started.getMonth()]} ${started.getFullYear()}`;
 }
 
 // Map a Loans-subsystem kind id to the corresponding calculator type id.
@@ -109,7 +141,7 @@ function formatMoneyShort(n) {
 //                (kind → type, current outstanding → amount, current rate,
 //                remaining tenure → years, method). Without a seed the form
 //                falls back to home-loan defaults as before.
-export default function EMICalculatorScreen({ route }) {
+export default function EMICalculatorScreen({ route, navigation }) {
   const styles = useThemedStyles(makeStyles);
   const colors = useThemeColors();
   const loanSeed = route?.params?.loanSeed ?? null;
@@ -134,7 +166,6 @@ export default function EMICalculatorScreen({ route }) {
       : '20',
   );
   const [method, setMethod] = useState(() => loanSeed?.method ?? 'reducing');
-  const [showSchedule, setShowSchedule] = useState(false);
 
   // Timeline — how far into the loan the user already is.
   // 0 = a fresh loan being calculated today. > 0 = an existing loan.
@@ -239,13 +270,27 @@ export default function EMICalculatorScreen({ route }) {
   const principalPct = result
     ? (result.principal / result.totalPayment) * 100
     : 50;
+  const elapsedMonths = Math.floor(Number(monthsElapsed) || 0);
+
+  // The header's "Scenarios" link jumps to the what-ifs further down the page.
+  const scrollRef = useRef(null);
+  const whatIfsY = useRef(0);
+  useLayoutEffect(() => {
+    navigation?.setOptions?.({
+      headerRight: () => (
+        <TextLink
+          label="Scenarios"
+          style={styles.headerLink}
+          onPress={() => scrollRef.current?.scrollTo({ y: Math.max(0, whatIfsY.current - 8), animated: true })}
+        />
+      ),
+    });
+  }, [navigation, styles.headerLink]);
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <KeyboardSafeView style={{ flex: 1 }}>
       <ScrollView
+        ref={scrollRef}
         style={styles.screen}
         contentContainerStyle={styles.container}
         keyboardShouldPersistTaps="handled"
@@ -253,9 +298,7 @@ export default function EMICalculatorScreen({ route }) {
 
         {loanSeed && (
           <View style={styles.seedBanner}>
-            <View style={styles.seedBannerEmoji}>
-              <AppIcon name="link-2" size={18} color={colors.accent.primary} strokeWidth={2.2} />
-            </View>
+            <AppIcon name="link-2" size={18} color={colors.state.infoSurfaceText} strokeWidth={2.2} />
             <View style={{ flex: 1 }}>
               <Text style={styles.seedBannerTitle}>
                 Loaded from loan: {loanSeed.loanName}
@@ -269,62 +312,106 @@ export default function EMICalculatorScreen({ route }) {
           </View>
         )}
 
+        {/* -------- Result -------- */}
+        <CalcCard>
+          <SectionLabel>Monthly EMI</SectionLabel>
+          <BigValue>{result ? formatMoneyWhole(result.emi) : '—'}</BigValue>
+          {result ? (
+            <>
+              <SplitBar
+                first={principalPct}
+                second={100 - principalPct}
+                firstColor={colors.accent.income}
+                secondColor={colors.accent.expense}
+              />
+              <SpacedRow>
+                <StatText label="Principal" value={formatMoneyWhole(result.principal)} color={colors.accent.income} />
+                <StatText label="Interest" value={formatMoneyWhole(result.totalInterest)} color={colors.accent.expense} />
+              </SpacedRow>
+              <Note>Total payment {formatMoneyWhole(result.totalPayment)} over {formatTenure(result.months)}.</Note>
+            </>
+          ) : (
+            <Note>Enter amount, rate, and tenure</Note>
+          )}
+        </CalcCard>
+
         {/* -------- Loan type picker -------- */}
-        <Text style={styles.sectionLabel}>Loan Type</Text>
-        <View style={styles.typeRow}>
-          {LOAN_TYPES.map((t) => {
-            const active = t.id === typeId;
-            return (
-              <TouchableOpacity
-                key={t.id}
-                onPress={() => setTypeId(t.id)}
-                style={[styles.typeChip, active && styles.typeChipActive]}
-                activeOpacity={0.7}
-              >
-                <View style={styles.typeChipIcon}>
+        <View style={styles.field}>
+          <Text style={styles.fieldLabel}>Loan type</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            style={styles.typeScroll}
+            contentContainerStyle={styles.typeRow}
+          >
+            {LOAN_TYPES.map((t) => {
+              const active = t.id === typeId;
+              return (
+                <TouchableOpacity
+                  key={t.id}
+                  onPress={() => setTypeId(t.id)}
+                  style={[styles.typeChip, active && styles.typeChipActive]}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                >
                   <AppIcon
                     name={t.icon}
-                    size={18}
-                    color={active ? colors.accent.expense : colors.text.muted}
+                    size={15}
+                    color={active ? colors.accent.primary : colors.text.muted}
                     strokeWidth={2}
                   />
-                </View>
-                <Text
-                  style={[
-                    styles.typeChipText,
-                    active && styles.typeChipTextActive,
-                  ]}
-                >
-                  {t.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
+                  <Text style={[styles.typeChipText, active && styles.typeChipTextActive]}>
+                    {t.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+          <Note>{currentType.hint}</Note>
         </View>
-        <Text style={styles.typeHint}>{currentType.hint}</Text>
 
         {/* -------- Base inputs -------- */}
         <CalculatorField
-          label="Loan Amount"
+          label="Loan amount"
           value={amount}
           onChangeText={setAmount}
           prefix={currencySymbolForLoans().trim()}
           placeholder="500000"
         />
-        <CalculatorField
-          label="Interest Rate (per year)"
-          value={rate}
-          onChangeText={setRate}
-          suffix="%"
-          placeholder="9"
-        />
-        <CalculatorField
-          label="Tenure"
-          value={years}
-          onChangeText={setYears}
-          suffix="years"
-          placeholder="15"
-        />
+        <FieldRow>
+          <CalculatorField
+            label="Interest rate"
+            value={rate}
+            onChangeText={setRate}
+            suffix="%"
+            placeholder="9"
+          />
+          <CalculatorField
+            label="Tenure"
+            value={years}
+            onChangeText={setYears}
+            suffix="yrs"
+            placeholder="15"
+          />
+        </FieldRow>
+
+        {/* -------- Method toggle -------- */}
+        <View style={styles.field}>
+          <Text style={styles.fieldLabel}>Interest method</Text>
+          <SegmentedControl
+            options={currentType.lockedMethod
+              ? METHOD_OPTIONS.filter((option) => option.key === currentType.method)
+              : METHOD_OPTIONS}
+            value={method}
+            onChange={setMethod}
+          />
+          <Note>
+            {METHOD_HINTS[method]}
+            {currentType.lockedMethod ? ' Lenders only offer this method for this loan type.' : ''}
+          </Note>
+        </View>
 
         {/* Loan timeline — 0 means a fresh loan being planned today; > 0
              switches the analysis sections to "forward from today" mode. */}
@@ -334,177 +421,54 @@ export default function EMICalculatorScreen({ route }) {
           onChangeText={setMonthsElapsed}
           suffix="months ago"
           placeholder="0"
+          hint={elapsedMonths > 0 ? `Around ${startedLabel(elapsedMonths)}` : 'Leave at 0 for a new loan.'}
         />
-
-        {/* -------- Method toggle -------- */}
-        <Text style={styles.sectionLabel}>Interest Method</Text>
-        <View style={styles.methodRow}>
-          <MethodPill
-            title="Reducing"
-            subtitle="Interest on remaining balance"
-            active={method === 'reducing'}
-            disabled={currentType.lockedMethod && currentType.method !== 'reducing'}
-            onPress={() => setMethod('reducing')}
-          />
-          <MethodPill
-            title="Flat Rate"
-            subtitle="Interest on original amount"
-            active={method === 'flat'}
-            disabled={currentType.lockedMethod && currentType.method !== 'flat'}
-            onPress={() => setMethod('flat')}
-          />
-        </View>
-        {currentType.lockedMethod && (
-          <Text style={styles.methodLockNote}>
-            Locked — real lenders only offer one method for this loan type.
-          </Text>
-        )}
-
-        {/* -------- Result hero -------- */}
-        <View style={styles.resultCard}>
-          <Text style={styles.resultLabel}>Monthly EMI</Text>
-          <Text style={styles.resultValue}>
-            {result ? formatMoney(result.emi) : '—'}
-          </Text>
-          {result ? (
-            <Text style={styles.resultSub}>
-              over {result.months} months · {formatMonths(result.months)}
-            </Text>
-          ) : (
-            <Text style={styles.resultSub}>Enter amount, rate, and tenure</Text>
-          )}
-        </View>
-
-        {/* -------- Detail rows -------- */}
-        <View style={styles.detailCard}>
-          <DetailRow
-            label="Principal"
-            value={result ? formatMoney(result.principal) : '—'}
-            color={colors.accent.investment}
-          />
-          <View style={styles.divider} />
-          <DetailRow
-            label="Total Interest"
-            value={result ? formatMoney(result.totalInterest) : '—'}
-            color={colors.accent.gold}
-          />
-          <View style={styles.divider} />
-          <DetailRow
-            label="Total Payment"
-            value={result ? formatMoney(result.totalPayment) : '—'}
-            emphasize
-          />
-        </View>
 
         {/* -------- Effective rate (only for flat) -------- */}
         {method === 'flat' && effectiveRate != null && (
-          <View style={styles.effectiveCard}>
-            <View style={styles.effectiveTitleRow}>
-              <AppIcon name="lightbulb" size={14} color={colors.state.warningSurfaceText} strokeWidth={2.2} />
-              <Text style={styles.effectiveTitle}>Effective Interest Rate</Text>
-            </View>
-            <Text style={styles.effectiveValue}>~{effectiveRate.toFixed(2)} %</Text>
-            <Text style={styles.effectiveSub}>
+          <CalcCard style={styles.effectiveCard}>
+            <SectionLabel style={styles.effectiveLabel}>Effective interest rate</SectionLabel>
+            <Text style={styles.effectiveValue}>~{effectiveRate.toFixed(2)}%</Text>
+            <Note style={styles.effectiveNote}>
               Quoted rate is {rate}%, but the true annual cost is about{' '}
               {effectiveRate.toFixed(1)}% — because you keep paying interest
               on money you've already repaid.
-            </Text>
-          </View>
+            </Note>
+          </CalcCard>
         )}
 
-        {/* -------- Cost breakdown bar -------- */}
-        {result && (
-          <>
-            <Text style={styles.breakdownTitle}>Cost breakdown</Text>
-            <View style={styles.barTrack}>
-              <View
-                style={[
-                  styles.barSegment,
-                  { flex: principalPct, backgroundColor: colors.accent.investment },
-                ]}
-              />
-              <View
-                style={[
-                  styles.barSegment,
-                  { flex: 100 - principalPct, backgroundColor: colors.accent.gold },
-                ]}
-              />
-            </View>
-            <View style={styles.legendRow}>
-              <Legend color={colors.accent.investment} label="Principal" pct={principalPct} />
-              <Legend color={colors.accent.gold} label="Interest" pct={100 - principalPct} />
-            </View>
-          </>
-        )}
-
-        {/* -------- Current Position (only for in-progress loans) -------- */}
+        {/* -------- Paid so far (only for in-progress loans) -------- */}
         {isInProgress && currentPos && (
-          <View style={styles.positionCard}>
-            <View style={styles.positionHeader}>
-              <View style={styles.positionTitleRow}>
-                <AppIcon name="map-pin" size={14} color={colors.accent.primary} strokeWidth={2.2} />
-                <Text style={styles.positionTitle}>Where you are today</Text>
-              </View>
-              <Text style={styles.positionPct}>
-                {currentPos.percentPaid.toFixed(1)}% paid
-              </Text>
-            </View>
-
-            {/* Progress bar */}
-            <View style={styles.progressTrack}>
-              <View
-                style={[
-                  styles.progressFill,
-                  { width: `${Math.min(100, currentPos.percentPaid)}%` },
-                ]}
-              />
-            </View>
-
-            <View style={styles.positionGrid}>
-              <PositionCell
-                label="Elapsed"
-                value={`${currentPos.monthsElapsed} mo`}
-                sub={formatMonths(currentPos.monthsElapsed)}
-              />
-              <PositionCell
-                label="Remaining"
-                value={`${currentPos.monthsRemaining} mo`}
-                sub={formatMonths(currentPos.monthsRemaining)}
-              />
-              <PositionCell
-                label="Balance today"
-                value={formatMoney(currentPos.currentBalance)}
-                sub="outstanding"
-                emphasize
-              />
-              <PositionCell
-                label="Interest paid"
-                value={formatMoney(currentPos.interestPaidSoFar)}
-                sub="already gone"
-              />
-              {currentPos.hasPastPrepayments && (
-                <PositionCell
-                  label="Prepaid so far"
-                  value={formatMoney(currentPos.totalPrepaid)}
-                  sub="from past entries"
-                  emphasize
-                />
-              )}
-            </View>
-
-            <Text style={styles.positionAssumption}>
+          <CalcCard>
+            <SpacedRow>
+              <SectionLabel>Paid so far</SectionLabel>
+              <Note>{currentPos.percentPaid.toFixed(1)}% paid</Note>
+            </SpacedRow>
+            <ProgressBar percent={currentPos.percentPaid} color={colors.accent.income} />
+            <SpacedRow>
+              <StatText label="Elapsed" value={monthCount(currentPos.monthsElapsed)} />
+              <StatText label="Remaining" value={monthCount(currentPos.monthsRemaining)} />
+            </SpacedRow>
+            <SpacedRow>
+              <StatText label="Balance today" value={formatMoneyWhole(currentPos.currentBalance)} />
+              <StatText label="Interest paid" value={formatMoneyWhole(currentPos.interestPaidSoFar)} />
+            </SpacedRow>
+            {currentPos.hasPastPrepayments ? (
+              <StatText label="Prepaid so far" value={formatMoneyWhole(currentPos.totalPrepaid)} />
+            ) : null}
+            <Note>
               {currentPos.hasPastPrepayments
-                ? `Includes ${formatMoney(currentPos.totalPrepaid)} already prepaid. Analysis sections below use this adjusted balance.`
+                ? `Includes ${formatMoney(currentPos.totalPrepaid)} already prepaid. The what-ifs below use this adjusted balance.`
                 : 'Assumes no prepayments made so far. Add them below if you have.'}
-            </Text>
-          </View>
+            </Note>
+          </CalcCard>
         )}
 
         {/* -------- Past prepayments (only for in-progress loans) -------- */}
         {isInProgress && (
-          <CollapsibleSection
-            title="Past Prepayments (already done)"
-            emoji="⏮"
+          <Disclosure
+            title="Past prepayments"
+            icon="repeat"
             subtitle={
               pastPrepayments.length > 0
                 ? `${pastPrepayments.length} entr${pastPrepayments.length === 1 ? 'y' : 'ies'} · ${formatMoney(pastPrepayments.reduce((s, p) => s + Number(p.amount || 0), 0))} total`
@@ -517,39 +481,41 @@ export default function EMICalculatorScreen({ route }) {
               setEntries={setPastPrepayments}
               elapsedInt={Math.floor(Number(monthsElapsed) || 0)}
             />
-          </CollapsibleSection>
+          </Disclosure>
+        )}
+
+        {/* -------- What if you pay more -------- */}
+        {method === 'reducing' && workingResult && (
+          <PayMoreCard inputs={workingInputs} />
         )}
 
         {/* ============================================================
              Analysis sections — collapsible.
              ============================================================ */}
 
-        <View style={styles.analysisHeader}>
-          <Text style={styles.analysisHeaderTitle}>
-            Analysis & What-Ifs
-            {isInProgress ? ' · from today' : ''}
-          </Text>
-          <Text style={styles.analysisHeaderSub}>
+        <View onLayout={(e) => { whatIfsY.current = e.nativeEvent.layout.y; }}>
+          <SectionLabel>Scenarios{isInProgress ? ' · from today' : ''}</SectionLabel>
+          <Note style={styles.scenariosNote}>
             {isInProgress
               ? 'All months below are measured from today, on the remaining loan.'
               : 'Tap any card to explore.'}
-          </Text>
+          </Note>
         </View>
 
         {/* 1) Fees + GST */}
-        <CollapsibleSection
-          title="Processing Fee & GST"
+        <Disclosure
+          title="Processing fee and GST"
           icon="wallet"
           subtitle="Upfront charge on top of the loan"
           accent={colors.accent.gold}
         >
           <FeesSection principal={amount} baseTotal={result?.totalPayment} />
-        </CollapsibleSection>
+        </Disclosure>
 
         {/* 2) Prepayment */}
         {method === 'reducing' && workingResult && (
-          <CollapsibleSection
-            title="Prepayment Simulator"
+          <Disclosure
+            title="Prepayment simulator"
             icon="zap"
             subtitle={
               isInProgress
@@ -563,13 +529,13 @@ export default function EMICalculatorScreen({ route }) {
               baseResult={workingResult}
               isInProgress={isInProgress}
             />
-          </CollapsibleSection>
+          </Disclosure>
         )}
 
         {/* 2b) Best time to prepay */}
         {method === 'reducing' && workingResult && (
-          <CollapsibleSection
-            title="Best Time to Prepay"
+          <Disclosure
+            title="Best time to prepay"
             icon="lightbulb"
             subtitle="For a given amount, when does it save the most?"
             accent={colors.accent.gold}
@@ -579,13 +545,13 @@ export default function EMICalculatorScreen({ route }) {
               baseResult={workingResult}
               isInProgress={isInProgress}
             />
-          </CollapsibleSection>
+          </Disclosure>
         )}
 
         {/* 2c) Prepay vs Invest */}
         {method === 'reducing' && workingResult && (
-          <CollapsibleSection
-            title="Prepay vs Invest"
+          <Disclosure
+            title="Prepay vs invest"
             icon="bar-chart-2"
             subtitle="Should you kill the loan or grow the market?"
             accent={colors.accent.violet}
@@ -595,25 +561,25 @@ export default function EMICalculatorScreen({ route }) {
               baseResult={workingResult}
               isInProgress={isInProgress}
             />
-          </CollapsibleSection>
+          </Disclosure>
         )}
 
         {/* 3) Moratorium (edu only) */}
         {typeId === 'education' && (
-          <CollapsibleSection
-            title="Moratorium (Study Period)"
+          <Disclosure
+            title="Moratorium (study period)"
             icon="graduation-cap"
             subtitle="Deferred EMIs during your course"
             accent={colors.accent.violet}
           >
             <MoratoriumSection inputs={baseInputs} />
-          </CollapsibleSection>
+          </Disclosure>
         )}
 
         {/* 4) Rate change what-if (reducing only) */}
         {method === 'reducing' && workingResult && (
-          <CollapsibleSection
-            title="Rate Change What-If"
+          <Disclosure
+            title="Rate change what-if"
             icon="trending-up"
             subtitle="If your floating rate resets mid-loan"
             accent={colors.accent.investment}
@@ -623,19 +589,19 @@ export default function EMICalculatorScreen({ route }) {
               baseResult={workingResult}
               isInProgress={isInProgress}
             />
-          </CollapsibleSection>
+          </Disclosure>
         )}
 
         {/* 5) Balance transfer — auto-populates from current position */}
-        <CollapsibleSection
-          title="Balance Transfer Comparison"
+        <Disclosure
+          title="Balance transfer comparison"
           icon="repeat"
           subtitle={
             isInProgress
               ? 'Pre-filled from your current position'
               : 'Should you switch to a lower rate?'
           }
-          accent={colors.accent.pink}
+          accent={colors.accent.transfer}
         >
           <BalanceTransferSection
             defaultBalance={
@@ -646,16 +612,15 @@ export default function EMICalculatorScreen({ route }) {
               currentPos ? currentPos.monthsRemaining : months
             }
           />
-        </CollapsibleSection>
+        </Disclosure>
 
         {/* 6) Yearly amortization */}
         {yearlySummary.length > 0 && (
-          <CollapsibleSection
-            title="Year-by-year Breakdown"
+          <Disclosure
+            title="Year-by-year breakdown"
             icon="calendar"
             subtitle="How each year splits into principal vs interest"
             accent={colors.accent.violet}
-            defaultOpen={showSchedule}
           >
             <View style={styles.scheduleTable}>
               <View style={styles.scheduleHeader}>
@@ -710,10 +675,58 @@ export default function EMICalculatorScreen({ route }) {
                 mostly principal. That's reducing balance in action.
               </Text>
             </View>
-          </CollapsibleSection>
+          </Disclosure>
         )}
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardSafeView>
+  );
+}
+
+// ---- What if you pay more ----
+//
+// The monthly case of the Prepayment Simulator's recurring channel, shown
+// up front because it is the question most borrowers actually have.
+function PayMoreCard({ inputs }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = useThemeColors();
+  const [extra, setExtra] = useState('5000');
+
+  const sim = useMemo(() => {
+    if (!(Number(extra) > 0)) return null;
+    return simulatePrepayment({
+      ...inputs,
+      recurringAmount: Number(extra),
+      recurringFrequencyMonths: 1,
+      recurringStartMonth: 1,
+      strategy: 'tenure',
+    });
+  }, [inputs, extra]);
+
+  return (
+    <CalcCard style={styles.payMoreCard}>
+      <SectionLabel>What if you pay more</SectionLabel>
+      <CalculatorField
+        label="Extra each month"
+        value={extra}
+        onChangeText={setExtra}
+        prefix={currencySymbolForLoans().trim()}
+        placeholder="5000"
+      />
+      <View style={styles.payMoreTiles}>
+        <View style={styles.payMoreTile}>
+          <Note>Interest saved</Note>
+          <Text style={[styles.payMoreValue, { color: colors.accent.income }]}>
+            {sim ? formatMoneyCompact(sim.interestSaved) : '—'}
+          </Text>
+        </View>
+        <View style={styles.payMoreTile}>
+          <Note>Finish earlier</Note>
+          <Text style={[styles.payMoreValue, { color: colors.accent.income }]}>
+            {sim && sim.monthsSaved > 0 ? formatMonths(sim.monthsSaved) : '—'}
+          </Text>
+        </View>
+      </View>
+    </CalcCard>
   );
 }
 
@@ -1802,53 +1815,11 @@ function MethodPill({ title, subtitle, active, disabled, onPress }) {
   );
 }
 
-function DetailRow({ label, value, color, emphasize }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.detailRow}>
-      <View style={styles.detailLeft}>
-        {color ? <View style={[styles.dot, { backgroundColor: color }]} /> : null}
-        <Text style={styles.detailLabel}>{label}</Text>
-      </View>
-      <Text style={[styles.detailValue, emphasize && styles.detailValueBold]}>
-        {value}
-      </Text>
-    </View>
-  );
-}
-
-function Legend({ color, label, pct }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.legendItem}>
-      <View style={[styles.dot, { backgroundColor: color }]} />
-      <Text style={styles.legendText}>
-        {label} · {pct.toFixed(1)}%
-      </Text>
-    </View>
-  );
-}
-
 function MiniResultCard({ color, children }) {
   const styles = useThemedStyles(makeStyles);
   return (
     <View style={[styles.miniCard, { borderColor: withAlpha(color, 0.33) }]}>
       {children}
-    </View>
-  );
-}
-
-function PositionCell({ label, value, sub, emphasize }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.posCell}>
-      <Text style={styles.posCellLabel}>{label}</Text>
-      <Text
-        style={[styles.posCellValue, emphasize && styles.posCellValueEmphasize]}
-      >
-        {value}
-      </Text>
-      <Text style={styles.posCellSub}>{sub}</Text>
     </View>
   );
 }
@@ -1876,7 +1847,10 @@ function MiniRow({ label, value, valueColor, strong }) {
 // ============================================================================
 const makeStyles = (c) => ({
   screen:    { flex: 1, backgroundColor: c.bg.canvas },
-  container: { padding: 16, paddingBottom: 60 },
+  container: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 32, gap: 14 },
+  headerLink: { paddingHorizontal: 6 },
+  field: { gap: 6 },
+  fieldLabel: { fontSize: 12.5, fontWeight: '600', color: c.text.muted },
 
   // Banner shown when the calculator was opened from a loan via LoanDetail.
   // Deliberately subtle — informative without competing with the input fields.
@@ -1885,277 +1859,115 @@ const makeStyles = (c) => ({
     alignItems: 'flex-start',
     gap: 10,
     backgroundColor: c.state.infoSurface,
-    borderWidth: 1,
-    borderColor: withAlpha(c.accent.primary, 0.3),
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 12,
+    borderRadius: 18,
+    padding: 14,
   },
-  seedBannerEmoji: { marginRight: 4, marginTop: 1 },
   seedBannerTitle: { fontSize: 13, fontWeight: '700', color: c.state.infoSurfaceText },
-  seedBannerSub:   { fontSize: 12, color: c.state.infoSurfaceText, marginTop: 2, lineHeight: 16 },
+  seedBannerSub:   { fontSize: 12.5, color: c.state.infoSurfaceText, marginTop: 2, lineHeight: 17 },
 
-  sectionLabel: {
-    fontSize: 11, fontWeight: '700', color: c.text.secondary,
-    letterSpacing: 0.6, textTransform: 'uppercase',
-    marginTop: 8, marginBottom: 8,
-  },
-  subheader: {
-    fontSize: 12, fontWeight: '700', color: c.text.secondary,
-    marginTop: 4, marginBottom: 2,
-  },
+  subheader: { fontSize: 12.5, fontWeight: '600', color: c.text.muted, marginTop: 4 },
 
   // Loan type chips
-  typeRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginBottom: 6,
-  },
+  typeScroll: { marginHorizontal: -16 },
+  typeRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 16 },
   typeChip: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
     backgroundColor: c.bg.surface,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: c.border.subtle,
     borderRadius: 999,
-    paddingHorizontal: 10, paddingVertical: 6,
-    marginRight: 6, marginBottom: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
-  typeChipActive: { borderColor: c.accent.primary, backgroundColor: c.state.infoSurface },
-  typeChipEmoji:  { fontSize: 14, marginRight: 6 },
-  typeChipIcon:   { marginRight: 6 },
-  typeChipText:   { fontSize: 12, color: c.text.secondary, fontWeight: '600' },
-  typeChipTextActive: { color: c.state.infoSurfaceText, fontWeight: '700' },
-  typeHint: {
-    fontSize: 11, color: c.text.secondary, marginBottom: 12,
-    fontStyle: 'italic',
-  },
+  typeChipActive: { borderColor: c.accent.primary, backgroundColor: c.accent.primarySoft },
+  typeChipText:   { fontSize: 13, color: c.text.secondary, fontWeight: '600' },
+  typeChipTextActive: { color: c.accent.primary, fontWeight: '700' },
 
-  // Method pills
-  methodRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
+  // Method pills (prepayment strategy, moratorium mode)
+  methodRow: { flexDirection: 'row', gap: 8 },
   methodPill: {
     flex: 1,
     backgroundColor: c.bg.surface,
-    borderWidth: 1.5, borderColor: c.border.subtle,
-    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    borderRadius: 14,
     padding: 12,
   },
-  methodPillActive:   { borderColor: c.accent.primary, backgroundColor: c.state.infoSurface },
+  methodPillActive:   { borderColor: c.accent.primary, backgroundColor: c.accent.primarySoft },
   methodPillDisabled: { opacity: 0.4 },
   methodPillTitle:    { fontSize: 14, fontWeight: '700', color: c.text.primary },
-  methodPillTitleActive: { color: c.state.infoSurfaceText },
+  methodPillTitleActive: { color: c.accent.primary },
   methodPillTitleDisabled: { color: c.text.muted },
-  methodPillSub:      { fontSize: 11, color: c.text.secondary, marginTop: 2 },
-  methodLockNote: {
-    fontSize: 11, color: c.text.muted, fontStyle: 'italic',
-    marginTop: -2, marginBottom: 6,
-  },
-
-  // Result hero
-  resultCard: {
-    backgroundColor: c.bg.hero,
-    borderRadius: 16,
-    padding: 20,
-    alignItems: 'center',
-    marginTop: 12,
-    marginBottom: 16,
-  },
-  resultLabel: { color: c.text.onHeroMuted, fontSize: 13, fontWeight: '600' },
-  resultValue: { color: c.text.onHero, fontSize: 34, fontWeight: '800', marginTop: 4 },
-  resultSub:   { color: c.text.onHeroMuted, fontSize: 12, marginTop: 4 },
-
-  // Detail rows
-  detailCard: {
-    backgroundColor: c.bg.surface,
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    marginBottom: 12,
-    borderWidth: 1, borderColor: c.border.subtle,
-  },
-  detailRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 14,
-  },
-  detailLeft:  { flexDirection: 'row', alignItems: 'center' },
-  detailLabel: { fontSize: 14, color: c.text.secondary, fontWeight: '500' },
-  detailValue: { fontSize: 15, color: c.text.primary, fontWeight: '600' },
-  detailValueBold: { fontSize: 17, fontWeight: '800' },
-  divider:     { height: 1, backgroundColor: c.border.subtle },
-
-  dot: { width: 8, height: 8, borderRadius: 4, marginRight: 8 },
+  methodPillSub:      { fontSize: 12.5, lineHeight: 17, color: c.text.secondary, marginTop: 2 },
 
   // Effective rate card
-  effectiveCard: {
-    backgroundColor: c.state.errorSurface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: withAlpha(c.accent.expense, 0.4),
-    padding: 16,
-    marginBottom: 16,
-  },
-  effectiveTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  effectiveTitle: { fontSize: 12, fontWeight: '700', color: c.state.errorText, letterSpacing: 0.5 },
-  effectiveValue: { fontSize: 26, fontWeight: '800', color: c.state.errorText, marginTop: 4 },
-  effectiveSub:   { fontSize: 12, color: c.state.errorText, marginTop: 4, lineHeight: 18 },
+  effectiveCard: { backgroundColor: c.state.warningSurface, borderColor: 'transparent', gap: 6 },
+  effectiveLabel: { color: c.state.warningSurfaceText },
+  effectiveValue: { fontSize: 26, fontWeight: '800', color: c.state.warningSurfaceText, fontVariant: ['tabular-nums'] },
+  effectiveNote: { color: c.state.warningSurfaceText },
 
-  // Cost breakdown bar
-  breakdownTitle: {
-    fontSize: 13, color: c.text.secondary, fontWeight: '600',
-    marginBottom: 8, marginTop: 8,
-  },
-  barTrack: {
-    flexDirection: 'row',
-    height: 14,
-    borderRadius: 7,
-    overflow: 'hidden',
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  barSegment: { height: '100%' },
-  legendRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 10,
-    marginBottom: 24,
-  },
-  legendItem: { flexDirection: 'row', alignItems: 'center' },
-  legendText: { fontSize: 12, color: c.text.secondary, fontWeight: '500' },
+  // What if you pay more
+  payMoreCard: { gap: 8 },
+  payMoreTiles: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  payMoreTile: { flex: 1, minWidth: 0, backgroundColor: c.state.successSurface, borderRadius: 16, paddingVertical: 12, paddingHorizontal: 14 },
+  payMoreValue: { fontSize: 18, fontWeight: '800', letterSpacing: -0.4, fontVariant: ['tabular-nums'], marginTop: 2 },
 
-  // Current position card (shown for in-progress loans)
-  positionCard: {
-    backgroundColor: c.state.successSurface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: withAlpha(c.accent.income, 0.4),
-    padding: 14,
-    marginBottom: 20,
-    marginTop: 8,
-  },
-  positionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  positionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  positionTitle: { fontSize: 13, fontWeight: '800', color: c.state.successSurfaceText, letterSpacing: 0.3 },
-  positionPct:   { fontSize: 12, fontWeight: '700', color: c.state.successSurfaceText },
-  progressTrack: {
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: c.state.successSurface,
-    overflow: 'hidden',
-    marginBottom: 12,
-  },
-  progressFill: {
-    height: '100%',
-    borderRadius: 4,
-    backgroundColor: c.accent.income,
-  },
-  positionGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginHorizontal: -4,
-  },
-  posCell: {
-    width: '50%',
-    paddingHorizontal: 4,
-    paddingVertical: 6,
-  },
-  posCellLabel: {
-    fontSize: 10, fontWeight: '700', color: c.state.successSurfaceText,
-    letterSpacing: 0.4, textTransform: 'uppercase',
-  },
-  posCellValue: {
-    fontSize: 15, fontWeight: '700', color: c.text.primary,
-    marginTop: 2,
-  },
-  posCellValueEmphasize: {
-    fontSize: 17, fontWeight: '800', color: c.state.successSurfaceText,
-  },
-  posCellSub: { fontSize: 10, color: c.text.muted, marginTop: 1 },
-  positionAssumption: {
-    fontSize: 10, color: c.state.successSurfaceText, fontStyle: 'italic',
-    marginTop: 8, textAlign: 'center', lineHeight: 14,
-  },
+  scenariosNote: { marginTop: 4 },
 
   // Past-year row style (in year-by-year breakdown)
   pastRow:  { opacity: 0.55 },
   pastText: { textDecorationLine: 'line-through', color: c.text.secondary },
 
-  // Analysis header
-  analysisHeader: {
-    marginTop: 4, marginBottom: 12,
-  },
-  analysisHeaderTitle: {
-    fontSize: 16, fontWeight: '800', color: c.text.primary,
-  },
-  analysisHeaderSub: {
-    fontSize: 12, color: c.text.secondary, marginTop: 2,
-  },
-
   // Mini result cards (used inside sections)
   miniCard: {
     backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 10,
+    borderRadius: 14,
     borderWidth: 1,
     padding: 12,
-    marginTop: 6,
     gap: 6,
   },
   miniRow: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
   },
-  miniLabel:      { fontSize: 12, color: c.text.secondary, flex: 1 },
-  miniValue:      { fontSize: 13, color: c.text.primary, fontWeight: '600', marginLeft: 8 },
+  miniLabel:      { fontSize: 12.5, color: c.text.secondary, flex: 1 },
+  miniValue:      { fontSize: 13, color: c.text.primary, fontWeight: '600', marginLeft: 8, fontVariant: ['tabular-nums'] },
   miniValueStrong:{ fontWeight: '800', fontSize: 14 },
   miniDivider:    { height: 1, backgroundColor: c.border.subtle, marginVertical: 4 },
   verdict:        { fontSize: 13, fontWeight: '700', textAlign: 'center' },
   verdictRow:     { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 8 },
 
-  tinyHint: {
-    fontSize: 11, color: c.text.secondary, fontStyle: 'italic',
-    marginTop: 4,
-    lineHeight: 16,
-  },
-  miniLabelInline: {
-    fontSize: 11, color: c.text.secondary, fontWeight: '600',
-    marginTop: 4, marginBottom: 4, letterSpacing: 0.3,
-  },
+  tinyHint: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  miniLabelInline: { fontSize: 12.5, fontWeight: '600', color: c.text.muted },
 
   // Frequency chips (monthly / quarterly / half-yearly / yearly)
-  freqRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginBottom: 10,
-  },
+  freqRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   freqChip: {
     backgroundColor: c.bg.surface,
-    borderWidth: 1.5, borderColor: c.border.subtle,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
     borderRadius: 999,
-    paddingHorizontal: 12, paddingVertical: 6,
-    marginRight: 6, marginBottom: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
-  freqChipActive:     { borderColor: c.accent.income, backgroundColor: c.state.successSurface },
-  freqChipText:       { fontSize: 12, color: c.text.secondary, fontWeight: '600' },
-  freqChipTextActive: { color: c.state.successSurfaceText, fontWeight: '700' },
+  freqChipActive:     { borderColor: c.accent.primary, backgroundColor: c.accent.primarySoft },
+  freqChipText:       { fontSize: 13, color: c.text.secondary, fontWeight: '600' },
+  freqChipTextActive: { color: c.accent.primary, fontWeight: '700' },
 
   // Custom prepayments list
   customList: {
     backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 10,
-    borderWidth: 1, borderColor: c.border.subtle,
+    borderRadius: 14,
     padding: 6,
-    marginBottom: 8,
   },
   customRow: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 6, paddingHorizontal: 8,
   },
-  customCell:       { fontSize: 12, color: c.text.secondary, flex: 0.7, fontWeight: '600' },
-  customCellAmount: { fontSize: 13, color: c.text.primary, flex: 1, textAlign: 'right', fontWeight: '700' },
+  customCell:       { fontSize: 12.5, color: c.text.secondary, flex: 0.7, fontWeight: '600' },
+  customCellAmount: { fontSize: 13, color: c.text.primary, flex: 1, textAlign: 'right', fontWeight: '700', fontVariant: ['tabular-nums'] },
   customRemove: {
     marginLeft: 10, width: 24, height: 24,
     borderRadius: 12, backgroundColor: c.state.errorSurface,
@@ -2169,40 +1981,34 @@ const makeStyles = (c) => ({
     borderTopWidth: 1, borderTopColor: c.border.subtle,
     paddingHorizontal: 8, paddingVertical: 8, marginTop: 4,
   },
-  customTotalLabel: { fontSize: 12, color: c.text.secondary, fontWeight: '700' },
-  customTotalValue: { fontSize: 14, color: c.text.primary, fontWeight: '800' },
+  customTotalLabel: { fontSize: 12.5, color: c.text.secondary, fontWeight: '700' },
+  customTotalValue: { fontSize: 14, color: c.text.primary, fontWeight: '800', fontVariant: ['tabular-nums'] },
 
-  customAddRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginBottom: 4,
-  },
+  customAddRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   customAddBtn: {
-    backgroundColor: c.accent.income,
-    paddingHorizontal: 14, paddingVertical: 10,
-    borderRadius: 10,
+    backgroundColor: c.accent.primary,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    borderRadius: 14,
   },
-  customAddBtnText: { color: c.text.onHero, fontSize: 12, fontWeight: '700' },
+  customAddBtnText: { color: c.text.inverse, fontSize: 13, fontWeight: '700' },
 
   // Compact inline input (used inside "Add prepayment" row)
   tinyInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 44,
     backgroundColor: c.bg.surface,
     borderWidth: 1, borderColor: c.border.subtle,
-    borderRadius: 10,
-    paddingHorizontal: 8,
+    borderRadius: 14,
+    paddingHorizontal: 10,
   },
-  tinyInputAffix: { fontSize: 13, color: c.text.secondary, marginRight: 2 },
-  tinyInput: {
-    flex: 1,
-    fontSize: 14, color: c.text.primary,
-    paddingVertical: 8,
-  },
+  tinyInputAffix: { fontSize: 14, fontWeight: '700', color: c.text.muted, marginRight: 4 },
+  tinyInput: { flex: 1, minWidth: 0, fontSize: 14, color: c.text.primary, padding: 0 },
 
   // Schedule
-  scheduleTable: { paddingHorizontal: 4 },
+  scheduleTable: { paddingHorizontal: 0 },
   scheduleHeader: {
     flexDirection: 'row',
     paddingVertical: 8,
@@ -2213,8 +2019,8 @@ const makeStyles = (c) => ({
     paddingVertical: 8,
     borderBottomWidth: 1, borderBottomColor: c.border.subtle,
   },
-  scheduleCell:      { flex: 1, fontSize: 12, color: c.text.primary, textAlign: 'right' },
-  scheduleCellHead:  { fontWeight: '700', color: c.text.secondary, fontSize: 11 },
+  scheduleCell:      { flex: 1, fontSize: 12, color: c.text.primary, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  scheduleCellHead:  { fontWeight: '600', color: c.text.muted, fontSize: 12 },
   scheduleCellYear:  { flex: 0.4, textAlign: 'left', color: c.text.secondary, fontWeight: '600' },
   scheduleCellYearRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   scheduleCellSpacer: { width: 10 },
@@ -2225,7 +2031,7 @@ const makeStyles = (c) => ({
     borderRadius: 6,
   },
   scheduleFooter: {
-    fontSize: 11, color: c.text.secondary, fontStyle: 'italic',
-    marginTop: 8, textAlign: 'center', paddingHorizontal: 8,
+    fontSize: 12.5, lineHeight: 17, color: c.text.secondary,
+    marginTop: 8, textAlign: 'center',
   },
 });

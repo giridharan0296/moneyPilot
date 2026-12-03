@@ -11,6 +11,12 @@
 /** Home-screen / window title — plain label, not a product codename. */
 export const APP_DISPLAY_NAME = 'MoneyPilot';
 
+// Public web copy of the privacy policy and a contact address. Google Play
+// needs both in the store listing; when set, the in-app Privacy screen links
+// to them. Leave empty until they exist (the screen then shows its own text).
+export const PRIVACY_POLICY_URL = '';
+export const SUPPORT_EMAIL = '';
+
 export const STORAGE_KEYS = {
   // Transaction lists
   expenses:    '@financeApp/expenses/v1',
@@ -27,6 +33,10 @@ export const STORAGE_KEYS = {
   // Portfolio holdings imported from broker CSVs
   portfolio_holdings:             '@financeApp/portfolio/holdings/v1',
   portfolio_prices_updated_at:    '@financeApp/portfolio/pricesUpdatedAt/v1',
+  // Per-instrument display name + live/manual price choice, keyed by base symbol
+  portfolio_instrument_prefs:     '@financeApp/portfolio/instrumentPrefs/v1',
+  // Last fetched quotes for logged holdings, so prices survive a restart
+  portfolio_quote_cache:          '@financeApp/portfolio/quoteCache/v1',
 
   // Last successful Backup export (ISO). Device-local nag only — not
   // required inside the backup JSON itself.
@@ -45,15 +55,19 @@ export const STORAGE_KEYS = {
   backup_protection:              '@financeApp/backup/protection/v1',
   // More tab: routes pinned to the Quick access row, e.g. ["Reports", ...]
   more_pins:                      '@financeApp/ui/morePins/v1',
+  // Import column mappings the user settled on, per file layout:
+  // { bank|transactions|holdings: { [headerSignature]: { mapping, at, ... } } }
+  // Device-only preference (lib/importMappingMemory.js), not in backups.
+  import_mappings:                '@financeApp/ui/importMappings/v1',
   // Week start day (0 = Sunday) and month start date (1-28): { weekStartDay, monthStartDay }
   period_prefs:                   '@financeApp/settings/periodPrefs/v1',
   setup_checklist_dismissed:      '@financeApp/onboarding/setupDismissed/v1',
   setup_currency_confirmed:       '@financeApp/onboarding/currencyConfirmed/v1',
-  guided_onboarding_step:         '@financeApp/onboarding/guidedStep/v1',
+  guided_onboarding_step:         '@financeApp/onboarding/guidedStep/v1',  // legacy: the removed guided tour's step; Home deletes it
   welcome_screen_seen:            '@financeApp/onboarding/welcomeSeen/v1',
   setup_wizard_done:              '@financeApp/onboarding/wizardDone/v1',
   setup_wizard_pending:           '@financeApp/onboarding/wizardPending/v1',
-  ui_collapsible_sections:        '@financeApp/ui/collapsibleSections/v1',
+  ui_collapsible_sections:        '@financeApp/ui/collapsibleSections/v1',  // legacy: no longer written; kept so Reset clears it
   dashboard_layout:               '@financeApp/ui/dashboardLayout/v1',
 
   // Net worth: what you own (assets) and what you owe (liabilities)
@@ -330,7 +344,7 @@ export const DEFAULT_LIABILITY_CATEGORIES = [
 //
 // `hint` is a short one-liner shown in ImportHoldingsScreen telling the
 // user WHERE in their broker's UI the CSV lives. Keep it under ~90 chars.
-export const BROKERS = [
+export const IMPORT_FORMATS = [
   {
     id: 'zerodha', label: 'Zerodha', emoji: '🟠', color: '#f97316',
     hint: 'Console → Portfolio → Holdings → Download XLSX.',
@@ -380,6 +394,16 @@ export const BROKERS = [
     hint: 'Any CSV or Excel file with symbol, quantity, average price, and current price columns.',
   },
 ];
+
+// The brokers a fresh install starts with. Others are added by the user, or
+// when they import a holdings file from that broker.
+const DEFAULT_BROKER_IDS = ['zerodha', 'groww'];
+export const BROKERS = IMPORT_FORMATS.filter((b) => DEFAULT_BROKER_IDS.includes(b.id));
+
+// Brokers earlier versions shipped as defaults. Unused ones are removed once.
+export const RETIRED_DEFAULT_BROKER_IDS = IMPORT_FORMATS
+  .map((b) => b.id)
+  .filter((id) => !DEFAULT_BROKER_IDS.includes(id) && id !== 'generic');
 
 // Categories can optionally contain a `subCategories` list. Sub-categories
 // have the same shape as categories (id/label/emoji/color) but scope their
@@ -522,6 +546,7 @@ const EXPENSE_CATEGORY_SEEDS = [
       { id: 'household_help',       label: 'Domestic Help',       emoji: '🧹', color: '#65a30d' },
       { id: 'household_cleaning',   label: 'Cleaning Supplies',   emoji: '🧽', color: '#84cc16' },
       { id: 'household_toiletries', label: 'Toiletries',          emoji: '🧻', color: '#22c55e' },
+      { id: 'household_pooja',      label: 'Pooja Items',         emoji: '🪔', color: '#f59e0b' },
       { id: 'household_laundry',    label: 'Laundry',             emoji: '🧺', color: '#0ea5e9' },
       { id: 'household_pest',       label: 'Pest Control',        emoji: '🐜', color: '#a16207' },
       { id: 'household_decor',      label: 'Home Décor',          emoji: '🖼️', color: '#ec4899' },
@@ -635,6 +660,7 @@ const EXPENSE_CATEGORY_SEEDS = [
       { id: 'events_entertainment', label: 'Music / DJ / Entertainment', emoji: '🎤', color: '#7c3aed' },
       { id: 'events_invitations',   label: 'Invitations & Printing', emoji: '💌', color: '#14b8a6' },
       { id: 'events_priest',        label: 'Priest / Rituals',       emoji: '🪔', color: '#f97316' },
+      { id: 'events_pooja',         label: 'Pooja Items',            emoji: '🌼', color: '#f59e0b' },
       { id: 'events_gifts_favors',  label: 'Guest Gifts & Favors',   emoji: '🎁', color: '#a855f7' },
       { id: 'events_planning',      label: 'Planner / Coordinator',  emoji: '📋', color: '#0ea5e9' },
       { id: 'events_travel',        label: 'Travel',               emoji: '✈️', color: '#06b6d4' },
@@ -714,6 +740,7 @@ const INCOME_CATEGORY_SEEDS = [
     subCategories: [
       { id: 'income_dividend', label: 'Dividend',       emoji: '💰', color: '#14b8a6' },
       { id: 'income_interest', label: 'Savings Interest', emoji: '🏦', color: '#0d9488' },
+      { id: 'income_loan_interest', label: 'Interest on Money Lent', emoji: '🤝', color: '#0f766e' },
       { id: 'income_capgain',  label: 'Capital Gain',   emoji: '📈', color: '#0891b2' },
       { id: 'income_coupon',   label: 'Bond Coupon',    emoji: '📃', color: '#6366f1' },
       { id: 'income_swp',      label: 'SWP Payout', emoji: '🔄', color: '#059669' },
@@ -979,7 +1006,7 @@ export const COLOR_PALETTE = [
 ];
 
 // Image scan / upload entry points (expense bill scan, income payslip upload,
-// Receipts to Transactions). Switched off for now; flip to true to restore.
+// Receipts to transactions). Switched off for now; flip to true to restore.
 export const SCAN_UPLOAD_ENABLED = false;
 
 // Compact category picker (summary row + quick picks + searchable sheet).

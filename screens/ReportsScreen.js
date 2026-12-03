@@ -2,15 +2,19 @@
 // ReportsScreen — analytics & trends over transactions.
 //
 // Sections:
-//   A. Custom report (independent period + subject, optional voice)
-//   B. Selected period (follows DateFilter)
-//   C. Tax year FY (selectable Indian FY · independent of month/week filter)
-//   D. 12-month trend (fixed rolling window, ignores DateFilter)
+//   A. Period chips (This month / 3 months / 12 months / FY). Custom reveals From / To
+//      date chips, kept in Reports' own date filter.
+//   B. Earned, spent, savings rate for that period, with a Details link for
+//      the full totals (invested, loans, cash left)
+//   C. 12-month income and spending bars (fixed rolling window)
+//   D. Breakdown compared with the same period last year, and top spends
+//   E. More reports: must pay / need / want, income, investments (by
+//      category or broker), tax year TDS, and "Ask for a report", each opened
+//      in place. The header's search button opens the last one.
 // ----------------------------------------------------------------------------
 
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Dimensions,
   LayoutAnimation,
   ScrollView,
   Text,
@@ -19,33 +23,47 @@ import {
 } from 'react-native';
 
 import AppIcon from '../components/AppIcon';
-import { PieBreakdownView } from '../components/CategoryPieChart';
-import { NATURES, summarizeByNature } from '../lib/nature';
+import { NATURES, natureTint, summarizeByNature } from '../lib/nature';
 import CustomReportCard from '../components/CustomReportCard';
+import ShareBreakdown, { sharePercent } from '../components/ShareBreakdown';
 import DateFilterBar from '../components/DateFilterBar';
-import TrendBarChart from '../components/TrendBarChart';
 import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
-import { useDateFilter } from '../contexts/DateFilterContext';
+import KeyboardSafeView from '../components/KeyboardSafeView';
+import BudgetReportSection, { budgetReportHint } from '../components/BudgetReportSection';
+import { useBudgets } from '../contexts/BudgetContext';
+import { expensesInBase } from '../lib/budget';
+import { buildBudgetReport, monthsForPreset } from '../lib/budgetReport';
+import { DateFilterProvider, useDateFilter } from '../contexts/DateFilterContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useTransfers } from '../contexts/TransfersContext';
 import { useLoans } from '../contexts/LoansContext';
 import '../lib/motion';
+import buildCsv from '../lib/exportCsv';
+import { usePeriodPrefs } from '../lib/periodPrefs';
+import {
+  compareGroups,
+  filterToRange,
+  presetRange,
+  previousYearRange,
+  PERIOD_UNIT_NOTE,
+  periodTotals,
+  REPORT_PRESETS,
+  spendingTrendNote,
+} from '../lib/reportPeriods';
 import {
   flowInvestments,
   groupModeLabel,
-  monthlyTotals,
   periodStats,
   REPORT_GROUP_MODES,
   spendByBroker,
   spendByGroup,
   topExpenses,
 } from '../lib/reports';
-import { radii, spacing } from '../lib/theme';
+import { saveTextFile } from '../lib/saveFile';
 import {
   baseAmountOf,
-  formatMoney as formatMoneyCurrency,
   formatMoneyDisplay,
 } from '../lib/currency';
 import {
@@ -53,9 +71,10 @@ import {
   financialYearStartYear,
 } from '../lib/financialYear';
 import { sumFYPayslipTds } from '../lib/payslipIncome';
+import { showDialog } from '../lib/dialog';
 
 // Swap each tx's `amount` for its base-currency equivalent so downstream
-// aggregators (periodStats, spendByCategory, topExpenses, monthlyTotals)
+// aggregators (periodStats, spendByCategory, topExpenses, periodTotals)
 // can stay currency-agnostic. Preserves everything else on the row.
 function toBaseAmountRows(list, fxRates, baseCurrency) {
   return list.map((tx) => ({
@@ -64,23 +83,12 @@ function toBaseAmountRows(list, fxRates, baseCurrency) {
   }));
 }
 
-const CHART_WIDTH = Dimensions.get('window').width - 64; // matches container padding
+const BAR_AREA_HEIGHT = 100;
+const TOP_SPENDS_PREVIEW = 3;
 
 function animateExpand() {
   LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
 }
-
-const DEFAULT_EXPANDED = {
-  periodTotals: true,
-  expenses: true,
-  nature: true,
-  income: false,
-  investments: false,
-  broker: false,
-  top10: false,
-  fy: false,
-  trend: true,
-};
 
 function buildFinancialYearStats(startYear, expenses, income, investments, transfers, accounts, fxRates, baseCurrency) {
   const fy = financialYearRange(startYear);
@@ -113,11 +121,33 @@ function buildFinancialYearStats(startYear, expenses, income, investments, trans
   };
 }
 
-export default function ReportsScreen() {
+// Custom is just a From and To date; the chips above cover the month, three
+// months and the financial year.
+const CUSTOM_MODES = [{ kind: 'custom', label: 'Dates' }];
+
+// Reports keeps its own period: Custom used to drive the app-wide filter, so
+// picking a range here also changed Money, Transfers and Account activity,
+// and it opened on "this month", the same as the This month chip.
+export default function ReportsScreen(props) {
+  return (
+    <DateFilterProvider initialKind="custom">
+      <ReportsContent {...props} />
+    </DateFilterProvider>
+  );
+}
+
+function ReportsContent({ navigation }) {
   const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
   const { categories, accounts, baseCurrency, fxRates, brokers } = useSettings();
+  const [preset, setPreset] = useState('fy');
   const [groupMode, setGroupMode] = useState('category');
-  const [expanded, setExpanded] = useState(DEFAULT_EXPANDED);
+  const [groupPickerOpen, setGroupPickerOpen] = useState(false);
+  const [expanded, setExpanded] = useState({});
+  const [showAllTop, setShowAllTop] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [investView, setInvestView] = useState('category'); // 'category' | 'broker'
+  const scrollRef = useRef(null);
   const [taxFyStartYear, setTaxFyStartYear] = useState(() => financialYearStartYear());
   const currentFyStartYear = financialYearStartYear();
   const groupLabel = groupModeLabel(groupMode);
@@ -138,23 +168,39 @@ export default function ReportsScreen() {
     [brokers],
   );
   const { expenses, income, investments } = useTransactions();
+  const { budgets } = useBudgets();
   const { transfers } = useTransfers();
   const { loans } = useLoans();
-  const { label: rangeLabel, filterByRange } = useDateFilter();
+  const { range: customRange } = useDateFilter();
+  const periodPrefs = usePeriodPrefs();
 
-  const statsContext = useMemo(
-    () => ({ transfers: filterByRange(transfers), accounts, fxRates, baseCurrency }),
-    [transfers, filterByRange, accounts, fxRates, baseCurrency],
+  // The presets are local to Reports so picking one leaves the date filter
+  // shared with Home and Transactions alone. Custom drives that filter.
+  const range = useMemo(
+    () => (preset === 'custom' ? customRange : presetRange(preset, new Date(), periodPrefs.monthStartDay)),
+    [preset, customRange, periodPrefs],
   );
 
-  // Slice each list to the currently-active date filter window, and
-  // rewrite each row's `amount` to its base-currency value so all the
+  // Original-currency rows for the period, which is what the CSV export needs.
+  const inPeriod = useMemo(() => ({
+    expenses:    filterToRange(expenses, range),
+    income:      filterToRange(income, range),
+    investments: filterToRange(investments, range),
+    transfers:   filterToRange(transfers, range),
+  }), [expenses, income, investments, transfers, range]);
+
+  const statsContext = useMemo(
+    () => ({ transfers: inPeriod.transfers, accounts, fxRates, baseCurrency }),
+    [inPeriod.transfers, accounts, fxRates, baseCurrency],
+  );
+
+  // Rewrite each row's `amount` to its base-currency value so all the
   // aggregators below see a single-currency stream.
   const filtered = useMemo(() => ({
-    expenses:    toBaseAmountRows(filterByRange(expenses),    fxRates, baseCurrency),
-    income:      toBaseAmountRows(filterByRange(income),      fxRates, baseCurrency),
-    investments: toBaseAmountRows(flowInvestments(filterByRange(investments)), fxRates, baseCurrency),
-  }), [expenses, income, investments, filterByRange, fxRates, baseCurrency]);
+    expenses:    toBaseAmountRows(inPeriod.expenses, fxRates, baseCurrency),
+    income:      toBaseAmountRows(inPeriod.income, fxRates, baseCurrency),
+    investments: toBaseAmountRows(flowInvestments(inPeriod.investments), fxRates, baseCurrency),
+  }), [inPeriod, fxRates, baseCurrency]);
 
   const stats = useMemo(
     () => periodStats(
@@ -166,10 +212,27 @@ export default function ReportsScreen() {
     [filtered, statsContext],
   );
 
+  // Reports → Budgets: monthly budgets over the finished months the
+  // period chips cover (3 months, the tax year so far, otherwise 12).
+  const budgetMonths = monthsForPreset(preset);
+  const budgetReport = useMemo(
+    () => buildBudgetReport(budgets, expensesInBase(expenses, fxRates, baseCurrency), { months: budgetMonths }),
+    [budgets, expenses, fxRates, baseCurrency, budgetMonths, periodPrefs],
+  );
+
   const expenseBreakdown = useMemo(
     () => spendByGroup(filtered.expenses, groupMode, categories.expense),
     [filtered.expenses, categories.expense, groupMode],
   );
+
+  const comparedRows = useMemo(() => {
+    const priorRange = previousYearRange(range, new Date());
+    const priorRows = priorRange
+      ? toBaseAmountRows(filterToRange(expenses, priorRange), fxRates, baseCurrency)
+      : [];
+    return compareGroups(expenseBreakdown, spendByGroup(priorRows, groupMode, categories.expense));
+  }, [range, expenses, fxRates, baseCurrency, expenseBreakdown, groupMode, categories.expense]);
+  const hasComparison = comparedRows.some((row) => row.changePct != null);
 
   // Amounts were already rewritten to base currency above.
   const natureSplit = useMemo(
@@ -197,19 +260,24 @@ export default function ReportsScreen() {
     [filtered.investments, reportBrokers],
   );
 
+  // Bars for the picked period: days, weeks, months, quarters or years,
+  // depending on its length (see periodTotals).
   const trend = useMemo(
-    () => monthlyTotals(
-      toBaseAmountRows(expenses, fxRates, baseCurrency),
-      toBaseAmountRows(income,   fxRates, baseCurrency),
-      12,
-    ),
-    [expenses, income, fxRates, baseCurrency],
+    () => periodTotals(filtered.expenses, filtered.income, range),
+    [filtered.expenses, filtered.income, range],
   );
+  // The month-by-month note only reads right when the bars are months
+  // ending with this one (12 months, or a custom range up to today).
+  const trendNote = useMemo(() => {
+    const last = trend.buckets[trend.buckets.length - 1];
+    return trend.unit === 'month' && last?.current ? spendingTrendNote(trend.buckets, new Date()) : '';
+  }, [trend]);
 
   const top10 = useMemo(
     () => topExpenses(filtered.expenses, 10),
     [filtered.expenses],
   );
+  const visibleTop = showAllTop ? top10 : top10.slice(0, TOP_SPENDS_PREVIEW);
 
   const financialYear = useMemo(
     () => buildFinancialYearStats(
@@ -225,341 +293,494 @@ export default function ReportsScreen() {
     [taxFyStartYear, expenses, income, investments, transfers, accounts, fxRates, baseCurrency],
   );
 
+  // Same CSV as Settings' export, limited to the period on screen.
+  useLayoutEffect(() => {
+    const handleExport = async () => {
+      const count = inPeriod.expenses.length + inPeriod.income.length + inPeriod.investments.length
+        + inPeriod.transfers.length;
+      if (count === 0) {
+        showDialog('Nothing to export', 'There are no transactions in this period.');
+        return;
+      }
+      setExporting(true);
+      try {
+        const csv = buildCsv(
+          {
+            expenses: inPeriod.expenses,
+            income: inPeriod.income,
+            investments: inPeriod.investments,
+            transfers: inPeriod.transfers,
+          },
+          { categories, accounts, baseCurrency },
+        );
+        const result = await saveTextFile({
+          filename: `report-${new Date().toISOString().slice(0, 10)}.csv`,
+          content: csv,
+          mimeType: 'text/csv',
+        });
+        if (!result.ok) {
+          showDialog('Export failed', result.reason ?? 'Unknown error');
+        } else if (result.reason === 'no_share' && result.savedTo) {
+          showDialog('File saved', `Saved to:\n${result.savedTo}`);
+        }
+      } catch (e) {
+        console.warn('Export failed:', e);
+        showDialog('Export failed', e.message ?? 'Unknown error');
+      } finally {
+        setExporting(false);
+      }
+    };
+    // "Ask for a report" is the last section, so opening it scrolls to the end.
+    const openAsk = () => {
+      animateExpand();
+      setExpanded((prev) => ({ ...prev, ask: true }));
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+    };
+    navigation.setOptions({
+      headerRight: () => (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+          <TouchableOpacity
+            onPress={openAsk}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Ask for a report"
+          >
+            <AppIcon name="search" size={20} color={themeColors.accent.primary} strokeWidth={2.2} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={handleExport}
+            disabled={exporting}
+            hitSlop={12}
+            style={{ paddingHorizontal: 6, opacity: exporting ? 0.5 : 1 }}
+            accessibilityRole="button"
+            accessibilityLabel="Export this period as a CSV file"
+          >
+            <Text style={{ fontSize: 14, fontWeight: '700', color: themeColors.accent.primary }}>
+              {exporting ? 'Exporting' : 'Export'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ),
+    });
+  }, [navigation, exporting, inPeriod, categories, accounts, baseCurrency, themeColors.accent.primary]);
+
   const savingsPct = Math.round(stats.savingsRate * 100);
-  const savingsColor =
-    savingsPct >= 20 ? '#059669'
-    : savingsPct >= 5 ? '#f59e0b'
-    : '#dc2626';
+  const compactFrom = 100000;
+  const hasExpenses = filtered.expenses.length > 0;
+  const comparedTotal = comparedRows.reduce((sum, row) => sum + (row.value || 0), 0);
+  const investRows = investView === 'broker' ? brokerBreakdown : investmentBreakdown;
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.container}
-    >
-      <DateFilterBar />
-
-      <SectionHeader
-        title="Voice report"
-        hint="Speak a request. It does not use the date filter below."
-      />
-      <CustomReportCard
-        expenses={expenses}
-        income={income}
-        investments={investments}
-        transfers={transfers}
-        loans={loans}
-        categories={categories}
-        accounts={accounts}
-      />
-
-      <SectionHeader
-        title="Selected period"
-        hint="Totals follow the date filter above."
-      />
-
-      <View style={styles.periodHeader}>
-        <Text style={styles.periodLabel}>Showing</Text>
-        <Text style={styles.periodValue}>{rangeLabel}</Text>
-      </View>
-
-      <ExpandableReportSection
-        title="Period totals"
-        subtitle="Income, spending, investing and cash left."
-        collapsedHint={`Cash left ${formatMoneyCurrency(Math.abs(stats.net), baseCurrency)} · ${rangeLabel}`}
-        expanded={expanded.periodTotals}
-        onToggle={() => toggleSection('periodTotals')}
+    <KeyboardSafeView>
+      <ScrollView
+        ref={scrollRef}
+        style={styles.screen}
+        contentContainerStyle={styles.container}
       >
-        <View style={styles.statGrid}>
-          <StatCard
-            label="Income"
-            value={stats.totalIncome}
-            color="#059669"
-            baseCurrency={baseCurrency}
-          />
-          {stats.totalCredit > 0 && (
-            <StatCard
-              label="Loan credited"
-              value={stats.totalCredit}
-              color="#0d9488"
-              baseCurrency={baseCurrency}
-            />
-          )}
-          <StatCard
-            label="Expenses"
-            value={stats.totalExpense}
-            color="#dc2626"
-            baseCurrency={baseCurrency}
-          />
-          <StatCard
-            label="Invested"
-            value={stats.totalInvestment}
-            color="#7c3aed"
-            baseCurrency={baseCurrency}
-          />
-          {stats.totalRepayment > 0 && (
-            <StatCard
-              label="Loan principal"
-              value={stats.totalRepayment}
-              color="#6366f1"
-              baseCurrency={baseCurrency}
-            />
-          )}
-          <StatCard
-            label={stats.net >= 0 ? 'Cash left' : 'Over spent'}
-            value={Math.abs(stats.net)}
-            color={stats.net >= 0 ? '#0ea5e9' : '#dc2626'}
-            baseCurrency={baseCurrency}
-          />
-          <StatCard
-            label="Savings rate"
-            value={`${savingsPct}%`}
-            color={savingsColor}
-            raw
-          />
-        </View>
-        <Text style={styles.statExplain}>
-          Cash left = income + loan credited − expenses − invested − loan principal repaid.
-          Savings rate = (income − expenses) ÷ income, so money you invest or use to repay
-          loan principal still counts as saved. Loan credited is principal that landed in
-          an account (not income). Loan interest is in expenses. Moving money between your
-          own accounts is not counted here.
-        </Text>
-      </ExpandableReportSection>
-
-      <Text style={styles.groupLabel}>Group breakdowns by</Text>
-      <GroupBySelector mode={groupMode} onChange={setGroupMode} />
-
-      <CategoryBreakdownCard
-        expanded={expanded.expenses}
-        onToggle={() => toggleSection('expenses')}
-        title={`Expenses · ${groupLabel}`}
-        subtitle={`${rangeLabel} · ${expenseBreakdown.length} slice${expenseBreakdown.length === 1 ? '' : 's'}.`}
-        collapsedHint={breakdownSummary(expenseBreakdown, baseCurrency)}
-        rows={expenseBreakdown}
-        emptyText="No expenses in this period."
-        baseCurrency={baseCurrency}
-      />
-
-      <ExpandableReportSection
-        title="Must pay, need and want"
-        subtitle={`${rangeLabel} · fixed, essential or optional.`}
-        collapsedHint={natureSplit.total > 0
-          ? `Must ${Math.round((natureSplit.must / natureSplit.total) * 100)}% · Need ${Math.round((natureSplit.need / natureSplit.total) * 100)}% · Want ${Math.round((natureSplit.want / natureSplit.total) * 100)}%`
-          : 'No expenses yet'}
-        expanded={expanded.nature}
-        onToggle={() => toggleSection('nature')}
-      >
-        {natureSplit.total <= 0 ? (
-          <VisualEmptyState
-            icon="pie-chart"
-            title="No expenses in this period"
-            body="Change the date range or add an expense to see this split."
-            tint="#dc2626"
-          />
-        ) : (
-          <View style={{ gap: 10 }}>
-            <View style={styles.natureBar}>
-              {NATURES.map((n) => (
-                natureSplit[n.id] > 0 ? <View key={n.id} style={{ flex: natureSplit[n.id], backgroundColor: n.color }} /> : null
-              ))}
-            </View>
-            {NATURES.map((n) => (
-              <View key={n.id} style={styles.natureRow}>
-                <View style={[styles.natureDot, { backgroundColor: n.color }]} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.natureLabel}>{n.label}</Text>
-                  <Text style={styles.natureSub}>
-                    {Math.round((natureSplit[n.id] / natureSplit.total) * 100)}% of spending
-                    {stats.income > 0 ? ` · ${Math.round((natureSplit[n.id] / stats.income) * 100)}% of income` : ''}
-                  </Text>
-                </View>
-                <Text style={[styles.natureAmount, { color: n.color }]}>
-                  {formatMoneyCurrency(natureSplit[n.id], baseCurrency)}
+        {/* All five chips share one row, so none is cut off at the edge. */}
+        <View style={styles.presetRow}>
+          {REPORT_PRESETS.map((option) => {
+            const selected = option.key === preset;
+            return (
+              <TouchableOpacity
+                key={option.key}
+                onPress={() => setPreset(option.key)}
+                activeOpacity={0.7}
+                style={[styles.chip, styles.presetChip, selected && styles.chipSelected]}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                accessibilityLabel={option.rangeLabel ?? option.label}
+              >
+                <Text
+                  style={[styles.chipText, selected && styles.chipTextSelected]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                >
+                  {option.label}
                 </Text>
-              </View>
-            ))}
-            <Text style={styles.natureSub}>
-              Set each category's nature in More → Accounts & data → Categories, or pick it on any single expense.
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {preset === 'custom' ? <DateFilterBar modes={CUSTOM_MODES} style={styles.customBar} /> : null}
+
+        <View style={styles.tileRow}>
+          <StatTile label="Earned" color={themeColors.accent.income}>
+            {formatMoneyDisplay(stats.totalIncome, baseCurrency, { compactFrom })}
+          </StatTile>
+          <StatTile label="Spent" color={themeColors.accent.expense}>
+            {formatMoneyDisplay(stats.totalExpense, baseCurrency, { compactFrom })}
+          </StatTile>
+          <StatTile label="Savings rate" color={themeColors.text.primary}>
+            {`${savingsPct}%`}
+          </StatTile>
+        </View>
+
+        <View style={styles.tileNote}>
+          <Text style={[styles.small, styles.rowCopy]}>Savings rate counts money you invest as saved.</Text>
+          <TouchableOpacity
+            onPress={() => toggleSection('periodTotals')}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: !!expanded.periodTotals }}
+          >
+            <Text style={styles.link}>{expanded.periodTotals ? 'Hide details' : 'Details'}</Text>
+          </TouchableOpacity>
+        </View>
+
+        {expanded.periodTotals ? (
+          <View style={styles.padCard}>
+            <View>
+              <KeyValue first label="Income" value={formatMoneyDisplay(stats.totalIncome, baseCurrency)} color={themeColors.accent.income} />
+              {stats.totalCredit > 0 && (
+                <KeyValue label="Loan credited" value={formatMoneyDisplay(stats.totalCredit, baseCurrency)} color={themeColors.accent.teal} />
+              )}
+              <KeyValue label="Expenses" value={formatMoneyDisplay(stats.totalExpense, baseCurrency)} color={themeColors.accent.expense} />
+              <KeyValue label="Invested" value={formatMoneyDisplay(stats.totalInvestment, baseCurrency)} color={themeColors.accent.investment} />
+              {stats.totalRepayment > 0 && (
+                <KeyValue label="Loan principal" value={formatMoneyDisplay(stats.totalRepayment, baseCurrency)} color={themeColors.accent.transfer} />
+              )}
+              <KeyValue
+                label={stats.net >= 0 ? 'Cash left' : 'Over spent'}
+                value={formatMoneyDisplay(Math.abs(stats.net), baseCurrency)}
+                color={stats.net >= 0 ? themeColors.accent.transfer : themeColors.accent.expense}
+              />
+            </View>
+            <Text style={styles.small}>
+              Cash left is income and loans received, minus expenses, investing and loan principal.
+              Savings rate is (income − expenses) ÷ income, so investing and loan principal still
+              count as saved. Loan interest is in expenses. Transfers between your own accounts
+              are not counted.
             </Text>
           </View>
-        )}
-      </ExpandableReportSection>
+        ) : null}
 
-      <CategoryBreakdownCard
-        expanded={expanded.income}
-        onToggle={() => toggleSection('income')}
-        title={`Income · ${groupLabel}`}
-        subtitle={`${rangeLabel} · ${incomeBreakdown.length} slice${incomeBreakdown.length === 1 ? '' : 's'}.`}
-        collapsedHint={breakdownSummary(incomeBreakdown, baseCurrency)}
-        rows={incomeBreakdown}
-        emptyText="No income in this period."
-        baseCurrency={baseCurrency}
-        emptyLabel="No income in this period"
-      />
+        <View style={styles.padCard}>
+          <View style={styles.spread}>
+            <Text style={styles.sectionLabel}>Income and spending</Text>
+            <View style={styles.legend}>
+              <View style={styles.legendItem}>
+                <View style={[styles.swatch, { backgroundColor: themeColors.accent.income }]} />
+                <Text style={styles.legendText}>Income</Text>
+              </View>
+              <View style={styles.legendItem}>
+                <View style={[styles.swatch, { backgroundColor: themeColors.accent.expense }]} />
+                <Text style={styles.legendText}>Spent</Text>
+              </View>
+            </View>
+          </View>
+          <PeriodBars data={trend.buckets} />
+          {trendNote ? <Text style={styles.small}>{trendNote}</Text> : null}
+          <Text style={styles.small}>{PERIOD_UNIT_NOTE[trend.unit]}</Text>
+        </View>
 
-      <CategoryBreakdownCard
-        expanded={expanded.investments}
-        onToggle={() => toggleSection('investments')}
-        title={`Investments · ${groupLabel}`}
-        subtitle={`${rangeLabel} · ${investmentBreakdown.length} slice${investmentBreakdown.length === 1 ? '' : 's'}.`}
-        collapsedHint={breakdownSummary(investmentBreakdown, baseCurrency)}
-        rows={investmentBreakdown}
-        emptyText="No investments in this period."
-        baseCurrency={baseCurrency}
-        emptyLabel="No investments in this period"
-      />
-
-      {filtered.investments.length > 0 && (
-        <ExpandableReportSection
-          title="Investments by broker"
-          subtitle={`${rangeLabel} · where money was sent (independent of group-by above).`}
-          collapsedHint={breakdownSummary(brokerBreakdown, baseCurrency, 'broker')}
-          expanded={expanded.broker}
-          onToggle={() => toggleSection('broker')}
-        >
-          {brokerBreakdown.length === 0 ? (
+        <View>
+          <View style={[styles.spread, styles.sectionHead]}>
+            <Text style={[styles.sectionLabel, styles.sectionLabelFlex]}>
+              By {groupLabel.toLowerCase()}{hasComparison ? ', compared with last year' : ''}
+            </Text>
+            <TouchableOpacity
+              onPress={() => setGroupPickerOpen((open) => !open)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: groupPickerOpen }}
+            >
+              <Text style={styles.link}>Group by</Text>
+            </TouchableOpacity>
+          </View>
+          {groupPickerOpen ? (
+            <>
+              <GroupBySelector mode={groupMode} onChange={setGroupMode} />
+              <Text style={[styles.small, styles.groupNote]}>
+                Also groups Income and Investments under More reports.
+              </Text>
+            </>
+          ) : null}
+          {!hasExpenses ? (
+            // One message for both this breakdown and Top spends.
             <VisualEmptyState
               icon="pie-chart"
-              title="No broker activity"
-              body="Investment transactions in this period will appear here by broker."
-              tint="#6366f1"
+              title="No expenses in this period"
+              body="Change the period or add an expense to see the breakdown and your top spends."
+              tint={themeColors.accent.expense}
             />
           ) : (
-            <PieBreakdownView
-              rows={brokerBreakdown}
-              baseCurrency={baseCurrency}
-              maxLegend={6}
-              emptyLabel="No investments in this period"
-            />
-          )}
-        </ExpandableReportSection>
-      )}
-
-      <ExpandableReportSection
-        title="Top 10 expenses"
-        subtitle={`Largest single expenses in ${rangeLabel.toLowerCase()}.`}
-        collapsedHint={
-          top10.length > 0
-            ? `Top: ${formatMoneyCurrency(top10[0].amount, baseCurrency)}`
-            : 'No expenses yet'
-        }
-        expanded={expanded.top10}
-        onToggle={() => toggleSection('top10')}
-      >
-        {top10.length === 0 ? (
-          <VisualEmptyState
-            icon="receipt"
-            title="No expenses in this period"
-            body="Change the date range or add an expense to populate this ranking."
-            tint="#dc2626"
-          />
-        ) : (
-          <View style={{ gap: 4 }}>
-            {top10.map((tx, i) => {
-              const cat = categories.expense.find((c) => c.id === tx.categoryId);
-              const acc = accounts.find((a) => a.id === tx.accountId);
-              return (
-                <View key={tx.id} style={styles.topRow}>
-                  <Text style={styles.topRank}>{i + 1}</Text>
-                  <View style={styles.topBody}>
-                    <Text style={styles.topLabel} numberOfLines={1}>
-                      {cat?.emoji ?? '📌'}  {cat?.label ?? 'Unknown'}
-                      {tx.note ? `  ·  ${tx.note}` : ''}
-                    </Text>
-                    <Text style={styles.topMeta} numberOfLines={1}>
-                      {formatDate(tx.createdAt)}
-                      {acc ? `  ·  ${acc.emoji} ${acc.label}` : ''}
-                    </Text>
+            <View style={styles.card}>
+              {comparedRows.map((row, i) => (
+                <View key={row.key} style={[styles.compareRow, i > 0 && styles.divider]}>
+                  <View style={[styles.swatch, { backgroundColor: row.color ?? themeColors.text.muted }]} />
+                  <View style={styles.rowCopy}>
+                    <Text style={styles.rowName} numberOfLines={1}>{row.label}</Text>
+                    <Text style={styles.small}>{sharePercent(row.value, comparedTotal)} of spending</Text>
                   </View>
-                  <Text style={styles.topAmount}>
-                    {formatMoneyCurrency(tx.amount, baseCurrency)}
-                  </Text>
+                  <ChangePill percent={row.changePct} />
+                  <Text style={styles.rowAmount}>{formatMoneyDisplay(row.value, baseCurrency)}</Text>
                 </View>
-              );
-            })}
-          </View>
-        )}
-      </ExpandableReportSection>
-
-      <SectionHeader
-        title="Tax year (FY)"
-        hint="Indian financial year. Browse past years below."
-      />
-
-      <ExpandableReportSection
-        title={financialYear.label}
-        subtitle={
-          financialYear.isPartial
-            ? 'Year-to-date totals for tax / annual planning (1 Apr through today).'
-            : 'Full-year totals for tax / annual planning (1 Apr – 31 Mar).'
-        }
-        collapsedHint={`Cash left ${formatMoneyCurrency(financialYear.saved, baseCurrency)} · ${financialYear.isPartial ? 'FY YTD' : 'Full FY'}`}
-        expanded={expanded.fy}
-        onToggle={() => toggleSection('fy')}
-        cardStyle={styles.fyCard}
-      >
-        <FinancialYearNav
-          startYear={taxFyStartYear}
-          currentStartYear={currentFyStartYear}
-          onPrev={() => setTaxFyStartYear((y) => y - 1)}
-          onNext={() => setTaxFyStartYear((y) => Math.min(y + 1, currentFyStartYear))}
-          onJumpCurrent={() => setTaxFyStartYear(currentFyStartYear)}
-        />
-        <View style={styles.financialYearGrid}>
-          <YearMetric label="Income" value={financialYear.income} color="#059669" baseCurrency={baseCurrency} />
-          {financialYear.credit > 0 && (
-            <YearMetric label="Loan credited" value={financialYear.credit} color="#0d9488" baseCurrency={baseCurrency} />
-          )}
-          <YearMetric label="Expenses" value={financialYear.expenses} color="#dc2626" baseCurrency={baseCurrency} />
-          <YearMetric label="Invested" value={financialYear.investments} color="#7c3aed" baseCurrency={baseCurrency} />
-          {financialYear.repayment > 0 && (
-            <YearMetric label="Loan principal" value={financialYear.repayment} color="#6366f1" baseCurrency={baseCurrency} />
-          )}
-          <YearMetric
-            label="Cash left"
-            value={financialYear.saved}
-            color={financialYear.saved >= 0 ? '#0ea5e9' : '#dc2626'}
-            baseCurrency={baseCurrency}
-          />
-          {financialYear.payslipTds > 0 && (
-            <YearMetric
-              label={`TDS (${financialYear.payslipMonths} payslip${financialYear.payslipMonths === 1 ? '' : 's'})`}
-              value={financialYear.payslipTds}
-              color="#b45309"
-              baseCurrency={baseCurrency}
-            />
+              ))}
+            </View>
           )}
         </View>
-      </ExpandableReportSection>
 
-      <SectionHeader
-        title="Trends"
-        hint="Rolling 12 months · not affected by the date filter."
-      />
+        {hasExpenses && top10.length > 0 ? (
+        <View>
+          <Text style={[styles.sectionLabel, styles.sectionHead]}>Top spends</Text>
+            <View style={styles.card}>
+              {visibleTop.map((tx, i) => {
+                const cat = categories.expense.find((c) => c.id === tx.categoryId);
+                const acc = accounts.find((a) => a.id === tx.accountId);
+                const categoryName = cat?.label ?? 'Unknown';
+                const meta = [tx.note ? categoryName : '', formatDate(tx.createdAt), acc?.label ?? '']
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <View key={tx.id} style={[styles.compareRow, i > 0 && styles.divider]}>
+                    <View style={styles.rowCopy}>
+                      <Text style={styles.rowName} numberOfLines={1}>{tx.note || categoryName}</Text>
+                      <Text style={styles.small} numberOfLines={1}>{meta}</Text>
+                    </View>
+                    <Text style={[styles.rowAmount, { color: themeColors.accent.expense }]}>
+                      {formatMoneyDisplay(tx.amount, baseCurrency)}
+                    </Text>
+                  </View>
+                );
+              })}
+              {top10.length > TOP_SPENDS_PREVIEW ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    animateExpand();
+                    setShowAllTop((show) => !show);
+                  }}
+                  style={[styles.compareRow, styles.divider]}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.link}>{showAllTop ? 'Show fewer' : `Show top ${top10.length}`}</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+        </View>
+        ) : null}
 
-      <ExpandableReportSection
-        title="12-month trend"
-        subtitle="Income vs expenses, rolling from a year ago to today."
-        collapsedHint="Tap to expand chart"
-        expanded={expanded.trend}
-        onToggle={() => toggleSection('trend')}
-      >
-        <TrendBarChart data={trend} width={CHART_WIDTH} />
-      </ExpandableReportSection>
+        <View>
+          <Text style={[styles.sectionLabel, styles.sectionHead]}>More reports</Text>
+          <View style={styles.card}>
+            <ExpandableReportSection
+              first
+              icon="scale"
+              tone={{ background: themeColors.accent.primarySoft, foreground: themeColors.accent.primary }}
+              title="Must pay, need and want"
+              hint={natureSplit.total > 0
+                ? `Must ${Math.round((natureSplit.must / natureSplit.total) * 100)}% · Need ${Math.round((natureSplit.need / natureSplit.total) * 100)}% · Want ${Math.round((natureSplit.want / natureSplit.total) * 100)}%`
+                : 'No expenses in this period'}
+              expanded={expanded.nature}
+              onToggle={() => toggleSection('nature')}
+            >
+              {natureSplit.total <= 0 ? (
+                <Text style={styles.small}>No expenses in this period.</Text>
+              ) : (
+                <>
+                  <View style={styles.natureBar}>
+                    {NATURES.map((n) => (
+                      natureSplit[n.id] > 0
+                        ? <View key={n.id} style={{ flex: natureSplit[n.id], backgroundColor: natureTint(n.id, themeColors).foreground }} />
+                        : null
+                    ))}
+                  </View>
+                  <View>
+                    {NATURES.map((n, i) => {
+                      const tone = natureTint(n.id, themeColors);
+                      return (
+                        <View key={n.id} style={[styles.natureRow, i > 0 && styles.divider]}>
+                          <View style={[styles.swatch, { backgroundColor: tone.foreground }]} />
+                          <View style={styles.rowCopy}>
+                            <Text style={styles.rowName}>{n.label}</Text>
+                            <Text style={styles.small}>
+                              {Math.round((natureSplit[n.id] / natureSplit.total) * 100)}% of spending
+                              {stats.totalIncome > 0 ? ` · ${Math.round((natureSplit[n.id] / stats.totalIncome) * 100)}% of income` : ''}
+                            </Text>
+                          </View>
+                          <Text style={[styles.rowAmount, { color: tone.foreground }]}>
+                            {formatMoneyDisplay(natureSplit[n.id], baseCurrency)}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                  <Text style={styles.small}>
+                    Set each category's nature in Menu → Categories, or pick it on any single expense.
+                  </Text>
+                </>
+              )}
+            </ExpandableReportSection>
 
-      <Text style={styles.footnote}>
-        Custom report and Tax year pick their own period. The 12-month trend is always the last 12 months.
-      </Text>
-    </ScrollView>
+            <ExpandableReportSection
+              icon="target"
+              tone={{ background: themeColors.accent.primarySoft, foreground: themeColors.accent.primary }}
+              title="Budgets"
+              hint={budgetReportHint(budgetReport, baseCurrency)}
+              expanded={expanded.budgets}
+              onToggle={() => toggleSection('budgets')}
+            >
+              <BudgetReportSection
+                report={budgetReport}
+                months={budgetMonths}
+                categories={categories.expense ?? []}
+                baseCurrency={baseCurrency}
+                navigation={navigation}
+              />
+            </ExpandableReportSection>
+
+            <ExpandableReportSection
+              icon="banknote"
+              tone={{ background: themeColors.state.successSurface, foreground: themeColors.accent.income }}
+              title={`Income by ${groupLabel.toLowerCase()}`}
+              hint={totalHint(incomeBreakdown, baseCurrency, 'No income in this period')}
+              expanded={expanded.income}
+              onToggle={() => toggleSection('income')}
+            >
+              <ShareBreakdown rows={incomeBreakdown} baseCurrency={baseCurrency} empty="No income in this period." />
+            </ExpandableReportSection>
+
+            <ExpandableReportSection
+              icon="trending-up"
+              tone={{ background: themeColors.accent.investmentSoft, foreground: themeColors.accent.investment }}
+              title="Investments"
+              hint={totalHint(investRows, baseCurrency, 'No investments in this period')}
+              expanded={expanded.investments}
+              onToggle={() => toggleSection('investments')}
+            >
+              <View style={styles.chipRow}>
+                {[
+                  { id: 'category', label: groupLabel },
+                  { id: 'broker', label: 'Broker' },
+                ].map((option) => {
+                  const selected = investView === option.id;
+                  return (
+                    <TouchableOpacity
+                      key={option.id}
+                      onPress={() => setInvestView(option.id)}
+                      activeOpacity={0.7}
+                      style={[styles.chip, selected && styles.chipSelected]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                    >
+                      <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{option.label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <ShareBreakdown rows={investRows} baseCurrency={baseCurrency} empty="No investments in this period." />
+            </ExpandableReportSection>
+
+            <ExpandableReportSection
+              icon="calendar"
+              tone={{ background: themeColors.accent.goldSoft, foreground: themeColors.accent.gold }}
+              title={`Tax year ${financialYear.label}`}
+              hint={`Income ${formatMoneyDisplay(financialYear.income, baseCurrency)}${financialYear.payslipTds > 0 ? ` · TDS ${formatMoneyDisplay(financialYear.payslipTds, baseCurrency)}` : ''} · ${financialYear.isPartial ? 'so far' : 'full year'}`}
+              expanded={expanded.fy}
+              onToggle={() => toggleSection('fy')}
+            >
+              <FinancialYearNav
+                startYear={taxFyStartYear}
+                currentStartYear={currentFyStartYear}
+                onPrev={() => setTaxFyStartYear((y) => y - 1)}
+                onNext={() => setTaxFyStartYear((y) => Math.min(y + 1, currentFyStartYear))}
+                onJumpCurrent={() => setTaxFyStartYear(currentFyStartYear)}
+              />
+              <View>
+                <KeyValue first label="Income" value={formatMoneyDisplay(financialYear.income, baseCurrency)} color={themeColors.accent.income} />
+                <KeyValue
+                  label={financialYear.payslipMonths > 0
+                    ? `TDS (${financialYear.payslipMonths} payslip${financialYear.payslipMonths === 1 ? '' : 's'})`
+                    : 'TDS'}
+                  value={financialYear.payslipTds > 0 ? formatMoneyDisplay(financialYear.payslipTds, baseCurrency) : 'None recorded'}
+                  color={financialYear.payslipTds > 0 ? themeColors.state.warningSurfaceText : themeColors.text.muted}
+                />
+              </View>
+              <Text style={styles.small}>
+                TDS comes from imported payslips. For the year's spending and cash left, pick Custom → FY at the top.
+              </Text>
+            </ExpandableReportSection>
+
+            <ExpandableReportSection
+              icon="search"
+              tone={{ background: themeColors.accent.primarySoft, foreground: themeColors.accent.primary }}
+              title="Ask for a report"
+              hint="Type or say any period and subject."
+              expanded={expanded.ask}
+              onToggle={() => toggleSection('ask')}
+            >
+              <CustomReportCard
+                expenses={expenses}
+                income={income}
+                investments={investments}
+                transfers={transfers}
+                loans={loans}
+                categories={categories}
+                accounts={accounts}
+              />
+            </ExpandableReportSection>
+          </View>
+        </View>
+      </ScrollView>
+    </KeyboardSafeView>
   );
 }
 
-function breakdownSummary(rows, baseCurrency, idField = 'categoryId') {
-  if (!rows?.length) return 'No data';
-  const total = rows.reduce((s, r) => s + (r.value || 0), 0);
-  const top = rows[0];
-  const topLabel = top?.label ?? '—';
-  return `${formatMoneyCurrency(total, baseCurrency)} · ${rows.length} item${rows.length === 1 ? '' : 's'} · top ${topLabel}`;
+function totalHint(rows, baseCurrency, empty) {
+  if (!rows?.length) return empty;
+  const total = rows.reduce((sum, row) => sum + (row.value || 0), 0);
+  return `${formatMoneyDisplay(total, baseCurrency)} · top ${rows[0].label}`;
+}
+
+function StatTile({ label, color, children }) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View style={styles.statTile}>
+      <Text style={styles.small}>{label}</Text>
+      <Text style={[styles.statValue, { color }]} numberOfLines={1} adjustsFontSizeToFit>{children}</Text>
+    </View>
+  );
+}
+
+function PeriodBars({ data }) {
+  const styles = useThemedStyles(makeStyles);
+  const max = data.reduce((m, d) => Math.max(m, d.income || 0, d.expense || 0), 0);
+  if (max <= 0) {
+    return <Text style={styles.small}>No income or spending in this period.</Text>;
+  }
+  const heightOf = (value) => ((value || 0) > 0 ? Math.max(2, (value / max) * BAR_AREA_HEIGHT) : 0);
+  return (
+    <View style={styles.bars} accessible accessibilityRole="image" accessibilityLabel="Income and spending across the selected period">
+      {data.map((d) => (
+        <View key={d.key} style={styles.barMonth}>
+          <View style={styles.barPair}>
+            <View style={[styles.bar, styles.barIncome, { height: heightOf(d.income) }]} />
+            <View style={[styles.bar, styles.barExpense, { height: heightOf(d.expense) }]} />
+          </View>
+          <Text style={[styles.barLabel, d.current && styles.barLabelNow]} numberOfLines={1}>{d.label}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function ChangePill({ percent }) {
+  const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
+  if (percent == null) return null;
+  const tone = percent > 0
+    ? { background: themeColors.state.errorSurface, foreground: themeColors.accent.expense }
+    : percent < 0
+      ? { background: themeColors.state.successSurface, foreground: themeColors.accent.income }
+      : { background: themeColors.bg.surfaceAlt, foreground: themeColors.text.secondary };
+  const arrow = percent > 0 ? '▲ ' : percent < 0 ? '▼ ' : '';
+  return (
+    <View style={[styles.pill, { backgroundColor: tone.background }]}>
+      <Text style={[styles.pillText, { color: tone.foreground }]}>{arrow}{Math.abs(percent)}%</Text>
+    </View>
+  );
 }
 
 function FinancialYearNav({
@@ -583,7 +804,7 @@ function FinancialYearNav({
         accessibilityRole="button"
         accessibilityLabel="Previous financial year"
       >
-        <AppIcon name="chevron-left" size={18} color={themeColors.text.secondary} strokeWidth={2.4} />
+        <AppIcon name="chevron-left" size={18} color={themeColors.accent.primary} strokeWidth={2.4} />
       </TouchableOpacity>
       <TouchableOpacity
         onPress={onJumpCurrent}
@@ -592,8 +813,8 @@ function FinancialYearNav({
         accessibilityRole="button"
         accessibilityLabel={`${fy.label}. Tap to jump to current financial year`}
       >
-        <Text style={styles.fyNavLabel}>{fy.label}</Text>
-        <Text style={styles.fyNavHint}>
+        <Text style={styles.rowName}>{fy.label}</Text>
+        <Text style={styles.small}>
           {fy.isPartial ? '1 Apr – today' : '1 Apr – 31 Mar'}
         </Text>
       </TouchableOpacity>
@@ -605,48 +826,46 @@ function FinancialYearNav({
         accessibilityRole="button"
         accessibilityLabel="Next financial year"
       >
-        <AppIcon name="chevron-right" size={18} color={themeColors.text.secondary} strokeWidth={2.4} />
+        <AppIcon name="chevron-right" size={18} color={themeColors.accent.primary} strokeWidth={2.4} />
       </TouchableOpacity>
     </View>
   );
 }
 
 function ExpandableReportSection({
+  icon,
+  tone,
   title,
-  subtitle,
-  collapsedHint,
+  hint,
   expanded,
   onToggle,
   children,
-  cardStyle,
+  first = false,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   return (
-    <View style={[styles.card, cardStyle]}>
+    <View style={!first && styles.divider}>
       <TouchableOpacity
         onPress={onToggle}
         activeOpacity={0.7}
         style={styles.expandHeader}
         accessibilityRole="button"
-        accessibilityState={{ expanded }}
+        accessibilityState={{ expanded: !!expanded }}
         accessibilityLabel={`${title}, ${expanded ? 'expanded' : 'collapsed'}`}
       >
-        <View style={styles.expandHeaderText}>
-          <Text style={styles.cardTitle}>{title}</Text>
-          {expanded && subtitle ? (
-            <Text style={styles.cardSub}>{subtitle}</Text>
-          ) : (
-            <Text style={styles.collapsedHint} numberOfLines={2}>
-              {collapsedHint ?? subtitle}
-            </Text>
-          )}
+        <View style={[styles.tile, { backgroundColor: tone.background }]}>
+          <AppIcon name={icon} size={20} color={tone.foreground} strokeWidth={2} />
+        </View>
+        <View style={styles.rowCopy}>
+          <Text style={styles.name} numberOfLines={1}>{title}</Text>
+          <Text style={styles.small} numberOfLines={1}>{hint}</Text>
         </View>
         <AppIcon
           name={expanded ? 'chevron-up' : 'chevron-down'}
           size={18}
-          color={themeColors.text.secondary}
-          strokeWidth={2.2}
+          color={themeColors.text.muted}
+          strokeWidth={2}
         />
       </TouchableOpacity>
       {expanded ? (
@@ -658,20 +877,10 @@ function ExpandableReportSection({
   );
 }
 
-function SectionHeader({ title, hint }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.sectionHeader}>
-      <Text style={styles.sectionTitle}>{title}</Text>
-      {hint ? <Text style={styles.sectionHint}>{hint}</Text> : null}
-    </View>
-  );
-}
-
 function GroupBySelector({ mode, onChange }) {
   const styles = useThemedStyles(makeStyles);
   return (
-    <View style={styles.groupRow}>
+    <View style={[styles.chipRow, styles.groupRow]}>
       {REPORT_GROUP_MODES.map((m) => {
         const selected = m.id === mode;
         return (
@@ -679,9 +888,11 @@ function GroupBySelector({ mode, onChange }) {
             key={m.id}
             onPress={() => onChange(m.id)}
             activeOpacity={0.7}
-            style={[styles.groupChip, selected && styles.groupChipSelected]}
+            style={[styles.chip, selected && styles.chipSelected]}
+            accessibilityRole="button"
+            accessibilityState={{ selected }}
           >
-            <Text style={[styles.groupChipText, selected && styles.groupChipTextSelected]}>
+            <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
               {m.label}
             </Text>
           </TouchableOpacity>
@@ -691,63 +902,12 @@ function GroupBySelector({ mode, onChange }) {
   );
 }
 
-function CategoryBreakdownCard({
-  title,
-  subtitle,
-  collapsedHint,
-  rows,
-  emptyText,
-  baseCurrency,
-  emptyLabel = 'No data in this period',
-  expanded,
-  onToggle,
-}) {
+function KeyValue({ label, value, color, first = false }) {
   const styles = useThemedStyles(makeStyles);
   return (
-    <ExpandableReportSection
-      title={title}
-      subtitle={subtitle}
-      collapsedHint={collapsedHint}
-      expanded={expanded}
-      onToggle={onToggle}
-    >
-      {rows.length === 0 ? (
-        <VisualEmptyState
-          icon="pie-chart"
-          title={emptyText}
-          body="Change the date range or record a transaction to see this breakdown."
-        />
-      ) : (
-        <PieBreakdownView
-          rows={rows}
-          baseCurrency={baseCurrency}
-          emptyLabel={emptyLabel}
-        />
-      )}
-    </ExpandableReportSection>
-  );
-}
-
-function StatCard({ label, value, color, baseCurrency, raw = false }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.statCard}>
-      <Text style={styles.statLabel}>{label}</Text>
-      <Text style={[styles.statValue, { color }]} numberOfLines={1}>
-        {raw ? value : formatMoneyDisplay(value, baseCurrency)}
-      </Text>
-    </View>
-  );
-}
-
-function YearMetric({ label, value, color, baseCurrency }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.financialYearMetric}>
-      <Text style={styles.financialYearLabel}>{label}</Text>
-      <Text style={[styles.financialYearValue, { color }]} numberOfLines={1}>
-        {formatMoneyDisplay(value, baseCurrency)}
-      </Text>
+    <View style={[styles.keyValue, !first && styles.divider]}>
+      <Text style={styles.keyLabel}>{label}</Text>
+      <Text style={[styles.keyAmount, { color }]} numberOfLines={1}>{value}</Text>
     </View>
   );
 }
@@ -755,160 +915,141 @@ function YearMetric({ label, value, color, baseCurrency }) {
 function formatDate(iso) {
   const d = new Date(iso);
   return d.toLocaleDateString(undefined, {
-    day: '2-digit',
+    day: 'numeric',
     month: 'short',
   });
 }
 
 const makeStyles = (c) => ({
   screen: { flex: 1, backgroundColor: c.bg.canvas },
-  container: {
-    padding: spacing.lg,
-    paddingBottom: 60,
-    gap: spacing.md,
-  },
-
-  periodHeader: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-  },
-  periodLabel: {
-    fontSize: 11,
-    color: c.text.secondary,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
-  },
-  periodValue: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.primary,
-  },
-
-  sectionHeader: {
-    marginTop: spacing.sm,
-    paddingTop: spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: c.border.subtle,
-    gap: 4,
-  },
-  sectionTitle: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: c.text.primary,
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-  },
-  sectionHint: {
-    fontSize: 11,
-    color: c.text.muted,
-    lineHeight: 15,
-  },
-
-  groupLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: c.text.secondary,
-    letterSpacing: 0.5,
-    textTransform: 'uppercase',
-    marginTop: spacing.xs,
-  },
-  groupRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  groupChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 20,
-    backgroundColor: c.bg.surfaceAlt,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  groupChipSelected: {
-    backgroundColor: c.accent.primary ?? c.accent.primary,
-    borderColor: c.accent.primary ?? c.accent.primary,
-  },
-  groupChipText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: c.text.secondary,
-  },
-  groupChipTextSelected: {
-    color: c.text.onHero,
-  },
-
-  statGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-  },
-  statCard: {
-    flexBasis: '48%',
-    flexGrow: 1,
-    backgroundColor: c.bg.surface,
-    padding: spacing.md,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  statLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: c.text.secondary,
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
-  },
-  statValue: {
-    fontSize: 20,
-    fontWeight: '800',
-    marginTop: 4,
-  },
-  statExplain: {
-    fontSize: 11,
-    color: c.text.muted,
-    lineHeight: 16,
-    marginTop: -4,
-  },
+  container: { padding: 16, paddingBottom: 40, gap: 16 },
 
   card: {
     backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.lg,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    marginTop: spacing.sm,
-    overflow: 'hidden',
   },
-  expandHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing.sm,
-  },
-  expandHeaderText: {
-    flex: 1,
-    gap: 2,
-  },
-  expandBody: {
-    marginTop: spacing.md,
-  },
-  collapsedHint: {
-    fontSize: 12,
-    color: c.text.muted,
-    marginTop: 2,
-  },
-  fyCard: {
-    borderColor: c.accent.primary ?? c.accent.primary,
+  padCard: {
+    backgroundColor: c.bg.surface,
+    borderRadius: 18,
     borderWidth: 1,
+    borderColor: c.border.subtle,
+    padding: 16,
+    gap: 12,
   },
-  fyNavRow: {
+  spread: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  divider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  sectionHead: { marginBottom: 8 },
+  sectionLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 1,
+    textTransform: 'uppercase',
+    color: c.text.muted,
+  },
+  sectionLabelFlex: { flex: 1 },
+  name: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  small: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  link: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
+  rowCopy: { flex: 1, minWidth: 0 },
+  rowName: { fontSize: 14, fontWeight: '600', color: c.text.primary },
+  rowAmount: {
+    minWidth: 78,
+    textAlign: 'right',
+    fontSize: 14,
+    fontWeight: '700',
+    color: c.text.primary,
+    fontVariant: ['tabular-nums'],
+  },
+
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  presetRow: { flexDirection: 'row', gap: 6 },
+  presetChip: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 10 },
+  groupRow: { marginBottom: 10 },
+  chip: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    backgroundColor: c.bg.surface,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+  },
+  chipSelected: { backgroundColor: c.text.primary, borderColor: c.text.primary },
+  chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
+  chipTextSelected: { color: c.bg.canvas },
+
+  tileRow: { flexDirection: 'row', gap: 10 },
+  customBar: { marginBottom: 0 },
+  tileNote: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: -6 },
+  groupNote: { marginTop: -4, marginBottom: 10 },
+  statTile: {
+    flex: 1,
+    minWidth: 0,
+    backgroundColor: c.bg.surface,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    borderRadius: 16,
+    padding: 12,
+  },
+  statValue: {
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    marginTop: 2,
+    fontVariant: ['tabular-nums'],
+  },
+
+  legend: { flexDirection: 'row', gap: 10 },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  legendText: { fontSize: 12, color: c.text.secondary },
+  swatch: { width: 10, height: 10, borderRadius: 3 },
+  bars: { flexDirection: 'row', gap: 2 },
+  barMonth: { flex: 1, alignItems: 'center', gap: 5 },
+  // Bars narrow when a period has many of them (up to ~16), capped at 7px.
+  barPair: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'center', gap: 1, height: BAR_AREA_HEIGHT, width: '100%' },
+  bar: { width: '40%', maxWidth: 7, borderTopLeftRadius: 3, borderTopRightRadius: 3 },
+  barIncome: { backgroundColor: c.accent.income },
+  barExpense: { backgroundColor: c.accent.expense },
+  barLabel: { fontSize: 10, color: c.text.muted },
+  barLabelNow: { color: c.text.primary, fontWeight: '700' },
+
+  compareRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: spacing.sm,
-    paddingHorizontal: 2,
+    gap: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
   },
+  pill: { borderRadius: 999, paddingVertical: 3, paddingHorizontal: 9 },
+  pillText: { fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+
+  expandHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  tile: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  expandBody: { paddingHorizontal: 14, paddingBottom: 14, gap: 10 },
+
+  keyValue: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingVertical: 10,
+  },
+  keyLabel: { flexShrink: 1, fontSize: 14, color: c.text.secondary },
+  keyAmount: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
+
+  fyNavRow: { flexDirection: 'row', alignItems: 'center' },
   fyNavBtn: {
     width: 36,
     height: 36,
@@ -916,108 +1057,9 @@ const makeStyles = (c) => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  fyNavBtnDisabled: {
-    opacity: 0.35,
-  },
-  fyNavLabelBtn: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-  },
-  fyNavLabel: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: c.text.primary,
-  },
-  fyNavHint: {
-    fontSize: 10,
-    fontWeight: '600',
-    color: c.text.muted,
-    marginTop: 2,
-  },
-  cardTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: c.text.primary,
-  },
-  cardSub: {
-    fontSize: 12,
-    color: c.text.secondary,
-    marginTop: 2,
-  },
-  financialYearGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-    marginTop: spacing.md,
-  },
-  financialYearMetric: {
-    flexBasis: '47%',
-    flexGrow: 1,
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: radii.md,
-    padding: spacing.sm,
-  },
-  financialYearLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: c.text.secondary,
-    letterSpacing: 0.5,
-    textTransform: 'uppercase',
-  },
-  financialYearValue: {
-    fontSize: 16,
-    fontWeight: '800',
-    marginTop: 4,
-  },
-  emptyInline: {
-    fontSize: 13,
-    color: c.text.muted,
-    fontStyle: 'italic',
-    marginTop: spacing.sm,
-  },
+  fyNavBtnDisabled: { opacity: 0.35 },
+  fyNavLabelBtn: { flex: 1, alignItems: 'center', paddingVertical: 4, paddingHorizontal: 8 },
 
-  natureBar: { flexDirection: 'row', height: 10, borderRadius: 5, overflow: 'hidden', backgroundColor: c.bg.surfaceAlt },
-  natureRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  natureDot: { width: 10, height: 10, borderRadius: 5 },
-  natureLabel: { fontSize: 14, fontWeight: '700', color: c.text.primary },
-  natureSub: { fontSize: 11, color: c.text.secondary, lineHeight: 16 },
-  natureAmount: { fontSize: 14, fontWeight: '800' },
-  topRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.subtle,
-  },
-  topRank: {
-    width: 20,
-    fontSize: 12,
-    color: c.text.muted,
-    fontWeight: '700',
-  },
-  topBody: { flex: 1, gap: 2 },
-  topLabel: {
-    fontSize: 13,
-    color: c.text.primary,
-    fontWeight: '600',
-  },
-  topMeta: {
-    fontSize: 11,
-    color: c.text.muted,
-  },
-  topAmount: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: c.accent.expense,
-    marginLeft: spacing.sm,
-  },
-
-  footnote: {
-    fontSize: 11,
-    color: c.text.muted,
-    marginTop: spacing.md,
-    lineHeight: 16,
-  },
+  natureBar: { flexDirection: 'row', height: 8, borderRadius: 4, overflow: 'hidden', backgroundColor: c.bg.surfaceAlt },
+  natureRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
 });

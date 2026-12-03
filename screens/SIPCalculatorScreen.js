@@ -1,5 +1,5 @@
 // ----------------------------------------------------------------------------
-// SIP Planner
+// SIP planner
 //
 // Formula (Future Value of a monthly SIP, ANNUITY-DUE convention):
 //     FV = P × [((1+r)^n − 1) / r] × (1+r)
@@ -16,17 +16,20 @@
 // Edge case: r = 0 → FV = P × n.
 // ----------------------------------------------------------------------------
 
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ScrollView,
   View,
   Text,
-  KeyboardAvoidingView,
   Platform,
 } from 'react-native';
 
 import CalculatorField from '../components/CalculatorField';
 import CalculatorScenarioManager from '../components/CalculatorScenarioManager';
+import {
+  BigValue, CalcCard, FieldRow, Note, SectionLabel, SpacedRow, SplitBar, StatText, StatusPill, formatRupeesCompact,
+} from '../components/CalculatorUi';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 import { STORAGE_KEYS } from '../constants';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { LIMITS, checkNumber, enterPrompt, missingFields } from '../lib/calcChecks';
@@ -106,25 +109,45 @@ export default function SIPCalculatorScreen() {
     setGoal(saved.goal ?? '');
   };
 
+  const goalAmount = Number(goal) || 0;
+  const targetShort = result.ok && result.goalShortfall > 0;
+
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <KeyboardSafeView style={{ flex: 1 }}>
       <ScrollView
         style={styles.screen}
         contentContainerStyle={styles.container}
         keyboardShouldPersistTaps="handled"
       >
+        <CalcCard>
+          <SectionLabel>{result.ok ? `Future value in ${Number(years)} years` : 'Future value'}</SectionLabel>
+          <BigValue color={colors.accent.investment}>{result.ok ? formatRupeesCompact(result.futureValue) : '—'}</BigValue>
+          {result.ok ? (
+            <>
+              <SplitBar
+                first={investedPct}
+                second={100 - investedPct}
+                firstColor={colors.accent.transfer}
+                secondColor={colors.accent.income}
+              />
+              <SpacedRow>
+                <StatText label="Invested" value={formatRupeesCompact(result.invested)} />
+                <StatText label="Returns" value={formatRupeesCompact(result.returns)} color={colors.accent.income} />
+              </SpacedRow>
+              <Note>Worth {formatRupeesCompact(result.todayValue)} in today's money.</Note>
+            </>
+          ) : (
+            <Note>
+              {enterPrompt(missingFields([
+                ['Monthly investment', monthly],
+                ['Duration', years],
+              ])) || (expected.trim() === '' ? 'Enter expected return' : 'Check the values below')}
+            </Note>
+          )}
+        </CalcCard>
+
         <CalculatorField
-          label="Existing lump sum"
-          value={lumpSum}
-          onChangeText={setLumpSum}
-          prefix="₹"
-          placeholder="0"
-        />
-        <CalculatorField
-          label="Monthly Investment"
+          label="Monthly investment"
           value={monthly}
           onChangeText={setMonthly}
           prefix="₹"
@@ -132,29 +155,48 @@ export default function SIPCalculatorScreen() {
           warning={checkNumber(monthly, { label: 'Monthly investment', positive: true })}
         />
         <CalculatorField
-          label="Annual SIP step-up"
-          value={stepUp}
-          onChangeText={setStepUp}
-          suffix="%"
-          placeholder="10"
-          warning={checkNumber(stepUp, { label: 'Step-up', max: LIMITS.stepUpPct, unit: '%' })}
+          label="Existing lump sum"
+          value={lumpSum}
+          onChangeText={setLumpSum}
+          prefix="₹"
+          placeholder="0"
         />
-        <CalculatorField
-          label="Expected Return (per year)"
-          value={expected}
-          onChangeText={setExpected}
-          suffix="%"
-          placeholder="12"
-          warning={checkNumber(expected, { label: 'Return', max: LIMITS.annualReturnPct, unit: '%' })}
-        />
-        <CalculatorField
-          label="Expected inflation"
-          value={inflation}
-          onChangeText={setInflation}
-          suffix="%"
-          placeholder="6"
-          warning={checkNumber(inflation, { label: 'Inflation', max: LIMITS.inflationPct, unit: '%' })}
-        />
+        <FieldRow>
+          <CalculatorField
+            label="Annual SIP step-up"
+            value={stepUp}
+            onChangeText={setStepUp}
+            suffix="%"
+            placeholder="10"
+            warning={checkNumber(stepUp, { label: 'Step-up', max: LIMITS.stepUpPct, unit: '%' })}
+          />
+          <CalculatorField
+            label="Expected return"
+            value={expected}
+            onChangeText={setExpected}
+            suffix="%"
+            placeholder="12"
+            warning={checkNumber(expected, { label: 'Return', max: LIMITS.annualReturnPct, unit: '%' })}
+          />
+        </FieldRow>
+        <FieldRow>
+          <CalculatorField
+            label="Expected inflation"
+            value={inflation}
+            onChangeText={setInflation}
+            suffix="%"
+            placeholder="6"
+            warning={checkNumber(inflation, { label: 'Inflation', max: LIMITS.inflationPct, unit: '%' })}
+          />
+          <CalculatorField
+            label="Duration"
+            value={years}
+            onChangeText={setYears}
+            suffix="yrs"
+            placeholder="10"
+            warning={checkNumber(years, { label: 'Duration', positive: true, max: LIMITS.tenureYears, unit: ' years' })}
+          />
+        </FieldRow>
         <CalculatorField
           label="Target corpus (optional)"
           value={goal}
@@ -162,101 +204,25 @@ export default function SIPCalculatorScreen() {
           prefix="₹"
           placeholder="5000000"
         />
-        <CalculatorField
-          label="Duration"
-          value={years}
-          onChangeText={setYears}
-          suffix="years"
-          placeholder="10"
-          warning={checkNumber(years, { label: 'Duration', positive: true, max: LIMITS.tenureYears, unit: ' years' })}
-        />
 
-        <View style={styles.resultCard}>
-          <Text style={styles.resultLabel}>Future Value</Text>
-          <Text style={styles.resultValue}>
-            {result.ok ? formatMoney(result.futureValue) : '—'}
-          </Text>
-          {result.ok ? (
-            <Text style={styles.resultSub}>
-              after {result.months} months
-            </Text>
-          ) : (
-            <Text style={styles.resultSub}>
-              {enterPrompt(missingFields([
-                ['Monthly investment', monthly],
-                ['Duration', years],
-              ])) || (expected.trim() === '' ? 'Enter expected return' : 'Check the values above')}
-            </Text>
-          )}
-        </View>
-
-        <View style={styles.detailCard}>
-          <DetailRow
-            label="Total Invested"
-            value={result.ok ? formatMoney(result.invested) : '—'}
-            color={colors.accent.income}
-          />
-          <View style={styles.divider} />
-          <DetailRow
-            label="Estimated Returns"
-            value={result.ok ? formatMoney(result.returns) : '—'}
-            color={colors.accent.investment}
-          />
-          <View style={styles.divider} />
-          <DetailRow
-            label="Value in today's money"
-            value={result.ok ? formatMoney(result.todayValue) : '—'}
-          />
-          {result.ok && result.requiredMonthly != null ? (
-            <>
-              <View style={styles.divider} />
-              <DetailRow
-                label="Monthly SIP needed for target"
-                value={formatMoney(result.requiredMonthly)}
-                color={colors.accent.gold}
-              />
-              <View style={styles.divider} />
-              <DetailRow
-                label="Target status"
-                value={result.goalShortfall > 0 ? `${formatMoney(result.goalShortfall)} short` : 'On track'}
-                color={result.goalShortfall > 0 ? colors.accent.expense : colors.accent.income}
-              />
-            </>
-          ) : null}
-          <View style={styles.divider} />
-          <DetailRow
-            label="Future Value"
-            value={result.ok ? formatMoney(result.futureValue) : '—'}
-            emphasize
-          />
-        </View>
-
-        {result.ok && (
-          <>
-            <Text style={styles.breakdownTitle}>Growth breakdown</Text>
-            <View style={styles.barTrack}>
-              <View
-                style={[
-                  styles.barSegment,
-                  { flex: investedPct, backgroundColor: colors.accent.income },
-                ]}
-              />
-              <View
-                style={[
-                  styles.barSegment,
-                  { flex: 100 - investedPct, backgroundColor: colors.accent.investment },
-                ]}
-              />
+        {result.ok && result.requiredMonthly != null ? (
+          <View style={styles.statusCard}>
+            <View style={styles.statusCopy}>
+              <Text style={styles.statusName}>Target status</Text>
+              <Note>
+                {targetShort
+                  ? `${formatRupeesCompact(result.goalShortfall)} short of your ${formatRupeesCompact(goalAmount)} target. A SIP of ${formatRupeesCompact(result.requiredMonthly)} a month would reach it.`
+                  : `This plan passes your ${formatRupeesCompact(goalAmount)} target.`}
+              </Note>
             </View>
-            <View style={styles.legendRow}>
-              <Legend color={colors.accent.income} label="Invested" pct={investedPct} />
-              <Legend color={colors.accent.investment} label="Returns"  pct={100 - investedPct} />
-            </View>
-          </>
-        )}
-        <Text style={styles.disclaimer}>
-          Projections assume a constant return and annual step-up. Today's value adjusts for inflation; taxes and market volatility are not included.
-        </Text>
+            <StatusPill
+              label={targetShort ? 'Short' : 'On track'}
+              background={targetShort ? colors.state.errorSurface : colors.state.successSurface}
+              color={targetShort ? colors.accent.expense : colors.accent.income}
+            />
+          </View>
+        ) : null}
+
         {result.ok ? (
           <CalculatorScenarioManager
             storageKey={STORAGE_KEYS.sip_scenarios}
@@ -269,92 +235,28 @@ export default function SIPCalculatorScreen() {
             onLoad={loadScenario}
           />
         ) : null}
+        <Note>
+          Projections assume a constant return and annual step-up. Today's value adjusts for inflation; taxes and market volatility are not included.
+        </Note>
       </ScrollView>
-    </KeyboardAvoidingView>
-  );
-}
-
-function DetailRow({ label, value, color, emphasize }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.detailRow}>
-      <View style={styles.detailLeft}>
-        {color ? <View style={[styles.dot, { backgroundColor: color }]} /> : null}
-        <Text style={styles.detailLabel}>{label}</Text>
-      </View>
-      <Text style={[styles.detailValue, emphasize && styles.detailValueBold]}>
-        {value}
-      </Text>
-    </View>
-  );
-}
-
-function Legend({ color, label, pct }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.legendItem}>
-      <View style={[styles.dot, { backgroundColor: color }]} />
-      <Text style={styles.legendText}>
-        {label} · {pct.toFixed(1)}%
-      </Text>
-    </View>
+    </KeyboardSafeView>
   );
 }
 
 const makeStyles = (c) => ({
   screen:    { flex: 1, backgroundColor: c.bg.canvas },
-  container: { padding: 16, paddingBottom: 40 },
-
-  resultCard: {
-    backgroundColor: c.bg.heroGreen,
-    borderRadius: 16,
-    padding: 20,
+  container: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 32, gap: 14 },
+  statusCard: {
+    flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 8,
-    marginBottom: 16,
-  },
-  resultLabel: { color: c.state.successFg, fontSize: 13, fontWeight: '600' },
-  resultValue: { color: c.text.onHero, fontSize: 34, fontWeight: '800', marginTop: 4 },
-  resultSub:   { color: c.state.successFg, fontSize: 12, marginTop: 4 },
-
-  detailCard: {
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
     backgroundColor: c.bg.surface,
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    marginBottom: 20,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
   },
-  detailRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 14,
-  },
-  detailLeft:  { flexDirection: 'row', alignItems: 'center' },
-  detailLabel: { fontSize: 14, color: c.text.secondary, fontWeight: '500' },
-  detailValue: { fontSize: 15, color: c.text.primary, fontWeight: '600' },
-  detailValueBold: { fontSize: 17, fontWeight: '800' },
-  divider:     { height: 1, backgroundColor: c.border.subtle },
-
-  dot: { width: 8, height: 8, borderRadius: 4, marginRight: 8 },
-
-  breakdownTitle: {
-    fontSize: 13, color: c.text.secondary, fontWeight: '600',
-    marginBottom: 8,
-  },
-  barTrack: {
-    flexDirection: 'row',
-    height: 14,
-    borderRadius: 7,
-    overflow: 'hidden',
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  barSegment: { height: '100%' },
-  legendRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 10,
-  },
-  legendItem: { flexDirection: 'row', alignItems: 'center' },
-  legendText: { fontSize: 12, color: c.text.secondary, fontWeight: '500' },
-  disclaimer: { marginTop: 18, fontSize: 11, lineHeight: 16, color: c.text.muted, textAlign: 'center' },
+  statusCopy: { flex: 1, minWidth: 0 },
+  statusName: { fontSize: 15, fontWeight: '600', color: c.text.primary },
 });

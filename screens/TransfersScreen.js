@@ -8,15 +8,16 @@
 //
 //   [ + New transfer ]  (opens inline form)
 //
-//   Row list grouped by day (sticky headers) with kind breakdown chart.
+//   Summary (moved, in base currency), Top routes between your own accounts,
+//   then the row list grouped by day (sticky headers).
 //
 // Actions:
 //   - + New   → inline TransferForm at top
 //   - Tap row → bottom-sheet Modal with the same TransferForm in edit mode
-//   - swipe left → confirm, then undo-toast; reverses NetWorth + expense side effects
+//   - swipe left → Delete, then undo-toast; reverses NetWorth + expense side effects
 // ----------------------------------------------------------------------------
 
-import { useLayoutEffect, useMemo, useRef, useState, useEffect } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useEffect } from 'react';
 import {
   DeviceEventEmitter,
   Modal,
@@ -29,46 +30,53 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
 
 import TransferForm from '../components/TransferForm';
 import AppIcon from '../components/AppIcon';
-import CategoryPieChart, { PieLegendList } from '../components/CategoryPieChart';
-import DateFilterBar from '../components/DateFilterBar';
 import SwipeableDeleteRow from '../components/SwipeableDeleteRow';
 import TransactionDayHeader from '../components/TransactionDayHeader';
 import { useDateFilter } from '../contexts/DateFilterContext';
+import MoneySummaryCard from '../components/MoneySummaryCard';
 import { useNetWorth } from '../contexts/NetWorthContext';
 import { useSettings } from '../contexts/SettingsContext';
-import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { useTheme, useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { categoryTint } from '../lib/categoryIcons';
 import { EmptyState as VisualEmptyState } from '../components/UiPrimitives';
 import { useToast } from '../contexts/ToastContext';
 import { useConfirmSheet } from '../contexts/ConfirmSheetContext';
 import { useTransfers } from '../contexts/TransfersContext';
 import { useLoans } from '../contexts/LoansContext';
-import { KIND_META, kindLabel, transferSubtitle } from '../lib/transfers';
+import { useRecurring } from '../contexts/RecurringContext';
+import {
+  KIND_META,
+  kindLabel,
+  topTransferRoutes,
+  transferAmountInBase,
+  transferCurrency,
+  transferSubtitle,
+} from '../lib/transfers';
 import { findItemInDaySections, groupItemsByDay } from '../lib/transactionDayGroups';
 import { sortByCreatedAtDesc } from '../lib/transactionSort';
-import { elevation, radii, spacing } from '../lib/theme';
+import { radii, spacing } from '../lib/theme';
 import { formatMoney as formatMoneyCurrency } from '../lib/currency';
 import { accountCurrencyMismatchMessage, formatMoney as formatLoanMoney } from '../lib/loans';
-import { openTransactionsTab } from '../lib/navigationTabReset';
 import { withAlpha } from '../lib/colorAlpha';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 
-const TRANSFER_ACCENT = '#0ea5e9';
 
 export default function TransfersScreen({ navigation, route, embedded = false }) {
-  const tabNavigation = useNavigation();
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const { transfers, addTransfer, updateTransfer, deleteTransfer } =
     useTransfers();
   const { deleteEvent, loans, logEmi } = useLoans();
-  const { accounts, accountGroups, baseCurrency } = useSettings();
+  const { addRule } = useRecurring();
+  const { accounts, accountGroups, baseCurrency, fxRates } = useSettings();
   const { assets, liabilities } = useNetWorth();
   const { showToast, showUndoableToast } = useToast();
   const { confirm } = useConfirmSheet();
-  const { filterByRange, label: rangeLabel, isAllTime } = useDateFilter();
+  const { filterByRange, label: rangeLabel } = useDateFilter();
+  const [showAccountFilter, setShowAccountFilter] = useState(false);
 
   const focusId = route?.params?.focusId ?? null;
   const listRef = useRef(null);
@@ -79,9 +87,16 @@ export default function TransfersScreen({ navigation, route, embedded = false })
 
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(null); // full transfer object OR null
-  const [fromAccountId, setFromAccountId] = useState(null);
-  const [toAccountId, setToAccountId] = useState(null);
-  const [chartSelection, setChartSelection] = useState(null);
+  const [fromState, setFromAccountId] = useState(null);
+  const [toState, setToAccountId] = useState(null);
+  // On the Money tab these are set from its filter sheet.
+  const fromAccountId = embedded ? (route?.params?.fromAccountId ?? null) : fromState;
+  const toAccountId = embedded ? (route?.params?.toAccountId ?? null) : toState;
+  const clearAccountFilters = () => {
+    route?.params?.onClearAccounts?.();
+    setFromAccountId(null);
+    setToAccountId(null);
+  };
 
   const dateFilteredTransfers = useMemo(
     () => sortByCreatedAtDesc(filterByRange(transfers)),
@@ -177,12 +192,37 @@ export default function TransfersScreen({ navigation, route, embedded = false })
       showToast('Loan repayment tracked', { variant: 'success', duration: 1800 });
       return;
     }
-    const res = addTransfer(values);
+    const { repeat, ...transferValues } = values;
+    const res = addTransfer(transferValues);
     if (!res.ok) {
       showToast(errorMessage(res.reason), { variant: 'error' });
       return;
     }
     setCreating(false);
+    if (repeat) {
+      // The transfer just saved is the first occurrence; the rule books the
+      // ones after it (RecurringTransferSync).
+      const rule = addRule({
+        type: 'transfer',
+        amount: transferValues.amount,
+        accountId: transferValues.accountId,
+        targetAccountId: transferValues.targetAccountId,
+        note: transferValues.note,
+        tags: transferValues.tags,
+        frequency: repeat.frequency,
+        startDate: new Date(transferValues.createdAt),
+        backfillPast: false,
+        firstOccurrenceRecorded: true,
+      });
+      if (rule) {
+        // Tie the first transfer to its rule, so deleting the rule can take it too.
+        updateTransfer(res.transfer.id, { recurringRuleId: rule.id });
+        showToast('Transfer saved · repeats ' + repeat.frequency, { variant: 'success', duration: 2000 });
+      } else {
+        showToast('Transfer saved, but the repeat rule could not be created.', { variant: 'warning', duration: 3500 });
+      }
+      return;
+    }
     showToast('Transfer saved', { variant: 'success', duration: 1500 });
   };
 
@@ -197,20 +237,22 @@ export default function TransfersScreen({ navigation, route, embedded = false })
     showToast('Transfer updated', { variant: 'success', duration: 1500 });
   };
 
+  // Swipe, then tap Delete: the tap is the confirmation; the toast offers Undo.
   const handleDelete = async (transfer) => {
     const label = kindLabel(transfer.kind);
-    const ok = await confirm({
-      title: 'Delete this move?',
-      message: `${label} · ${formatMoneyCurrency(transfer.amount, baseCurrency)}\n\nThis can be undone for a few seconds after deleting.`,
-      confirmLabel: 'Delete',
-      destructive: true,
-    });
-    if (!ok) return;
 
     // Formal-loan repayments are projections of an EMI/prepayment event.
     // Delete the owning event so the loan timeline, outstanding principal,
     // transfer row and linked interest expense are reconciled together.
+    // That cannot be undone, so it is the one swipe delete that still asks.
     if (transfer.linkedLoanId && transfer.linkedLoanEventId) {
+      const ok = await confirm({
+        title: 'Delete this loan repayment?',
+        message: `${label} · ${formatMoneyCurrency(transfer.amount, transferCurrency(transfer, accounts, baseCurrency))}\n\nThe loan's payment and its interest entry are removed too. This cannot be undone.`,
+        confirmLabel: 'Delete',
+        destructive: true,
+      });
+      if (!ok) return;
       const loanResult = deleteEvent(transfer.linkedLoanId, transfer.linkedLoanEventId);
       if (!loanResult.ok) {
         showToast(errorMessage(loanResult.reason), { variant: 'error', duration: 3000 });
@@ -242,7 +284,7 @@ export default function TransfersScreen({ navigation, route, embedded = false })
     if (editing?.id === transfer.id) setEditing(null);
 
     showUndoableToast({
-      message: `Deleted ${label} · ${formatMoneyCurrency(transfer.amount, baseCurrency)}`,
+      message: `Deleted ${label} · ${formatMoneyCurrency(transfer.amount, transferCurrency(transfer, accounts, baseCurrency))}`,
       onUndo: () => {
         addTransfer({
           kind: removed.kind,
@@ -261,279 +303,283 @@ export default function TransfersScreen({ navigation, route, embedded = false })
     });
   };
 
+  // Each transfer's amount is in its source account's currency, so totals
+  // convert every row to the base currency before adding.
+  const inBase = useCallback(
+    (t) => transferAmountInBase(t, accounts, fxRates, baseCurrency) || 0,
+    [accounts, fxRates, baseCurrency],
+  );
+  const movedBetween = useMemo(
+    () => filteredTransfers
+      .filter((transfer) => transfer.kind === 'internal_transfer')
+      .reduce((sum, transfer) => sum + inBase(transfer), 0),
+    [filteredTransfers, inBase],
+  );
+  const onlyLent = filteredTransfers.every((transfer) => transfer.kind === 'internal_transfer' || transfer.kind === 'lend');
+  const movedOtherLabel = onlyLent ? 'Lent to people' : 'Loans and IOUs';
+
   const totalMoved = useMemo(
-    () => filteredTransfers.reduce((sum, t) => sum + (Number(t.amount) || 0), 0),
-    [filteredTransfers],
+    () => filteredTransfers.reduce((sum, t) => sum + inBase(t), 0),
+    [filteredTransfers, inBase],
   );
 
-  const byKind = useMemo(() => {
-    const totals = {};
-    for (const t of filteredTransfers) {
-      totals[t.kind] = (totals[t.kind] ?? 0) + (Number(t.amount) || 0);
-    }
-    return Object.entries(totals)
-      .map(([kind, value]) => {
-        const meta = KIND_META[kind] ?? {};
-        return {
-          id: kind,
-          label: kindLabel(kind),
-          emoji: null,
-          color: meta.color ?? themeColors.text.muted,
-          value,
-          percent: totalMoved > 0 ? (value / totalMoved) * 100 : 0,
-        };
-      })
-      .filter((slice) => slice.value > 0)
-      .sort((a, b) => b.value - a.value);
-  }, [filteredTransfers, totalMoved]);
+  // Item 3: where money moves between your own accounts, for the period.
+  const topRoutes = useMemo(
+    () => topTransferRoutes(filteredTransfers, { accounts, fxRates, baseCurrency }),
+    [filteredTransfers, accounts, fxRates, baseCurrency],
+  );
+  const accountLabel = (id) => accounts.find((a) => a.id === id)?.label ?? 'Account removed';
 
   const daySections = useMemo(
     () => groupItemsByDay(filteredTransfers, {
-      sumAmount: (t) => Number(t.amount) || 0,
+      sumAmount: inBase,
     }),
-    [filteredTransfers],
+    [filteredTransfers, inBase],
   );
 
-  useEffect(() => {
-    setChartSelection(null);
-  }, [rangeLabel, fromAccountId, toAccountId, filteredTransfers.length]);
-
   return (
-    <>
-      <SectionList
-        ref={listRef}
-        style={styles.screen}
-        contentContainerStyle={styles.container}
-        keyboardShouldPersistTaps="handled"
-        sections={daySections}
-        keyExtractor={(item) => item.id}
-        stickySectionHeadersEnabled
-        renderSectionHeader={({ section }) => (
-          <TransactionDayHeader
-            title={section.title}
-            subtitle={section.subtitle}
-            total={section.total}
-            baseCurrency={baseCurrency}
-            totalColor={TRANSFER_ACCENT}
-          />
-        )}
-        renderItem={({ item }) => (
-          <TransferRow
-            transfer={item}
-            accounts={accounts}
-            baseCurrency={baseCurrency}
-            highlighted={focusId != null && item.id === focusId}
-            onPress={() => {
-              setCreating(false);
-              setEditing(item);
-            }}
-            onDelete={() => handleDelete(item)}
-          />
-        )}
-        onScrollToLocationFailed={(info) => {
-          setTimeout(() => {
-            listRef.current?.scrollToLocation({
-              sectionIndex: info.sectionIndex,
-              itemIndex: Math.min(info.index, info.highestMeasuredFrameIndex),
-              animated: true,
-              viewPosition: 0.3,
-            });
-          }, 250);
-        }}
-        onContentSizeChange={() => {
-          if (!focusId || focusedRef.current) return;
-          const loc = findItemInDaySections(daySections, focusId);
-          if (!loc) return;
-          focusedRef.current = true;
-          const focusedTransfer = daySections[loc.sectionIndex]?.data?.[loc.itemIndex];
-          setTimeout(() => {
-            listRef.current?.scrollToLocation({
-              sectionIndex: loc.sectionIndex,
-              itemIndex: loc.itemIndex,
-              animated: true,
-              viewPosition: 0.3,
-            });
-            // Same fix as TransactionsList: open it directly instead of
-            // just scrolling to + highlighting the row.
-            if (focusedTransfer) {
-              setCreating(false);
-              setEditing(focusedTransfer);
-            }
-          }, 60);
-        }}
-        ListHeaderComponent={
-          <>
-            <View style={styles.hero}>
-              <View style={styles.heroTitleRow}>
-                <AppIcon name="arrow-right-left" size={20} color={TRANSFER_ACCENT} strokeWidth={2.1} />
-                <Text style={styles.heroTitle}>Transfer money</Text>
-              </View>
-              <Text style={styles.heroFootnote}>
-                Transfer cash between your own accounts. This is not income, spending,
-                or a loan balance.
-              </Text>
-              <TouchableOpacity
-                onPress={() => openTransactionsTab(tabNavigation, { initialTab: 'loan' })}
-                accessibilityRole="button"
-                accessibilityLabel="Open Loans"
-              >
-                <Text style={styles.heroLink}>Track a loan or IOU in Loans →</Text>
-              </TouchableOpacity>
-            </View>
+    <KeyboardSafeView>
+      <>
+        <SectionList
+          ref={listRef}
+          style={styles.screen}
+          contentContainerStyle={styles.container}
+          keyboardShouldPersistTaps="handled"
+          sections={daySections}
+          keyExtractor={(item) => item.id}
+          stickySectionHeadersEnabled
+          renderSectionHeader={({ section }) => (
+            <TransactionDayHeader
+              title={section.title}
+              subtitle={section.subtitle}
+              total={section.total}
+              baseCurrency={baseCurrency}
+            />
+          )}
+          renderItem={({ item, index, section }) => (
+            <TransferRow
+              first={index === 0}
+              last={index === section.data.length - 1}
+              transfer={item}
+              accounts={accounts}
+              baseCurrency={baseCurrency}
+              highlighted={focusId != null && item.id === focusId}
+              onPress={() => {
+                setCreating(false);
+                setEditing(item);
+              }}
+              onDelete={() => handleDelete(item)}
+            />
+          )}
+          onScrollToLocationFailed={(info) => {
+            setTimeout(() => {
+              listRef.current?.scrollToLocation({
+                sectionIndex: info.sectionIndex,
+                itemIndex: Math.min(info.index, info.highestMeasuredFrameIndex),
+                animated: true,
+                viewPosition: 0.3,
+              });
+            }, 250);
+          }}
+          onContentSizeChange={() => {
+            if (!focusId || focusedRef.current) return;
+            const loc = findItemInDaySections(daySections, focusId);
+            if (!loc) return;
+            focusedRef.current = true;
+            const focusedTransfer = daySections[loc.sectionIndex]?.data?.[loc.itemIndex];
+            setTimeout(() => {
+              listRef.current?.scrollToLocation({
+                sectionIndex: loc.sectionIndex,
+                itemIndex: loc.itemIndex,
+                animated: true,
+                viewPosition: 0.3,
+              });
+              // Same fix as TransactionsList: open it directly instead of
+              // just scrolling to + highlighting the row.
+              if (focusedTransfer) {
+                setCreating(false);
+                setEditing(focusedTransfer);
+              }
+            }, 60);
+          }}
+          ListHeaderComponent={
+            <>
 
-            <DateFilterBar />
-
-            {accounts.length > 0 && (
-              <TransferAccountFilter
-                accounts={accounts}
-                fromAccountId={fromAccountId}
-                toAccountId={toAccountId}
-                onChangeFrom={setFromAccountId}
-                onChangeTo={setToAccountId}
-                onClear={() => {
-                  setFromAccountId(null);
-                  setToAccountId(null);
-                }}
-              />
-            )}
-
-            {creating && (
-              <TransferForm
-                accounts={accounts}
-                accountGroups={accountGroups}
-                assets={lentAssets}
-                liabilities={anyLiabilities}
-                loans={loans}
-                onSubmit={handleAdd}
-                onCancel={() => setCreating(false)}
-              />
-            )}
-
-            {filteredTransfers.length > 0 && (
-              <>
-                <View style={styles.totalCard}>
-                  <Text style={styles.totalLabel}>TOTAL MOVED</Text>
-                  <Text style={styles.totalAmount}>
-                    {formatMoneyCurrency(totalMoved, baseCurrency)}
-                  </Text>
-                  <Text style={styles.totalSub}>
-                    {filteredTransfers.length}{' '}
-                    {filteredTransfers.length === 1 ? 'transfer' : 'transfers'}
-                    {!isAllTime && ` · ${rangeLabel}`}
-                  </Text>
-                </View>
-
-                {byKind.length > 0 && (
-                  <View style={styles.chartCard}>
-                    <Text style={styles.chartTitle}>By type</Text>
-                    <CategoryPieChart
-                      data={byKind}
-                      size={200}
-                      selectedIndex={chartSelection}
-                      onSelectedIndexChange={setChartSelection}
-                    />
-                    <PieLegendList
-                      rows={byKind}
-                      total={totalMoved}
-                      baseCurrency={baseCurrency}
-                      selectedIndex={chartSelection}
-                      onSelect={setChartSelection}
-                      style={{ marginTop: spacing.lg, width: '100%' }}
-                    />
+              {!creating ? (
+                <MoneySummaryCard verb="Moved" amount={formatMoneyCurrency(totalMoved, baseCurrency)}>
+                  <Text style={styles.summaryNote}>Transfers between your own accounts do not count as income or spending.</Text>
+                  <View style={styles.summaryTiles}>
+                    <View style={styles.summaryTile}>
+                      <Text style={styles.summaryTileLabel}>Between accounts</Text>
+                      <Text style={styles.summaryTileValue} numberOfLines={1}>{formatMoneyCurrency(movedBetween, baseCurrency)}</Text>
+                    </View>
+                    <View style={styles.summaryTile}>
+                      <Text style={styles.summaryTileLabel}>{movedOtherLabel}</Text>
+                      <Text style={styles.summaryTileValue} numberOfLines={1}>{formatMoneyCurrency(totalMoved - movedBetween, baseCurrency)}</Text>
+                    </View>
                   </View>
-                )}
-              </>
-            )}
+                </MoneySummaryCard>
+              ) : null}
 
-            {filteredTransfers.length > 0 && (
-              <>
-                <View style={styles.listHeader}>
-                  <Text style={styles.listHeaderTitle}>Recent</Text>
+              {!creating && topRoutes.length > 0 ? (
+                <View style={styles.routesCard}>
+                  <Text style={styles.routesTitle}>TOP ROUTES</Text>
+                  {topRoutes.map((r, i) => {
+                    const active = fromAccountId === r.fromAccountId && toAccountId === r.toAccountId;
+                    const content = (
+                      <>
+                        <View style={styles.routeCopy}>
+                          <Text style={styles.routeName} numberOfLines={1}>
+                            {accountLabel(r.fromAccountId)} → {accountLabel(r.toAccountId)}
+                          </Text>
+                          <Text style={styles.routeMeta}>
+                            {r.count} transfer{r.count === 1 ? '' : 's'}{active ? ' · showing only these' : ''}
+                          </Text>
+                        </View>
+                        <Text style={styles.routeAmount} numberOfLines={1}>{formatMoneyCurrency(r.total, baseCurrency)}</Text>
+                      </>
+                    );
+                    // On the standalone screen a tap filters the list to this
+                    // route (tap again to clear). Embedded in the Money tab the
+                    // account filter belongs to that tab's sheet, so it's read-only.
+                    return embedded ? (
+                      <View key={r.key} style={[styles.routeRow, i > 0 && styles.routeDivider]}>{content}</View>
+                    ) : (
+                      <TouchableOpacity
+                        key={r.key}
+                        style={[styles.routeRow, i > 0 && styles.routeDivider, active && styles.routeRowActive]}
+                        onPress={() => {
+                          if (active) {
+                            setFromAccountId(null);
+                            setToAccountId(null);
+                          } else {
+                            setFromAccountId(r.fromAccountId);
+                            setToAccountId(r.toAccountId);
+                          }
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${accountLabel(r.fromAccountId)} to ${accountLabel(r.toAccountId)}, ${r.count} transfers. ${active ? 'Tap to show all.' : 'Tap to show only these.'}`}
+                      >
+                        {content}
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
-                <Text style={styles.tapHint}>Tap a row to edit · swipe left to delete</Text>
-              </>
-            )}
-          </>
-        }
-        ListEmptyComponent={
-          transfers.length === 0 && !creating ? (
-            <EmptyState />
-          ) : transfers.length > 0 && filteredTransfers.length === 0 && !creating ? (
-            fromAccountId || toAccountId ? (
-              <FilterEmptyState
-                onClear={() => {
-                  setFromAccountId(null);
-                  setToAccountId(null);
-                }}
-              />
-            ) : (
-              <RangeEmptyState rangeLabel={rangeLabel} />
-            )
-          ) : null
-        }
-        ListFooterComponent={
-          filteredTransfers.length > 0 ? (
-            <Text style={styles.footer}>
-              Transfers between your accounts do not count as income or expenses.
-              Loan balances, EMIs, and money lent to a person live under Loans.
-            </Text>
-          ) : null
-        }
-      />
+              ) : null}
 
-      {/* Edit modal — bottom-sheet-ish full-screen modal. Uses the same
-          TransferForm in edit mode. Kind and linked-item picker are locked
-          inside the form itself; amount/interest edits flow through
-          updateTransfer which applies deltas to the linked NetWorth item
-          and interest expense automatically. */}
-      <Modal
-        visible={!!editing}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setEditing(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setEditing(null)}
-            accessibilityRole="button"
-            accessibilityLabel="Dismiss edit"
-          />
-          <SafeAreaView style={styles.modalSheet}>
-            <View style={styles.modalHandle} />
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Edit transfer</Text>
-              <TouchableOpacity
-                onPress={() => editing && handleDelete(editing)}
-                style={styles.modalDeleteBtn}
-                accessibilityRole="button"
-                accessibilityLabel="Delete this transfer"
-              >
-                <Text style={styles.modalDeleteText}>Delete</Text>
-              </TouchableOpacity>
-            </View>
-            <ScrollView
-              contentContainerStyle={styles.modalScroll}
-              keyboardShouldPersistTaps="handled"
-            >
-              {editing && (
+              {!embedded && accounts.length > 0 && !creating ? (
+                <TouchableOpacity onPress={() => setShowAccountFilter((value) => !value)} hitSlop={8} style={styles.filterToggle} accessibilityRole="button">
+                  <Text style={styles.filterToggleText}>{showAccountFilter ? 'Hide account filter' : 'Filter by account'}</Text>
+                </TouchableOpacity>
+              ) : null}
+
+              {!embedded && accounts.length > 0 && (showAccountFilter || fromAccountId || toAccountId) && (
+                <TransferAccountFilter
+                  accounts={accounts}
+                  fromAccountId={fromAccountId}
+                  toAccountId={toAccountId}
+                  onChangeFrom={setFromAccountId}
+                  onChangeTo={setToAccountId}
+                  onClear={() => {
+                    setFromAccountId(null);
+                    setToAccountId(null);
+                  }}
+                />
+              )}
+
+              {creating && (
                 <TransferForm
-                  key={editing.id}
-                  initialValues={editing}
                   accounts={accounts}
                   accountGroups={accountGroups}
                   assets={lentAssets}
                   liabilities={anyLiabilities}
                   loans={loans}
-                  onSubmit={handleSaveEdit}
-                  onCancel={() => setEditing(null)}
+                  onSubmit={handleAdd}
+                  onCancel={() => setCreating(false)}
                 />
               )}
-            </ScrollView>
-          </SafeAreaView>
-        </View>
-      </Modal>
-    </>
+
+            </>
+          }
+          ListEmptyComponent={
+            transfers.length === 0 && !creating ? (
+              <EmptyState />
+            ) : transfers.length > 0 && filteredTransfers.length === 0 && !creating ? (
+              fromAccountId || toAccountId ? (
+                <FilterEmptyState
+                  onClear={clearAccountFilters}
+                />
+              ) : (
+                <RangeEmptyState rangeLabel={rangeLabel} />
+              )
+            ) : null
+          }
+          ListFooterComponent={
+            filteredTransfers.length > 0 ? (
+              <Text style={styles.footer}>
+                Transfers between your accounts do not count as income or expenses.
+                Loan balances, EMIs, and money lent to a person live under Loans.
+              </Text>
+            ) : null
+          }
+        />
+
+        {/* Edit modal — bottom-sheet-ish full-screen modal. Uses the same
+            TransferForm in edit mode. Kind and linked-item picker are locked
+            inside the form itself; amount/interest edits flow through
+            updateTransfer which applies deltas to the linked NetWorth item
+            and interest expense automatically. */}
+        <Modal
+          visible={!!editing}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setEditing(null)}
+        >
+          <KeyboardSafeView withHeader={false}>
+          <View style={styles.modalBackdrop}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => setEditing(null)}
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss edit"
+            />
+            <SafeAreaView style={styles.modalSheet}>
+              <View style={styles.modalHandle} />
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Edit transfer</Text>
+                <TouchableOpacity
+                  onPress={() => editing && handleDelete(editing)}
+                  style={styles.modalDeleteBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Delete this transfer"
+                >
+                  <Text style={styles.modalDeleteText}>Delete</Text>
+                </TouchableOpacity>
+              </View>
+              <ScrollView
+                contentContainerStyle={styles.modalScroll}
+                keyboardShouldPersistTaps="handled"
+              >
+                {editing && (
+                  <TransferForm
+                    key={editing.id}
+                    initialValues={editing}
+                    accounts={accounts}
+                    accountGroups={accountGroups}
+                    assets={lentAssets}
+                    liabilities={anyLiabilities}
+                    loans={loans}
+                    onSubmit={handleSaveEdit}
+                    onCancel={() => setEditing(null)}
+                  />
+                )}
+              </ScrollView>
+            </SafeAreaView>
+          </View>
+          </KeyboardSafeView>
+        </Modal>
+      </>
+    </KeyboardSafeView>
   );
 }
 
@@ -541,16 +587,16 @@ export default function TransfersScreen({ navigation, route, embedded = false })
 // Sub-components
 // ----------------------------------------------------------------------------
 
-function TransferRow({ transfer, accounts, baseCurrency, onPress, onDelete, highlighted }) {
+function TransferRow({ transfer, accounts, baseCurrency, onPress, onDelete, highlighted, first, last }) {
   const styles = useThemedStyles(makeStyles);
-  const themeColors = useThemeColors();
+  const { colors: themeColors, isDark } = useTheme();
   const km = KIND_META[transfer.kind];
-  const cashPrefix = km?.cashDirection === 'between' ? '↔' : km?.cashDirection === 'out' ? '−' : '+';
-  const cashColor = km?.cashDirection === 'between'
-    ? km?.color
-    : km?.cashDirection === 'out'
-    ? themeColors.accent.expense
-    : themeColors.accent.income;
+  const tile = categoryTint(km?.color ?? themeColors.accent.transfer, isDark);
+  const rowTitle = transfer.note?.trim()
+    || (transfer.counterpartyName && transfer.kind !== 'internal_transfer'
+      ? `${kindLabel(transfer.kind)} · ${transfer.counterpartyName}`
+      : kindLabel(transfer.kind));
+  const currency = transferCurrency(transfer, accounts, baseCurrency);
   const principalAmount = transfer.kind === 'loan_repayment'
     ? Math.max(0, (Number(transfer.amount) || 0) - (Number(transfer.interestAmount) || 0))
     : null;
@@ -560,39 +606,22 @@ function TransferRow({ transfer, accounts, baseCurrency, onPress, onDelete, high
       onPress={onPress}
       onDelete={onDelete}
       deleteLabel={`Delete ${kindLabel(transfer.kind)}`}
-      wrapStyle={{ marginBottom: spacing.sm }}
-      contentStyle={[styles.row, highlighted && styles.rowHighlighted]}
+      wrapStyle={[styles.rowWrap, first && styles.rowWrapFirst, last && styles.rowWrapLast]}
+      contentStyle={[styles.row, !first && styles.rowDivider, highlighted && styles.rowHighlighted]}
     >
-      {/* Colored left-edge bar — quick visual ID of kind */}
-      <View style={[styles.rowBar, { backgroundColor: km?.color ?? themeColors.text.muted }]} />
-      <View style={styles.rowEmojiWrap}>
-        <AppIcon
-          name={km?.icon ?? 'arrow-right-left'}
-          size={18}
-          color={km?.color ?? themeColors.text.muted}
-          strokeWidth={2}
-        />
+      <View style={[styles.rowTile, { backgroundColor: tile.background }]}>
+        <AppIcon name={km?.icon ?? 'arrow-right-left'} size={20} color={tile.foreground} />
       </View>
       <View style={styles.rowMiddle}>
-        <Text style={styles.rowKind} numberOfLines={1}>
-          {kindLabel(transfer.kind)}
-          {transfer.kind !== 'internal_transfer' && transfer.counterpartyName
-            ? ` · ${transfer.counterpartyName}`
-            : ''}
-        </Text>
+        <Text style={styles.rowKind} numberOfLines={1}>{rowTitle}</Text>
         <Text style={styles.rowSub} numberOfLines={1}>
-          {transferSubtitle(transfer, accounts)}
+          {transferSubtitle(transfer, accounts)}{transfer.linkedLoanId || transfer.kind === 'lend' ? ' · Tracked in Loans' : ''}
         </Text>
-        {transfer.note?.trim() ? (
-          <Text style={styles.rowNote} numberOfLines={2}>
-            {transfer.note.trim()}
-          </Text>
-        ) : null}
         {principalAmount != null && (
           <Text style={styles.rowPrincipal} numberOfLines={2}>
-            Principal paid {formatMoneyCurrency(principalAmount, baseCurrency)}
+            Principal paid {formatMoneyCurrency(principalAmount, currency)}
             {transfer.interestAmount > 0
-              ? ` · Interest ${formatMoneyCurrency(transfer.interestAmount, baseCurrency)}`
+              ? ` · Interest ${formatMoneyCurrency(transfer.interestAmount, currency)}`
               : ''}
           </Text>
         )}
@@ -610,9 +639,7 @@ function TransferRow({ transfer, accounts, baseCurrency, onPress, onDelete, high
         )}
       </View>
       <View style={styles.rowRight}>
-        <Text style={[styles.rowAmount, { color: cashColor }]}>
-          {cashPrefix}{formatMoneyCurrency(transfer.amount, baseCurrency)}
-        </Text>
+        <Text style={styles.rowAmount}>{formatMoneyCurrency(transfer.amount, currency)}</Text>
       </View>
     </SwipeableDeleteRow>
   );
@@ -660,7 +687,7 @@ function TransferAccountFilter({
               accessibilityLabel={`${label}: ${account.label}`}
             >
               <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                {account.emoji} {account.label}
+                {account.label}
               </Text>
             </TouchableOpacity>
           );
@@ -721,7 +748,7 @@ function RangeEmptyState({ rangeLabel }) {
     <View style={styles.filterEmpty}>
       <Text style={styles.filterEmptyTitle}>Nothing in {rangeLabel}</Text>
       <Text style={styles.filterEmptyBody}>
-        Try a different period above, or switch to All to see every transfer.
+        Try a different period above, or clear the account filter.
       </Text>
     </View>
   );
@@ -731,6 +758,7 @@ function EmptyState() {
   return (
     <VisualEmptyState
       hero
+      illustration="transfer"
       icon="arrow-right-left"
       title="No transfers yet"
       body="Transfer cash between your own accounts. For a loan or money lent, use Loans."
@@ -778,115 +806,6 @@ const makeStyles = (c) => ({
     padding: spacing.lg,
     paddingBottom: 60,
     gap: spacing.md,
-  },
-
-  hero: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    gap: spacing.md,
-  },
-  heroTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  heroTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: c.text.primary,
-  },
-  heroRow: {
-    flexDirection: 'row',
-    gap: spacing.md,
-  },
-  heroPill: {
-    flex: 1,
-    borderWidth: 1.5,
-    borderRadius: radii.md,
-    padding: spacing.md,
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  heroPillLabel: {
-    fontSize: 10,
-    color: c.text.secondary,
-    letterSpacing: 0.6,
-    fontWeight: '700',
-  },
-  heroPillValue: {
-    fontSize: 20,
-    fontWeight: '800',
-    marginTop: 4,
-  },
-  heroFootnote: {
-    fontSize: 13,
-    color: c.text.secondary,
-    lineHeight: 18,
-  },
-  heroLink: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.accent.expense,
-  },
-
-  totalCard: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    padding: spacing.lg + 2,
-    marginBottom: spacing.lg,
-  },
-  totalLabel: {
-    color: c.text.secondary,
-    fontSize: 11,
-    letterSpacing: 0.8,
-    fontWeight: '600',
-  },
-  totalAmount: {
-    color: c.text.primary,
-    fontSize: 34,
-    fontWeight: '700',
-    letterSpacing: -0.6,
-    marginTop: spacing.xs,
-  },
-  totalSub: {
-    color: c.text.secondary,
-    fontSize: 12,
-    marginTop: spacing.xs,
-  },
-
-  chartCard: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii['2xl'],
-    padding: spacing.xl,
-    marginBottom: spacing.xl,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    alignItems: 'center',
-    ...elevation.card,
-  },
-  chartTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: c.text.primary,
-    alignSelf: 'flex-start',
-    marginBottom: spacing.md,
-  },
-
-  listHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing.xs,
-  },
-  listHeaderTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: c.text.primary,
-  },
-  tapHint: {
-    fontSize: 11,
-    color: c.text.muted,
-    marginBottom: spacing.sm,
   },
 
   filterCard: {
@@ -940,8 +859,8 @@ const makeStyles = (c) => ({
     backgroundColor: c.bg.surfaceAlt,
   },
   filterChipActive: {
-    backgroundColor: '#0ea5e9',
-    borderColor: c.accent.sky,
+    backgroundColor: c.accent.primarySoft,
+    borderColor: c.accent.primary,
   },
   filterChipText: {
     fontSize: 12,
@@ -990,56 +909,34 @@ const makeStyles = (c) => ({
     fontSize: 13,
   },
 
-  group: {
-    gap: spacing.sm,
-    marginTop: spacing.sm,
-  },
-  groupHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'baseline',
-    marginBottom: spacing.xs,
-  },
-  groupTitle: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: c.text.secondary,
-    letterSpacing: 0.8,
-  },
-  groupTotal: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: c.text.muted,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.lg,
-    paddingRight: spacing.md,
-    paddingLeft: 0, // left edge belongs to the colored bar
-    paddingVertical: spacing.md,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    overflow: 'hidden',
-  },
-  rowBar: {
-    width: 4,
-    alignSelf: 'stretch',
-    marginRight: spacing.md,
-  },
+  rowWrap: { overflow: 'hidden', borderLeftWidth: 1, borderRightWidth: 1, borderColor: c.border.subtle, borderRadius: 0 },
+  rowWrapFirst: { borderTopWidth: 1, borderTopLeftRadius: 18, borderTopRightRadius: 18 },
+  rowWrapLast: { borderBottomWidth: 1, borderBottomLeftRadius: 18, borderBottomRightRadius: 18, marginBottom: 12 },
+  rowDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: c.bg.surface, paddingVertical: 12, paddingHorizontal: 14 },
+  rowTile: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  summaryNote: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  summaryTiles: { flexDirection: 'row', gap: 10 },
+  routesCard: { backgroundColor: c.bg.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle, paddingTop: 12, marginTop: 12, overflow: 'hidden' },
+  routesTitle: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, color: c.text.muted, paddingHorizontal: 14, marginBottom: 4 },
+  routeRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 14 },
+  routeRowActive: { backgroundColor: c.accent.primarySoft },
+  routeDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  routeCopy: { flex: 1, minWidth: 0 },
+  routeName: { fontSize: 14, fontWeight: '600', color: c.text.primary },
+  routeMeta: { fontSize: 12, color: c.text.muted, marginTop: 1 },
+  routeAmount: { fontSize: 14, fontWeight: '700', color: c.text.primary, fontVariant: ['tabular-nums'] },
+  summaryTile: { flex: 1, minWidth: 0, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 14, backgroundColor: c.bg.surfaceAlt },
+  summaryTileLabel: { fontSize: 12.5, color: c.text.secondary },
+  summaryTileValue: { fontSize: 16, fontWeight: '700', marginTop: 2, color: c.text.primary, fontVariant: ['tabular-nums'] },
+  filterToggle: { alignSelf: 'flex-end', marginBottom: 8 },
+  filterToggleText: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
   // Applied when the row is the target of a Search/Activity-navigation
   // focus — mirrors TransactionsList's rowHighlighted.
   rowHighlighted: {
-    backgroundColor: withAlpha(TRANSFER_ACCENT, 0.14),
-    borderColor: TRANSFER_ACCENT,
+    backgroundColor: withAlpha(c.accent.transfer, 0.14),
+    borderColor: c.accent.transfer,
   },
-  rowEmojiWrap: {
-    marginRight: spacing.sm,
-    width: 28,
-    alignItems: 'center',
-  },
-  rowEmoji: { fontSize: 20 },
   rowMiddle: { flex: 1, minWidth: 0 },
   rowKind: {
     fontSize: 14,
@@ -1050,19 +947,6 @@ const makeStyles = (c) => ({
     fontSize: 12,
     color: c.text.secondary,
     marginTop: 2,
-  },
-  rowNote: {
-    fontSize: 12,
-    color: c.text.secondary,
-    marginTop: 3,
-  },
-  rowMetaRow: { flexDirection: 'row', marginTop: 2, alignItems: 'center' },
-  rowDate: { fontSize: 11, color: c.text.muted },
-  rowInterest: {
-    fontSize: 11,
-    color: c.accent.expense,
-    marginLeft: 4,
-    fontWeight: '600',
   },
   rowPrincipal: {
     fontSize: 11,
@@ -1110,38 +994,16 @@ const makeStyles = (c) => ({
     lineHeight: 16,
   },
 
-  empty: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.xl,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  emptyIconWrap: { marginBottom: spacing.sm, opacity: 0.85 },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: c.text.primary,
-  },
-  emptyBody: {
-    fontSize: 13,
-    color: c.text.secondary,
-    textAlign: 'center',
-    lineHeight: 19,
-    marginTop: spacing.xs,
-  },
-
   // ---- Edit modal ----
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: c.bg.scrim,
     justifyContent: 'flex-end',
   },
   modalSheet: {
     backgroundColor: c.bg.canvas,
-    borderTopLeftRadius: radii.xl,
-    borderTopRightRadius: radii.xl,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     maxHeight: '92%',
     paddingBottom: spacing.md,
   },

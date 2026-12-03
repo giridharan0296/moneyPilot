@@ -33,12 +33,20 @@ export default function DateTimeField({
   maximumDate,
   minimumDate,
   hint = 'Tap to change',
+  variant = 'field',
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const { isDark } = useTheme();
-  const maxDateRef = useRef(maximumDate ?? new Date());
-  if (maximumDate) maxDateRef.current = maximumDate;
+  // Left out, the latest allowed moment is "now" when the user picks; `null`
+  // means no limit. Taking "now" once at mount snapped every later time back
+  // to the form's opening time, so a new time never seemed to stick.
+  const latest = () => (maximumDate === undefined ? new Date() : maximumDate);
+  const capToLatest = (date) => {
+    const max = latest();
+    return max ? capAtNow(date, max) : date;
+  };
+  const maxDateRef = useRef(latest()); // fixed while the sheet is open
 
   const androidPicker = useAndroidDateTimePicker();
 
@@ -107,7 +115,7 @@ export default function DateTimeField({
   };
 
   const commitValue = (nextDate) => {
-    const capped = capAtNow(nextDate, maxDateRef.current);
+    const capped = capToLatest(nextDate);
     onChange?.(capped);
     setDraft(capped);
   };
@@ -118,11 +126,13 @@ export default function DateTimeField({
   };
 
   const openField = async () => {
+    maxDateRef.current = latest();
     if (Platform.OS === 'android') {
       const picked = await androidPicker?.pickDateTime?.({
         value: value ?? new Date(),
         mode,
-        maximumDate: maxDateRef.current,
+        // Left undefined, the picker measures "now" itself when a time is set.
+        maximumDate,
         minimumDate,
       });
       if (picked) commitValue(picked);
@@ -136,20 +146,36 @@ export default function DateTimeField({
 
   return (
     <>
-      <Text style={styles.label}>{label}</Text>
-      <TouchableOpacity
-        onPress={openField}
-        activeOpacity={0.7}
-        style={styles.chip}
-        accessibilityRole="button"
-        accessibilityLabel={`${label}: ${displayText}`}
-      >
-        <View style={styles.chipInner}>
-          <AppIcon name="calendar" size={16} color={themeColors.accent.primary} strokeWidth={2} />
-          <Text style={styles.chipText}>{displayText}</Text>
-        </View>
-        <Text style={styles.chipHint}>{hint}</Text>
-      </TouchableOpacity>
+      {variant === 'row' ? (
+        <TouchableOpacity
+          onPress={openField}
+          activeOpacity={0.7}
+          style={styles.row}
+          accessibilityRole="button"
+          accessibilityLabel={`${label}: ${displayText}`}
+        >
+          <Text style={styles.rowLabel}>{label}</Text>
+          <Text style={styles.rowValue} numberOfLines={1}>{displayText}</Text>
+          <AppIcon name="calendar" size={20} color={themeColors.text.muted} />
+        </TouchableOpacity>
+      ) : (
+        <>
+          <Text style={styles.label}>{label}</Text>
+          <TouchableOpacity
+            onPress={openField}
+            activeOpacity={0.7}
+            style={styles.chip}
+            accessibilityRole="button"
+            accessibilityLabel={`${label}: ${displayText}`}
+          >
+            <View style={styles.chipInner}>
+              <AppIcon name="calendar" size={16} color={themeColors.accent.primary} strokeWidth={2} />
+              <Text style={styles.chipText}>{displayText}</Text>
+            </View>
+            <Text style={styles.chipHint}>{hint}</Text>
+          </TouchableOpacity>
+        </>
+      )}
 
       {sheetOpen && Platform.OS !== 'android' && (
         <Modal
@@ -172,17 +198,17 @@ export default function DateTimeField({
             <Animated.View style={{ transform: [{ translateY: sheetY }] }}>
               <SafeAreaView edges={['bottom']} style={styles.sheet}>
                 <View style={styles.handle} />
-                <Text style={styles.sheetTitle}>
+                <Text style={styles.sheetEyebrow}>
                   {mode === 'date' ? 'Choose date' : 'Choose date & time'}
                 </Text>
-                <Text style={styles.preview}>{draftText}</Text>
+                <Text style={styles.sheetTitle}>{draftText}</Text>
 
                 <View style={styles.pickerWrap}>
                   <DateTimePicker
                     value={draft}
                     mode={iosPickerMode}
                     display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-                    maximumDate={maxDateRef.current}
+                    maximumDate={maxDateRef.current ?? undefined}
                     minimumDate={minimumDate}
                     themeVariant={isDark ? 'dark' : 'light'}
                     accentColor={themeColors.accent.primary}
@@ -190,7 +216,7 @@ export default function DateTimeField({
                     onChange={(event, selectedDate) => {
                       if (event?.type === 'dismissed') return;
                       if (selectedDate) {
-                        setDraft(capAtNow(selectedDate, maxDateRef.current));
+                        setDraft(capToLatest(selectedDate));
                       }
                     }}
                   />
@@ -198,7 +224,7 @@ export default function DateTimeField({
 
                 {mode === 'datetime' && (
                   <TouchableOpacity
-                    onPress={() => setDraft(capAtNow(new Date(), maxDateRef.current))}
+                    onPress={() => setDraft(capToLatest(new Date()))}
                     style={styles.nowBtn}
                     activeOpacity={0.7}
                   >
@@ -210,14 +236,13 @@ export default function DateTimeField({
                   <AppButton
                     label="Cancel"
                     variant="secondary"
+                    fullWidth={false}
                     onPress={closeSheet}
-                    style={styles.actionBtn}
+                    style={styles.cancelBtn}
                   />
-                  <AppButton
-                    label="Done"
-                    onPress={saveSheet}
-                    style={styles.actionBtn}
-                  />
+                  <View style={styles.doneSlot}>
+                    <AppButton label="Done" onPress={saveSheet} />
+                  </View>
                 </View>
               </SafeAreaView>
             </Animated.View>
@@ -229,23 +254,33 @@ export default function DateTimeField({
 }
 
 const makeStyles = (c) => ({
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 50,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    borderTopWidth: 1,
+    borderTopColor: c.border.subtle,
+  },
+  rowLabel: { width: 64, fontSize: 12.5, fontWeight: '600', color: c.text.muted },
+  rowValue: { flex: 1, minWidth: 0, fontSize: 15, fontWeight: '600', color: c.text.primary },
   label: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
-    color: c.text.secondary,
+    color: c.text.muted,
     marginTop: 14,
     marginBottom: 6,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
   },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: radii.lg,
+    backgroundColor: c.bg.surface,
+    borderRadius: 14,
+    minHeight: 50,
     paddingHorizontal: 14,
-    paddingVertical: 12,
     borderWidth: 1,
     borderColor: c.border.subtle,
   },
@@ -255,40 +290,40 @@ const makeStyles = (c) => ({
   root: { flex: 1, justifyContent: 'flex-end' },
   backdropFill: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.52)',
+    backgroundColor: c.bg.scrim,
   },
   sheet: {
     backgroundColor: c.bg.surface,
-    borderTopLeftRadius: radii['2xl'],
-    borderTopRightRadius: radii['2xl'],
-    paddingHorizontal: spacing.lg,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 20,
     paddingBottom: spacing.lg,
     borderTopWidth: 1,
     borderColor: c.border.subtle,
     ...elevation.floating,
   },
   handle: {
-    width: 36,
+    width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: c.border.strong,
+    backgroundColor: c.border.subtle,
     alignSelf: 'center',
     marginTop: 10,
-    marginBottom: 14,
-    opacity: 0.7,
+    marginBottom: 12,
+  },
+  sheetEyebrow: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: c.text.muted,
+    textTransform: 'uppercase',
   },
   sheetTitle: {
-    fontSize: 18,
+    fontSize: 22,
     fontWeight: '800',
+    letterSpacing: -0.4,
     color: c.text.primary,
-    textAlign: 'center',
-    marginBottom: 6,
-  },
-  preview: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: c.accent.primary,
-    textAlign: 'center',
+    marginTop: 2,
     marginBottom: spacing.md,
   },
   pickerWrap: {
@@ -312,8 +347,9 @@ const makeStyles = (c) => ({
   },
   actions: {
     flexDirection: 'row',
-    gap: spacing.sm,
+    gap: 10,
     marginTop: spacing.xs,
   },
-  actionBtn: { flex: 1 },
+  cancelBtn: { minHeight: 54, paddingHorizontal: 20 },
+  doneSlot: { flex: 1 },
 });

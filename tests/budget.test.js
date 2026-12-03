@@ -252,10 +252,10 @@ describe('labels', () => {
       id: 'food', label: 'Food', emoji: 'F', subCategories: [{ id: 'food_dining', label: 'Dining', emoji: 'D' }],
     }];
     assert.equal(budgetDisplayLabel({ categoryId: null }, cats), 'Overall');
-    assert.equal(budgetDisplayLabel({ categoryId: 'food' }, cats), 'F Food');
-    assert.equal(budgetDisplayLabel({ categoryId: 'food', subCategoryId: 'food_dining' }, cats), 'F Food · D Dining');
+    assert.equal(budgetDisplayLabel({ categoryId: 'food' }, cats), 'Food');
+    assert.equal(budgetDisplayLabel({ categoryId: 'food', subCategoryId: 'food_dining' }, cats), 'Food · Dining');
     // A deleted sub-category falls back to the parent; a deleted category says Unknown.
-    assert.equal(budgetDisplayLabel({ categoryId: 'food', subCategoryId: 'gone' }, cats), 'F Food');
+    assert.equal(budgetDisplayLabel({ categoryId: 'food', subCategoryId: 'gone' }, cats), 'Food');
     assert.match(budgetDisplayLabel({ categoryId: 'gone' }, cats), /Unknown/);
     assert.equal(budgetDisplayLabel(null, cats), 'Overall');
   });

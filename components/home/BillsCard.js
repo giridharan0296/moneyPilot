@@ -1,83 +1,98 @@
-import { Text } from 'react-native';
+import { ScrollView, Text, TouchableOpacity, View } from 'react-native';
 
-import HomeCard, { HomeRow } from './HomeCard';
 import { useThemedStyles, useThemeColors } from '../../contexts/ThemeContext';
 import { formatMoneyDisplay } from '../../lib/currency';
-import { moneyText } from '../../lib/theme';
 
-const MAX_ROWS = 4;
+const SOON_DAYS = 7;
 
-function whenLabel(days, date) {
-  const day = date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-  if (days === 0) return `Today · ${day}`;
-  if (days === 1) return `Tomorrow · ${day}`;
-  return `In ${days} days · ${day}`;
+function whenLabel(days) {
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Tomorrow';
+  return `in ${days} days`;
 }
 
 // ----------------------------------------------------------------------------
-// BillsCard — recurring rules landing in the next 14 days.
+// BillsCard — "Coming up": everything due in the next 14 days as a row of swipe
+// cards: recurring rules, planned payments, loan EMIs and insurance renewals.
 // ----------------------------------------------------------------------------
 export default function BillsCard({ bills, findCategory, baseCurrency, onOpen }) {
   const styles = useThemedStyles(makeStyles);
   const colors = useThemeColors();
 
-  if (bills.length === 0) {
-    return (
-      <HomeCard title="Upcoming bills" icon="receipt" accent={colors.accent.primary} padded={false}>
-        <HomeRow
-          first
-          icon="calendar"
-          title="No bills due in the next 14 days"
-          detail="Add rent, salary or SIP rules to see them here"
-          onPress={onOpen}
-        />
-      </HomeCard>
-    );
-  }
-
-  const shown = bills.slice(0, MAX_ROWS);
-  const hidden = bills.length - shown.length;
-  const dueToday = bills.some((b) => b.days === 0);
-
   return (
-    <HomeCard
-      title="Upcoming bills"
-      icon="receipt"
-      accent={dueToday ? colors.accent.expense : colors.accent.primary}
-      actionLabel="See all"
-      onAction={onOpen}
-      padded={false}
-    >
-      {shown.map(({ rule, date, days, baseAmount, currency }, i) => {
-        const cat = findCategory(rule.type, rule.categoryId);
-        const isIncome = rule.type === 'income';
-        const amountColor = isIncome ? colors.accent.income : colors.text.primary;
-        return (
-          <HomeRow
-            key={rule.id}
-            first={i === 0}
-            emoji={cat?.emoji ?? '📌'}
-            tint={days === 0 ? colors.accent.expense : colors.accent.primary}
-            title={rule.note?.trim() || cat?.label || 'Recurring'}
-            detail={whenLabel(days, date)}
-            onPress={onOpen}
-            right={(
-              <Text style={[styles.amount, { color: amountColor }]}>
-                {isIncome ? '+' : ''}{baseAmount != null
-                  ? formatMoneyDisplay(baseAmount, baseCurrency)
-                  : formatMoneyDisplay(Number(rule.amount) || 0, currency)}
-              </Text>
-            )}
-          />
-        );
-      })}
-      {hidden > 0 ? (
-        <HomeRow icon="calendar" title={`${hidden} more this fortnight`} onPress={onOpen} />
-      ) : null}
-    </HomeCard>
+    <View>
+      <View style={styles.head}>
+        <Text style={styles.title}>COMING UP</Text>
+        <TouchableOpacity onPress={() => onOpen()} hitSlop={8} accessibilityRole="button">
+          <Text style={styles.link}>See all</Text>
+        </TouchableOpacity>
+      </View>
+
+      {bills.length === 0 ? (
+        <View style={[styles.card, styles.emptyCard]}>
+          <Text style={styles.empty}>Nothing due in the next 14 days. Repeating items, one-off payments, EMIs and renewals show up here.</Text>
+        </View>
+      ) : (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.scroller}
+          contentContainerStyle={styles.row}
+        >
+          {bills.map(({ rule, date, days, baseAmount, currency, source }) => {
+            const category = findCategory(rule.type, rule.categoryId);
+            const isIncome = rule.type === 'income';
+            const soon = days <= SOON_DAYS;
+            const name = rule.note?.trim() || category?.label || 'Upcoming';
+            const amount = baseAmount != null
+              ? formatMoneyDisplay(baseAmount, baseCurrency)
+              : formatMoneyDisplay(Number(rule.amount) || 0, currency);
+            return (
+              <TouchableOpacity
+                key={rule.id}
+                onPress={() => onOpen(source)}
+                activeOpacity={0.7}
+                style={[styles.card, styles.billCard]}
+                accessibilityRole="button"
+              >
+                <Text style={styles.date}>
+                  {date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }).toUpperCase()}
+                </Text>
+                <Text style={styles.name} numberOfLines={1}>{name}</Text>
+                <Text
+                  style={[styles.amount, isIncome && { color: colors.accent.income }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                >
+                  {isIncome ? '+' : ''}{amount}
+                </Text>
+                <View style={[styles.pill, soon && !isIncome && styles.pillSoon]}>
+                  <Text style={[styles.pillText, soon && !isIncome && styles.pillTextSoon]}>{whenLabel(days)}</Text>
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      )}
+    </View>
   );
 }
 
-const makeStyles = () => ({
-  amount: { ...moneyText.row },
+const makeStyles = (c) => ({
+  head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  title: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, color: c.text.muted },
+  link: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
+  scroller: { marginRight: -16 },
+  row: { gap: 10, paddingRight: 16 },
+  card: { backgroundColor: c.bg.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border.subtle },
+  billCard: { width: 124, padding: 12 },
+  emptyCard: { padding: 16 },
+  empty: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  date: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, color: c.text.muted },
+  name: { fontSize: 14, fontWeight: '600', marginTop: 8, color: c.text.primary },
+  amount: { fontSize: 15, fontWeight: '700', marginTop: 2, color: c.text.primary, fontVariant: ['tabular-nums'] },
+  pill: { alignSelf: 'flex-start', marginTop: 8, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3, backgroundColor: c.bg.surfaceAlt },
+  pillSoon: { backgroundColor: c.state.warningSurface },
+  pillText: { fontSize: 11.5, fontWeight: '700', color: c.text.secondary },
+  pillTextSoon: { color: c.state.warningSurfaceText },
 });

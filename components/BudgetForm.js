@@ -1,20 +1,16 @@
 import { useMemo, useState } from 'react';
-import {
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { formatSubCategoryLabel } from '../lib/categoryDisplay';
-import { radii, spacing } from '../lib/theme';
-import { currencyMeta } from '../lib/currency';
-import { CATEGORY_SHEET_ENABLED } from '../constants';
+import { Text, TextInput, View } from 'react-native';
+
+import { expensesInBase, spentLastMonth } from '../lib/budget';
+import { formatMoneyDisplay, currencyMeta } from '../lib/currency';
 import { useSettings } from '../contexts/SettingsContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import AmountCalculatorButton from './AmountCalculatorButton';
-import QuickAddPickerItem from './QuickAddPickerItem';
+import AppButton from './AppButton';
+import AppIcon from './AppIcon';
 import CategoryPicker from './CategoryPicker';
+import SegmentedControl from './SegmentedControl';
 
 // ----------------------------------------------------------------------------
 // BudgetForm — add / edit a budget rule.
@@ -26,387 +22,176 @@ import CategoryPicker from './CategoryPicker';
 //   onSubmit(values)
 //   onCancel()     optional; renders a Cancel button when provided
 //
-// Fields:
-//   - Category (chip row; a special "Overall" chip = all expenses)
-//   - Sub-category (optional chip row when the category has subs)
-//   - Amount (currency input)
-//   - Period (chip row: Monthly / Weekly / Yearly)
-//
-// Deliberately does NOT surface `active` — that lives on the row toggle
-// so the add flow stays simple.
+// `active` is not here: pausing lives in the edit view on the Budgets list.
 // ----------------------------------------------------------------------------
 
+const SCOPES = [
+  { key: 'overall', label: 'Overall' },
+  { key: 'category', label: 'Category' },
+];
 const PERIODS = [
-  { id: 'monthly', label: 'Monthly' },
-  { id: 'weekly',  label: 'Weekly'  },
-  { id: 'yearly',  label: 'Yearly'  },
+  { key: 'weekly', label: 'Weekly' },
+  { key: 'monthly', label: 'Monthly' },
+  { key: 'yearly', label: 'Yearly' },
 ];
 
 export default function BudgetForm({
   categories,
   initialValues,
   submitLabel = 'Save',
-  accentColor = themeColors.accent.primary,
   onSubmit,
   onCancel,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const { baseCurrency } = useSettings();
+  const { baseCurrency, fxRates } = useSettings();
   const { expenses } = useTransactions();
-  // categoryId === null means "Overall". React state uses a sentinel
-  // '__overall' so we can compare to `null` unambiguously.
-  const [categoryId, setCategoryId] = useState(
-    initialValues?.categoryId === undefined
-      ? (categories[0]?.id ?? null)
-      : initialValues.categoryId,
-  );
-  const [subCategoryId, setSubCategoryId] = useState(
-    initialValues?.subCategoryId ?? null,
-  );
-  const [amount, setAmount] = useState(
-    initialValues?.amount != null ? String(initialValues.amount) : '',
-  );
+
+  const startsOverall = initialValues != null && initialValues.categoryId == null;
+  const [scope, setScope] = useState(startsOverall ? 'overall' : 'category');
+  const [categoryId, setCategoryId] = useState(initialValues?.categoryId ?? categories[0]?.id ?? null);
+  const [subCategoryId, setSubCategoryId] = useState(initialValues?.subCategoryId ?? null);
+  const [amount, setAmount] = useState(initialValues?.amount != null ? String(initialValues.amount) : '');
   const [period, setPeriod] = useState(initialValues?.period ?? 'monthly');
   const [error, setError] = useState(null);
 
+  const isOverall = scope === 'overall';
+  const selectedCategory = categories.find((c) => c.id === categoryId) ?? null;
+
+  const lastMonth = useMemo(
+    () => spentLastMonth(
+      { categoryId: isOverall ? null : categoryId, subCategoryId: isOverall ? null : subCategoryId },
+      expensesInBase(expenses, fxRates, baseCurrency),
+    ),
+    [expenses, fxRates, baseCurrency, isOverall, categoryId, subCategoryId],
+  );
+
   const handleSubmit = () => {
-    const amt = Number(amount);
-    if (!isFinite(amt) || amt <= 0) {
+    const amt = Number(String(amount).replace(/,/g, ''));
+    if (!Number.isFinite(amt) || amt <= 0) {
       setError('Enter a positive amount.');
+      return;
+    }
+    if (!isOverall && !categoryId) {
+      setError('Choose a category.');
       return;
     }
     setError(null);
     onSubmit({
-      categoryId: categoryId === '__overall' ? null : categoryId,
-      subCategoryId:
-        categoryId === '__overall' || categoryId == null || !subCategoryId
-          ? null
-          : subCategoryId,
+      categoryId: isOverall ? null : categoryId,
+      subCategoryId: isOverall ? null : subCategoryId,
       amount: amt,
       period,
     });
   };
 
-  const selectedIsOverall =
-    categoryId === null || categoryId === '__overall';
-
-  const selectedCategory = useMemo(() => {
-    if (selectedIsOverall) return null;
-    return categories.find((c) => c.id === categoryId) ?? null;
-  }, [categories, categoryId, selectedIsOverall]);
-
-  const subCategories = selectedCategory?.subCategories ?? [];
-
   return (
-    <View style={styles.card}>
-      {CATEGORY_SHEET_ENABLED ? (
+    <View>
+      <Text style={styles.label}>Applies to</Text>
+      <SegmentedControl options={SCOPES} value={scope} onChange={setScope} />
+
+      {!isOverall ? (
         <CategoryPicker
           type="expense"
           categories={categories}
-          categoryId={selectedIsOverall ? null : categoryId}
+          categoryId={categoryId}
           subCategoryId={subCategoryId}
           usage={expenses}
-          accentColor={accentColor}
-          overall={{ label: 'Overall', emoji: '🧮' }}
-          overallSelected={selectedIsOverall}
-          onSelectOverall={() => {
-            setCategoryId('__overall');
-            setSubCategoryId(null);
-          }}
+          accentColor={themeColors.accent.primary}
           justLabel={(name) => `All ${name}`}
           onSelectCategory={(id) => {
             if (id !== categoryId) setSubCategoryId(null);
             setCategoryId(id);
           }}
-          onSelectSub={(id) => setSubCategoryId(id)}
+          onSelectSub={setSubCategoryId}
           onSelectPair={(catId, subId) => {
             setCategoryId(catId);
             setSubCategoryId(subId);
           }}
         />
-      ) : (
-      <>
-      <Text style={styles.label}>Category</Text>
-      <View style={styles.chipRow}>
-        {/* Overall (all expenses) chip — kept as the first option so the
-            most restrictive-but-useful pattern (a total-spend cap) is
-            immediately reachable without scrolling. */}
-        <TouchableOpacity
-          key="__overall"
-          onPress={() => {
-            setCategoryId('__overall');
-            setSubCategoryId(null);
-          }}
-          activeOpacity={0.7}
-          style={[
-            styles.chip,
-            selectedIsOverall && {
-              backgroundColor: accentColor,
-              borderColor: accentColor,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.chipText,
-              selectedIsOverall && styles.chipTextSelected,
-            ]}
-          >
-            Overall
-          </Text>
-        </TouchableOpacity>
-        {categories.map((c) => {
-          const selected = c.id === categoryId;
-          return (
-            <TouchableOpacity
-              key={c.id}
-              onPress={() => {
-                setCategoryId(c.id);
-                setSubCategoryId(null);
-              }}
-              activeOpacity={0.7}
-              style={[
-                styles.chip,
-                selected && {
-                  backgroundColor: accentColor,
-                  borderColor: accentColor,
-                },
-              ]}
-            >
-              <Text
-                style={[styles.chipText, selected && styles.chipTextSelected]}
-              >
-                {c.emoji} {c.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-        <QuickAddPickerItem
-          kind="category"
-          type="expense"
-          accent={accentColor}
-          onCreated={(item) => {
-            setCategoryId(item.id);
-            setSubCategoryId(null);
-          }}
-        />
-      </View>
+      ) : null}
 
-      {selectedCategory && (
-        <>
-          <Text style={styles.label}>Sub-category (optional)</Text>
-          {subCategories.length > 0 ? (
-            <View style={styles.chipRow}>
-              <TouchableOpacity
-                onPress={() => setSubCategoryId(null)}
-                activeOpacity={0.7}
-                style={[
-                  styles.subChip,
-                  !subCategoryId && {
-                    backgroundColor: accentColor,
-                    borderColor: accentColor,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.subChipText,
-                    !subCategoryId && styles.chipTextSelected,
-                  ]}
-                >
-                  All {selectedCategory?.label ?? 'category'}
-                </Text>
-              </TouchableOpacity>
-              {subCategories.map((s) => {
-                const selected = s.id === subCategoryId;
-                return (
-                  <TouchableOpacity
-                    key={s.id}
-                    onPress={() =>
-                      setSubCategoryId((prev) => (prev === s.id ? null : s.id))
-                    }
-                    activeOpacity={0.7}
-                    style={[
-                      styles.subChip,
-                      selected && {
-                        backgroundColor: accentColor,
-                        borderColor: accentColor,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.subChipText,
-                        selected && styles.chipTextSelected,
-                      ]}
-                    >
-                      {s.emoji} {formatSubCategoryLabel(s.label)}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-              <QuickAddPickerItem kind="subcategory" type="expense" parentId={categoryId} accent={accentColor} onCreated={(item) => setSubCategoryId(item.id)} />
-            </View>
-          ) : null}
-          {subCategories.length === 0 ? <QuickAddPickerItem
-            kind="subcategory"
-            type="expense"
-            parentId={categoryId}
-            accent={accentColor}
-            onCreated={(item) => setSubCategoryId(item.id)}
-          /> : null}
-        </>
-      )}
-
-      </>
-      )}
-
-      <Text style={styles.label}>Amount ({currencyMeta(baseCurrency).symbol})</Text>
+      <Text style={styles.label}>Amount</Text>
       <AmountCalculatorButton value={amount} onChangeText={setAmount}>
-        <TextInput
-          style={styles.input}
-          value={amount}
-          onChangeText={setAmount}
-          keyboardType="decimal-pad"
-          placeholder="e.g. 5000"
-          placeholderTextColor={themeColors.text.muted}
-        />
+        <View style={styles.amountField}>
+          <Text style={styles.amountSymbol}>{currencyMeta(baseCurrency).symbol}</Text>
+          <TextInput
+            style={styles.amountInput}
+            value={amount}
+            onChangeText={setAmount}
+            keyboardType="decimal-pad"
+            placeholder="5000"
+            placeholderTextColor={themeColors.text.muted}
+            accessibilityLabel="Amount"
+          />
+        </View>
       </AmountCalculatorButton>
+
       <Text style={styles.label}>Period</Text>
-      <View style={styles.periodRow}>
-        {PERIODS.map((p) => {
-          const selected = p.id === period;
-          return (
-            <TouchableOpacity
-              key={p.id}
-              onPress={() => setPeriod(p.id)}
-              activeOpacity={0.7}
-              style={[
-                styles.periodChip,
-                selected && {
-                  backgroundColor: accentColor,
-                  borderColor: accentColor,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.periodChipText,
-                  selected && styles.chipTextSelected,
-                ]}
-              >
-                {p.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
+      <SegmentedControl options={PERIODS} value={period} onChange={setPeriod} />
+
+      <View style={styles.reference}>
+        <View style={styles.referenceTile}>
+          <AppIcon name="bar-chart-2" size={20} color={themeColors.accent.transfer} />
+        </View>
+        <View style={styles.referenceCopy}>
+          <Text style={styles.referenceTitle}>You spent {formatMoneyDisplay(lastMonth, baseCurrency)} last month</Text>
+          <Text style={styles.referenceDetail}>
+            {isOverall ? 'Across all spending' : `On ${selectedCategory?.label ?? 'this category'}`}, for reference
+          </Text>
+        </View>
       </View>
 
-      {error && <Text style={styles.error}>{error}</Text>}
+      {error ? <Text style={styles.error}>{error}</Text> : null}
 
-      <View style={styles.actionRow}>
-        {onCancel && (
-          <TouchableOpacity
-            onPress={onCancel}
-            style={[styles.btn, styles.btnGhost]}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.btnGhostText}>Cancel</Text>
-          </TouchableOpacity>
-        )}
-        <TouchableOpacity
-          onPress={handleSubmit}
-          style={[styles.btn, { backgroundColor: accentColor }]}
-          activeOpacity={0.8}
-        >
-          <Text style={styles.btnPrimaryText}>{submitLabel}</Text>
-        </TouchableOpacity>
+      <View style={styles.actions}>
+        {onCancel ? <AppButton variant="secondary" fullWidth={false} label="Cancel" onPress={onCancel} /> : null}
+        <View style={styles.submit}>
+          <AppButton label={submitLabel} onPress={handleSubmit} />
+        </View>
       </View>
     </View>
   );
 }
 
 const makeStyles = (c) => ({
-  card: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    gap: spacing.xs,
-  },
-  label: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: c.text.secondary,
-    marginTop: spacing.md,
-    marginBottom: spacing.xs,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  chipRow: { paddingVertical: spacing.xs, gap: spacing.sm, flexDirection: 'row', flexWrap: 'wrap' },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: radii['2xl'],
-    backgroundColor: c.bg.surfaceAlt,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  chipText: { fontSize: 13, fontWeight: '600', color: c.palette.n700 },
-  chipTextSelected: { color: c.text.inverse },
-  subChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: radii.xl,
-    backgroundColor: c.bg.surfaceAlt,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    alignSelf: 'flex-start',
-    flexShrink: 0,
-  },
-  subChipText: { fontSize: 12, fontWeight: '600', color: c.text.secondary, flexShrink: 0 },
-  input: {
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: radii.md,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 16,
-    color: c.text.primary,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-  },
-  periodRow: { flexDirection: 'row', gap: spacing.sm },
-  periodChip: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: radii.md,
-    backgroundColor: c.bg.surfaceAlt,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    alignItems: 'center',
-  },
-  periodChipText: { fontSize: 13, fontWeight: '600', color: c.palette.n700 },
-  error: {
-    color: c.accent.expense,
-    fontSize: 12,
-    marginTop: spacing.sm,
-  },
-  actionRow: {
+  label: { fontSize: 12.5, fontWeight: '600', color: c.text.muted, marginTop: 14, marginBottom: 6 },
+  amountField: {
     flexDirection: 'row',
-    gap: spacing.sm,
-    marginTop: spacing.lg,
-    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 50,
+    paddingLeft: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
   },
-  btn: {
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    borderRadius: radii.md,
+  amountSymbol: { fontSize: 16, fontWeight: '700', color: c.text.muted },
+  amountInput: { flex: 1, minWidth: 0, fontSize: 16, fontWeight: '600', color: c.text.primary, paddingVertical: 0 },
+  reference: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 16,
+    padding: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
+  },
+  referenceTile: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: c.state.infoSurface,
   },
-  btnGhost: { backgroundColor: c.palette.n100 },
-  btnGhostText: { color: c.palette.n700, fontWeight: '600', fontSize: 14 },
-  btnPrimaryText: { color: c.text.inverse, fontWeight: '700', fontSize: 14 },
+  referenceCopy: { flex: 1, minWidth: 0 },
+  referenceTitle: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  referenceDetail: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  error: { color: c.state.errorText, fontSize: 12.5, fontWeight: '600', marginTop: 8 },
+  actions: { flexDirection: 'row', gap: 10, marginTop: 20 },
+  submit: { flex: 1 },
 });

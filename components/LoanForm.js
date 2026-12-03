@@ -24,36 +24,42 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
-  Platform,
-  ScrollView,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import DateTimePicker from './DatePicker';
+import AppButton from './AppButton';
 import AppIcon from './AppIcon';
-import AmountCalculatorButton from './AmountCalculatorButton';
+import SegmentedControl from './SegmentedControl';
+import { AccountSelectField, CurrencyField, DateSelectField, MoreOptions } from './FormFields';
 import { useLoans } from '../contexts/LoansContext';
+import { useNetWorth } from '../contexts/NetWorthContext';
 import { useSettings } from '../contexts/SettingsContext';
-import { useThemedStyles } from '../contexts/ThemeContext';
+import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import {
   LOAN_METHODS,
   computeEmiAmount,
   computeFirstEmiSplit,
+  defaultRepayByDate,
   enumerateEmiDueDates,
   firstScheduledEmiDate,
   getLoanCurrency,
   interestProfileDescription,
   resolveInterestProfile,
+  simpleInterestBetween,
   splitPrincipalInterestAtDate,
 } from '../lib/loans';
-import { formatMoneyDisplay } from '../lib/currency';
+import { currencyMeta, formatMoneyDisplay } from '../lib/currency';
+import {
+  RATE_UNITS, annualRateFromQuote, formatRate, quoteFromAnnualRate, rateViews, ratesFromPayment,
+} from '../lib/loanRates';
 import { isOnOrAfterAccountOpeningDate } from '../lib/accountBalances';
-import { moneyText } from '../lib/theme';
+import { GOLD_LTV_LIMIT, estimateGoldValue, goldAssets, pledgeSummary } from '../lib/goldPledge';
+import { METAL_PURITY } from '../lib/metalRates';
+import { moneyText, formInput, radii } from '../lib/theme';
 import { StatusBadge } from './UiPrimitives';
-import QuickAddPickerItem from './QuickAddPickerItem';
+import { showDialog } from '../lib/dialog';
 
 // Loans are tracked to the paisa (see lib/loans.js), so amounts here always
 // show their exact decimals — formatMoneyDisplay's `exact` mode just drops a
@@ -63,14 +69,14 @@ function formatMoney(n) {
 }
 
 const DIRECTIONS = [
-  { id: 'owed_by_me', label: 'I owe (borrower)',    icon: 'download' },
-  { id: 'owed_to_me', label: 'Owed to me (lender)', icon: 'upload' },
+  { id: 'owed_by_me', label: 'I owe (borrower)' },
+  { id: 'owed_to_me', label: 'Owed to me (lender)' },
 ];
 
 const INFORMAL_KIND_IDS = new Set(['informal_lend', 'informal_borrow']);
 const LOAN_PATHS = [
-  { id: 'bank', label: 'Bank / EMI', hint: 'Home, car, personal, education' },
-  { id: 'person', label: 'Person', hint: 'Friend, family, informal IOU' },
+  { key: 'bank', label: 'Bank or EMI' },
+  { key: 'person', label: 'Between people' },
 ];
 
 const FIRST_INTEREST_PERIODS = [
@@ -93,6 +99,7 @@ export default function LoanForm({
   isEdit = false,
 }) {
   const styles = useThemedStyles(makeStyles);
+  const themeColors = useThemeColors();
   const { accounts, accountGroups } = useSettings();
   const { loanKinds, findLoanKind, addCustomLoanKind } = useLoans();
 
@@ -103,7 +110,6 @@ export default function LoanForm({
   const [addingCustomKind, setAddingCustomKind] = useState(false);
   const [customKindLabel, setCustomKindLabel] = useState('');
   const kindMeta = findLoanKind(kind);
-  const accent = kindMeta?.color ?? '#2563eb';
 
   const [name, setName]           = useState(initialValues?.name ?? '');
   const [lenderName, setLenderName] = useState(initialValues?.lenderName ?? '');
@@ -113,12 +119,63 @@ export default function LoanForm({
   const [principal, setPrincipal] = useState(
     initialValues?.principal != null ? String(initialValues.principal) : '',
   );
-  const [ratePct, setRatePct] = useState(
-    initialValues?.ratePct != null ? String(initialValues.ratePct) : '',
-  );
   const [method, setMethod] = useState(
     initialValues?.method ?? kindMeta?.defaultMethod ?? 'reducing',
   );
+  const interestOnly = method === 'interest_only';
+  // Pay at the end: nothing monthly; interest adds up until the loan is closed.
+  const payAtEnd = method === 'pay_at_end';
+  // Neither has a fixed-months EMI.
+  const noEmi = interestOnly || payAtEnd;
+  // Interest is typed the way the lender said it (lib/loanRates.js); the
+  // loan stores the yearly rate worked out from it.
+  const [rateUnit, setRateUnit] = useState(
+    initialValues?.rateQuote?.unit
+      ?? (initialValues?.method === 'interest_only' ? 'month_amount' : 'pct_year'),
+  );
+  const [rateValue, setRateValue] = useState(() => {
+    if (initialValues?.ratePct == null) return '';
+    // Show the loan's rate in the unit it was quoted in (₹ a month on the
+    // amount borrowed), worked out from the stored yearly rate.
+    const unit = initialValues?.rateQuote?.unit;
+    if (!unit || unit === 'pct_year') return String(initialValues.ratePct);
+    const v = quoteFromAnnualRate(unit, initialValues.ratePct, initialValues.principal);
+    return Number.isFinite(v) ? formatRate(v, unit === 'month_amount' || unit === 'per_lakh' ? 0 : 4) : String(initialValues.ratePct);
+  });
+  // Fixed-months loans: do you know the rate, or only the monthly payment?
+  // With the payment, the form works the rate out (lib/loanRates.js).
+  const [knownBy, setKnownBy] = useState('rate');
+  const [repayByDate, setRepayByDate] = useState(
+    initialValues?.repayByDate ? new Date(initialValues.repayByDate) : null,
+  );
+  // New gold loans start with "pay back by" set to the usual term from the
+  // date taken (lib/loans.js defaultRepayByDate). It follows that date until
+  // the user picks or clears a date themselves.
+  const [repayByAuto, setRepayByAuto] = useState(
+    !isEdit && !initialValues?.repayByDate && Boolean(kindMeta?.defaultTermMonths),
+  );
+  const pickRepayBy = (d) => { setRepayByAuto(false); setRepayByDate(d); };
+  // The yearly rate as a string ('' when blank), as the rest of the form uses it.
+  const ratePct = useMemo(() => {
+    if (!isEdit && knownBy === 'payment' && method !== 'interest_only' && method !== 'pay_at_end') return '';
+    if (rateValue.trim() === '') return '';
+    const annual = annualRateFromQuote(rateUnit, rateValue, principal);
+    return Number.isFinite(annual) ? String(annual) : 'NaN';
+  }, [rateValue, rateUnit, principal, knownBy, method, isEdit]);
+  const changeRateUnit = (nextUnit) => {
+    if (isEdit || nextUnit === rateUnit) return;
+    // Keep the same rate, shown in the new unit.
+    const annual = ratePct === '' ? NaN : Number(ratePct);
+    const next = Number.isFinite(annual) ? quoteFromAnnualRate(nextUnit, annual, principal) : NaN;
+    setRateUnit(nextUnit);
+    if (Number.isFinite(next)) setRateValue(formatRate(next, nextUnit === 'month_amount' || nextUnit === 'per_lakh' ? 0 : 4));
+  };
+  const changeMethod = (nextMethod) => {
+    setMethod(nextMethod);
+    // Private lenders say "₹7,500 a month"; start interest-only loans there.
+    if (!isEdit && nextMethod === 'interest_only' && rateValue.trim() === '') setRateUnit('month_amount');
+  };
+
   const [tenureMonths, setTenureMonths] = useState(
     initialValues?.tenureMonths ? String(initialValues.tenureMonths) : '',
   );
@@ -143,6 +200,7 @@ export default function LoanForm({
   const [disburseDate, setDisburseDate] = useState(
     initialValues?.disburseDate ? new Date(initialValues.disburseDate) : new Date(),
   );
+  const shownRepayBy = repayByAuto ? defaultRepayByDate(kindMeta, disburseDate) : repayByDate;
   const [firstEmiDate, setFirstEmiDate] = useState(() => (
     initialValues?.firstEmiDate
       ? new Date(initialValues.firstEmiDate)
@@ -170,8 +228,7 @@ export default function LoanForm({
     }
   }, [accounts, disbursementAccountId, initialValues?.disbursementAccountId, isEdit]);
 
-  const [showDatePicker, setShowDatePicker] = useState(false);
-  const [showFirstEmiDatePicker, setShowFirstEmiDatePicker] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [firstEmiDateTouched, setFirstEmiDateTouched] = useState(Boolean(initialValues?.firstEmiDate));
   const [emiTouched, setEmiTouched] = useState(false); // once user edits, stop auto-recomputing
   // "Tap Save again to confirm" latch for absurdly-high rates (LO-H4).
@@ -191,6 +248,16 @@ export default function LoanForm({
       tenureMonths: Number(tenureMonths) || 0,
     });
   }, [principal, ratePct, method, tenureMonths]);
+
+  // "₹7,500 a month for 48 months": what that really costs.
+  const paymentRates = useMemo(() => {
+    if (noEmi || emiAmount === '' || !(Number(tenureMonths) > 0)) return null;
+    return ratesFromPayment(Number(principal) || 0, Number(emiAmount), Number(tenureMonths));
+  }, [noEmi, emiAmount, tenureMonths, principal]);
+  const rateInfo = useMemo(
+    () => (ratePct === '' || ratePct === 'NaN' ? null : rateViews(Number(ratePct), Number(principal) || 0, formatMoney)),
+    [ratePct, principal],
+  );
 
   const usesSbiInterest = useMemo(
     () => resolveInterestProfile({ lenderName, interestProfile: null }) === 'sbi',
@@ -325,6 +392,7 @@ export default function LoanForm({
         setDirection(nextMeta.defaultDirection);
       }
       if (nextMeta.defaultMethod) setMethod(nextMeta.defaultMethod);
+      if (!isEdit) setRepayByAuto(Boolean(nextMeta.defaultTermMonths));
       if (nextKindId === 'home' && nextMeta.defaultMethod !== 'flat') {
         setFirstInterestPeriod('month_end');
       }
@@ -343,19 +411,66 @@ export default function LoanForm({
     }
   };
 
+  // Gold pledged: pick gold already in Net worth, or type gold that isn't.
+  const { assets } = useNetWorth();
+  const goldList = useMemo(() => goldAssets(assets), [assets]);
+  const showPledge = kind === 'gold' && direction === 'owed_by_me';
+  const [pledgedIds, setPledgedIds] = useState(initialValues?.pledgedAssetIds ?? []);
+  const [extraOpen, setExtraOpen] = useState(Boolean(initialValues?.pledgedGold));
+  const [extraGrams, setExtraGrams] = useState(
+    initialValues?.pledgedGold?.weightGrams ? String(initialValues.pledgedGold.weightGrams) : '',
+  );
+  const [extraPurity, setExtraPurity] = useState(initialValues?.pledgedGold?.purity ?? '22k');
+  const [extraValue, setExtraValue] = useState(
+    initialValues?.pledgedGold?.value ? String(initialValues.pledgedGold.value) : '',
+  );
+  const extraEstimate = useMemo(
+    () => estimateGoldValue(extraGrams, extraPurity, assets),
+    [extraGrams, extraPurity, assets],
+  );
+  const togglePledged = (id) => setPledgedIds((prev) => (
+    prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+  ));
+  // The loan as a share of the gold's value, from the amount taken.
+  const pledgePreview = useMemo(() => {
+    if (!showPledge) return null;
+    const grams = Number(extraGrams);
+    return pledgeSummary({
+      status: 'active',
+      method: 'reducing',
+      currentOutstanding: isEdit ? Number(initialValues?.currentOutstanding) || 0 : Number(principal) || 0,
+      pledgedAssetIds: pledgedIds,
+      pledgedGold: extraOpen && grams > 0
+        ? { weightGrams: grams, purity: extraPurity, value: Number(extraValue) > 0 ? Number(extraValue) : extraEstimate }
+        : null,
+    }, Number(extraValue) > 0 ? [] : assets);
+  }, [showPledge, extraGrams, extraPurity, extraValue, extraEstimate, extraOpen, pledgedIds, principal, isEdit, initialValues, assets]);
+
+  // Pay at the end: what is owed on the pay-back date.
+  const atEndPreview = useMemo(() => {
+    if (!payAtEnd) return null;
+    const P = Number(principal) || 0;
+    const r = Number(ratePct);
+    if (!(P > 0) || ratePct === '' || !Number.isFinite(r)) return null;
+    const monthly = Math.round((P * r) / 1200);
+    if (!shownRepayBy) return { monthly, interest: null, total: null };
+    const interest = Math.round(simpleInterestBetween(P, r, disburseDate, shownRepayBy));
+    return { monthly, interest, total: P + interest };
+  }, [payAtEnd, principal, ratePct, shownRepayBy, disburseDate]);
+
   const handleSubmit = () => {
     if (!name.trim()) {
-      Alert.alert('Missing name', 'Give the loan a short name (e.g. "HDFC Home Loan").');
+      showDialog('Missing name', 'Give the loan a short name (e.g. "HDFC Home Loan").');
       return;
     }
     const P = Number(principal);
     if (!isFinite(P) || P <= 0) {
-      Alert.alert('Invalid principal', 'Enter a positive amount.');
+      showDialog('Invalid principal', 'Enter a positive amount.');
       return;
     }
     const day = Number(emiDayOfMonth);
     if (!(day >= 1 && day <= 31)) {
-      Alert.alert('EMI day', 'Enter a day between 1 and 31.');
+      showDialog('EMI day', 'Enter a day between 1 and 31.');
       return;
     }
     const disburseDay = new Date(disburseDate.getFullYear(), disburseDate.getMonth(), disburseDate.getDate());
@@ -363,7 +478,8 @@ export default function LoanForm({
       ? new Date(firstEmiDate.getFullYear(), firstEmiDate.getMonth(), firstEmiDate.getDate())
       : null;
     if (!firstEmiDay || !isFinite(firstEmiDay.getTime()) || firstEmiDay < disburseDay) {
-      Alert.alert('First EMI date', 'Choose the actual first EMI date on or after the disbursement date.');
+      setMoreOpen(true);
+      showDialog('First EMI date', 'Choose the actual first EMI date on or after the disbursement date.');
       return;
     }
     // LO-H4: validate ratePct at the form boundary. Empty is fine
@@ -374,12 +490,14 @@ export default function LoanForm({
     // splitPrincipalInterestAtDate, computeAdjustment) and silently
     // corrupt the ledger.
     let parsedRate = null;
-    if (!isEdit && ratePct.trim() !== '') {
+    if (!isEdit && ratePct !== '') {
       const r = Number(ratePct);
       if (!isFinite(r) || r < 0) {
-        Alert.alert(
-          'Invalid rate',
-          'Interest rate must be zero or a positive number (e.g. 8.5 for 8.5% p.a.). Leave blank if unknown.',
+        showDialog(
+          'Invalid interest',
+          rateUnit === 'month_amount' && !(Number(principal) > 0)
+            ? 'Enter the loan amount first, so the monthly interest can be turned into a rate.'
+            : 'Interest must be zero or a positive number. Leave it blank if you don\'t know it.',
         );
         return;
       }
@@ -390,13 +508,27 @@ export default function LoanForm({
       // the rate between taps, we re-warn on the new value.
       if (r > 100 && highRateAcknowledgedRef.current !== r) {
         highRateAcknowledgedRef.current = r;
-        Alert.alert(
+        showDialog(
           'Very high rate',
           `${r}% p.a. looks unusually high — is this correct? Tap Save again to confirm.`,
         );
         return;
       }
       parsedRate = r;
+    }
+    // Rate left blank but the monthly payment and months are known: use the
+    // rate they work out to (flat for a flat loan, real rate otherwise).
+    let rateQuote = parsedRate != null ? { unit: rateUnit, value: Number(rateValue) } : null;
+    if (!isEdit && !noEmi && knownBy === 'payment' && !paymentRates) {
+      showDialog(
+        'Monthly payment',
+        'Enter the monthly payment and the number of months. The payments must add up to at least the amount borrowed.',
+      );
+      return;
+    }
+    if (!isEdit && parsedRate == null && !noEmi && paymentRates) {
+      parsedRate = Math.round((method === 'flat' ? paymentRates.flatPct : paymentRates.reducingPct) * 10000) / 10000;
+      rateQuote = null;
     }
     // On edit, DON'T send ratePct — updateLoan silently drops it anyway
     // (rate changes must go through updateRate), and omitting the field
@@ -414,12 +546,12 @@ export default function LoanForm({
     let resolvedKindMeta = findLoanKind(kind);
     if (!isEdit && addingCustomKind) {
       if (!customKindLabel.trim()) {
-        Alert.alert('Missing loan type', 'Enter a name for the custom loan type.');
+        showDialog('Missing loan type', 'Enter a name for the custom loan type.');
         return;
       }
       const customResult = addCustomLoanKind({ label: customKindLabel });
       if (!customResult.ok) {
-        Alert.alert(
+        showDialog(
           'Could not add type',
           customResult.reason === 'duplicate_name'
             ? 'A loan type with that name already exists. Select it from the list.'
@@ -442,9 +574,15 @@ export default function LoanForm({
       direction,
       principal: P,
       method,
-      tenureMonths: Number(tenureMonths) || 0,
-      emiAmount: emiAmount === '' ? computedEmi : Number(emiAmount),
-      firstEmiAmount: Number(firstEmiAmount) > 0 ? Number(firstEmiAmount) : null,
+      tenureMonths: noEmi ? 0 : Number(tenureMonths) || 0,
+      emiAmount: payAtEnd ? 0 : emiAmount === '' ? computedEmi : Number(emiAmount),
+      firstEmiAmount: !noEmi && Number(firstEmiAmount) > 0 ? Number(firstEmiAmount) : null,
+      repayByDate: noEmi && shownRepayBy ? shownRepayBy.toISOString() : null,
+      // Gold pledged (lib/goldPledge.js), only for gold loans.
+      pledgedAssetIds: showPledge ? pledgedIds : [],
+      pledgedGold: showPledge && extraOpen && Number(extraGrams) > 0
+        ? { weightGrams: Number(extraGrams), purity: extraPurity, value: Number(extraValue) > 0 ? Number(extraValue) : extraEstimate }
+        : null,
       firstInterestPeriod,
       firstInterestBasis,
       firstInterestRounding,
@@ -456,60 +594,34 @@ export default function LoanForm({
     };
     if (!isEdit) {
       payload.ratePct = parsedRate;
+      payload.rateQuote = rateQuote;
     }
     onSubmit(payload);
   };
 
-  const handleDateChange = (event, selected) => {
-    if (Platform.OS !== 'ios') setShowDatePicker(false);
-    if (event?.type === 'dismissed') return;
-    if (selected) setDisburseDate(selected);
+  const changeFirstEmiDate = (selected) => {
+    setFirstEmiDate(selected);
+    setFirstEmiDateTouched(true);
+    setEmiDayOfMonth(String(selected.getDate()));
   };
 
-  const handleFirstEmiDateChange = (event, selected) => {
-    if (Platform.OS !== 'ios') setShowFirstEmiDatePicker(false);
-    if (event?.type === 'dismissed') return;
-    if (selected) {
-      setFirstEmiDate(selected);
-      setFirstEmiDateTouched(true);
-      setEmiDayOfMonth(String(selected.getDate()));
-    }
-  };
-
+  const currencySymbol = currencyMeta(getLoanCurrency()).symbol;
+  const moreSummary = `Disbursed ${formatChipDate(disburseDate)}${
+    direction === 'owed_by_me'
+      ? (creditPrincipalToAccount ? ' · principal credited' : ' · loan-only')
+      : ''
+  }`;
   return (
     <View style={styles.root}>
-      {/* Kind */}
-      <Text style={styles.label}>What is this?</Text>
-      <View style={styles.pathRow}>
-        {LOAN_PATHS.map((path) => {
-          const selected = path.id === loanPath;
-          return (
-            <TouchableOpacity
-              key={path.id}
-              onPress={() => changeLoanPath(path.id)}
-              activeOpacity={isEdit ? 1 : 0.7}
-              style={[
-                styles.pathTile,
-                selected && { backgroundColor: accent + '18', borderColor: accent },
-                isEdit && !selected && { opacity: 0.45 },
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel={path.label}
-            >
-              <Text style={[styles.pathTitle, selected && { color: accent }]}>
-                {path.label}
-              </Text>
-              <Text style={styles.pathHint}>{path.hint}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      {/* In edit mode only the current path shows: it can't change. */}
+      <SegmentedControl
+        options={LOAN_PATHS.filter((path) => !isEdit || path.key === loanPath)}
+        value={loanPath}
+        onChange={changeLoanPath}
+      />
+
       <Text style={styles.label}>Loan type</Text>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chipRow}
-      >
+      <View style={styles.chipRow}>
         {visibleLoanKinds.map((k) => {
           const selected = k.id === kind;
           return (
@@ -519,21 +631,13 @@ export default function LoanForm({
               activeOpacity={isEdit ? 1 : 0.7}
               style={[
                 styles.chip,
-                selected && { backgroundColor: k.color, borderColor: k.color },
-                isEdit && !selected && { opacity: 0.4 },
+                selected && styles.chipSelected,
+                isEdit && !selected && styles.chipLocked,
               ]}
             >
-              <View style={styles.chipInnerRow}>
-                <AppIcon
-                  name={k.icon}
-                  size={13}
-                  color={selected ? '#fff' : k.color}
-                  strokeWidth={2.2}
-                />
-                <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                  {k.label}
-                </Text>
-              </View>
+              <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                {k.label}
+              </Text>
             </TouchableOpacity>
           );
         })}
@@ -541,15 +645,15 @@ export default function LoanForm({
           <TouchableOpacity
             onPress={() => setAddingCustomKind((v) => !v)}
             activeOpacity={0.7}
-            style={[styles.chip, styles.chipDashed]}
+            style={styles.chip}
           >
             <View style={styles.chipInnerRow}>
-              <AppIcon name="plus" size={13} color={accent} strokeWidth={2.2} />
-              <Text style={[styles.chipText, { color: accent }]}>Custom</Text>
+              <AppIcon name="plus" size={13} color={themeColors.accent.primary} strokeWidth={2.2} />
+              <Text style={[styles.chipText, styles.chipTextSelected]}>Custom</Text>
             </View>
           </TouchableOpacity>
         )}
-      </ScrollView>
+      </View>
       {!isEdit && addingCustomKind && (
         <View style={styles.customKindRow}>
           <TextInput
@@ -557,16 +661,16 @@ export default function LoanForm({
             value={customKindLabel}
             onChangeText={setCustomKindLabel}
             placeholder="e.g. Bike Loan"
-            placeholderTextColor="#9ca3af"
+            placeholderTextColor={themeColors.text.muted}
             autoFocus
           />
           <TouchableOpacity
-            style={[styles.customKindAddBtn, { backgroundColor: accent }]}
+            style={styles.customKindAddBtn}
             activeOpacity={0.8}
             onPress={() => {
               const res = addCustomLoanKind({ label: customKindLabel });
               if (!res.ok) {
-                Alert.alert(
+                showDialog(
                   'Could not add type',
                   res.reason === 'duplicate_name'
                     ? 'A loan type with that name already exists.'
@@ -602,21 +706,13 @@ export default function LoanForm({
                   activeOpacity={0.7}
                   style={[
                     styles.chip,
-                    selected && { backgroundColor: accent, borderColor: accent },
-                    isEdit && !selected && { opacity: 0.4 },
+                    selected && styles.chipSelected,
+                    isEdit && !selected && styles.chipLocked,
                   ]}
                 >
-                  <View style={styles.chipInnerRow}>
-                    <AppIcon
-                      name={d.icon}
-                      size={13}
-                      color={selected ? '#fff' : accent}
-                      strokeWidth={2.2}
-                    />
-                    <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                      {d.label}
-                    </Text>
-                  </View>
+                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                    {d.label}
+                  </Text>
                 </TouchableOpacity>
               );
             })}
@@ -624,24 +720,24 @@ export default function LoanForm({
         </>
       )}
 
-      <Text style={styles.label}>Loan name</Text>
+      <Text style={styles.label}>Name</Text>
       <TextInput
         style={styles.input}
         value={name}
         onChangeText={setName}
-        placeholder='e.g. HDFC Home Loan'
-        placeholderTextColor="#9ca3af"
+        placeholder="e.g. Home loan"
+        placeholderTextColor={themeColors.text.muted}
       />
 
-      <Text style={styles.label}>Lender / borrower name (optional)</Text>
+      <Text style={styles.label}>{direction === 'owed_to_me' ? 'Borrower (optional)' : 'Lender (optional)'}</Text>
       <TextInput
         style={styles.input}
         value={lenderName}
         onChangeText={setLenderName}
-        placeholder={direction === 'owed_by_me' ? 'e.g. HDFC Bank' : 'e.g. Rahul'}
-        placeholderTextColor="#9ca3af"
+        placeholder={direction === 'owed_by_me' ? 'e.g. HDFC' : 'e.g. Rahul'}
+        placeholderTextColor={themeColors.text.muted}
       />
-      {usesSbiInterest && method !== 'flat' && (
+      {usesSbiInterest && method === 'reducing' && (
         <Text style={styles.hint}>
           {interestProfileDescription({ lenderName, interestProfile: 'sbi' })}
           {' '}Use the date SBI credited prepayments. For exact EMI interest, enter the amount from your statement when logging the EMI.
@@ -649,100 +745,178 @@ export default function LoanForm({
       )}
 
       <Text style={styles.label}>Principal amount</Text>
-      {!isEdit ? (
-        <AmountCalculatorButton value={principal} onChangeText={setPrincipal}>
-          <TextInput
-            style={styles.input}
-            value={principal}
-            onChangeText={setPrincipal}
-            keyboardType="numeric"
-            placeholder="e.g. 2500000"
-            placeholderTextColor="#9ca3af"
-          />
-        </AmountCalculatorButton>
-      ) : (
-        <TextInput
-          style={styles.input}
-          value={principal}
-          keyboardType="numeric"
-          placeholder="e.g. 2500000"
-          placeholderTextColor="#9ca3af"
-          editable={false}
-        />
-      )}
+      <CurrencyField
+        value={principal}
+        onChangeText={setPrincipal}
+        symbol={currencySymbol}
+        placeholder="2500000"
+        accessibilityLabel="Principal amount"
+        editable={!isEdit}
+      />
       {isEdit && (
         <Text style={styles.hint}>Principal is locked on edit — delete and re-add to change it.</Text>
       )}
 
-      <View style={styles.row2}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.label}>Rate (% p.a.)</Text>
-          <TextInput
-            style={[styles.input, isEdit && styles.inputLocked]}
-            value={ratePct}
-            onChangeText={(v) => (isEdit ? null : setRatePct(v))}
-            keyboardType="numeric"
-            placeholder='e.g. 8.5'
-            placeholderTextColor="#9ca3af"
-            editable={!isEdit}
+      <Text style={styles.label}>How it's repaid</Text>
+      <View style={[styles.chipRow, styles.methodSegment]}>
+        {LOAN_METHODS.map((m) => {
+          const selected = method === m.id;
+          return (
+            <TouchableOpacity
+              key={m.id}
+              onPress={() => changeMethod(m.id)}
+              style={[styles.chip, selected && styles.chipSelected]}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+            >
+              <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{m.label}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+      <Text style={styles.hint}>
+        {interestOnly
+          ? 'You pay interest every month. The amount owed stays the same until you pay it back, in parts or all at once.'
+          : payAtEnd
+            ? 'Nothing to pay each month. Interest adds up, and you pay the loan plus the interest when you close it.'
+          : method === 'flat'
+            ? 'Same payment every month for a fixed number of months. Interest is on the full amount all through.'
+            : 'Same payment every month for a fixed number of months. Interest is on what is still owed.'}
+      </Text>
+
+      {!isEdit && !noEmi ? (
+        <>
+          <Text style={styles.label}>What do you know?</Text>
+          <SegmentedControl
+            compact
+            options={[{ key: 'rate', label: 'The rate' }, { key: 'payment', label: 'The monthly payment' }]}
+            value={knownBy}
+            onChange={setKnownBy}
           />
-          {isEdit && (
-            <Text style={styles.hint}>
-              To change the rate, use “Update rate” on the loan.
-            </Text>
-          )}
-        </View>
-        <View style={{ flex: 1 }}>
+        </>
+      ) : null}
+
+      {!isEdit && !noEmi && knownBy === 'payment' ? (
+        <Text style={styles.hint}>
+          Enter the monthly payment and the months below. The form works out the rate.
+        </Text>
+      ) : (
+      <>
+      <Text style={styles.label}>Interest: how did the lender say it?</Text>
+      <View style={styles.chipRow}>
+        {RATE_UNITS.map((u) => {
+          const selected = rateUnit === u.id;
+          return (
+            <TouchableOpacity
+              key={u.id}
+              onPress={() => changeRateUnit(u.id)}
+              disabled={isEdit}
+              style={[styles.chip, selected && styles.chipSelected]}
+              accessibilityRole="button"
+              accessibilityState={{ selected, disabled: isEdit }}
+            >
+              <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{u.label}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+      {rateUnit === 'month_amount' || rateUnit === 'per_lakh' ? (
+        <CurrencyField
+          value={rateValue}
+          onChangeText={(v) => (isEdit ? null : setRateValue(v))}
+          symbol={currencySymbol}
+          placeholder={rateUnit === 'per_lakh' ? '2500' : '7500'}
+          accessibilityLabel={rateUnit === 'per_lakh' ? 'Interest per lakh a month' : 'Interest a month'}
+          editable={!isEdit}
+        />
+      ) : (
+        <TextInput
+          style={[styles.input, isEdit && styles.inputLocked]}
+          value={rateValue}
+          onChangeText={(v) => (isEdit ? null : setRateValue(v))}
+          keyboardType="decimal-pad"
+          placeholder={rateUnit === 'pct_month' ? '2.5' : '8.5'}
+          placeholderTextColor={themeColors.text.muted}
+          editable={!isEdit}
+          accessibilityLabel={rateUnit === 'pct_month' ? 'Interest, % a month' : 'Interest, % a year'}
+        />
+      )}
+      {rateInfo ? (
+        <Text style={styles.hint}>
+          = {rateInfo.text}
+          {rateInfo.monthAmount != null ? ` · ${formatMoney(rateInfo.monthAmount)} a month on ${formatMoney(Number(principal))}` : ''}
+        </Text>
+      ) : rateUnit === 'month_amount' && rateValue !== '' && !(Number(principal) > 0) ? (
+        <Text style={styles.hint}>Enter the loan amount above to see the rate.</Text>
+      ) : null}
+      {isEdit && (
+        <Text style={styles.hint}>
+          To change the rate, use “Change rate” on the loan.
+        </Text>
+      )}
+      </>
+      )}
+
+      {noEmi ? (
+        <>
+          <Text style={styles.label}>Pay back by (optional)</Text>
+          <DateSelectField
+            value={shownRepayBy}
+            onChange={pickRepayBy}
+            onClear={() => pickRepayBy(null)}
+            placeholder="No fixed date"
+            defaultDate={disburseDate}
+            minimumDate={disburseDate}
+            accessibilityLabel="Pay back by"
+          />
+          <Text style={styles.hint}>
+            {repayByAuto
+              ? `Gold loans usually run ${kindMeta?.defaultTermMonths} months. Change it to the date on your loan slip.`
+              : "Leave it empty if the lender hasn't fixed a date."}
+          </Text>
+        </>
+      ) : (
+        <>
           <Text style={styles.label}>Tenure (months)</Text>
           <TextInput
             style={styles.input}
             value={tenureMonths}
             onChangeText={setTenureMonths}
-            keyboardType="numeric"
-            placeholder='e.g. 240'
-            placeholderTextColor="#9ca3af"
+            keyboardType="number-pad"
+            placeholder="240"
+            placeholderTextColor={themeColors.text.muted}
           />
-        </View>
-      </View>
+        </>
+      )}
 
-      <Text style={styles.label}>Interest method</Text>
-      <View style={styles.chipRow}>
-        {LOAN_METHODS.map((m) => {
-          const selected = m.id === method;
-          return (
-            <TouchableOpacity
-              key={m.id}
-              onPress={() => setMethod(m.id)}
-              activeOpacity={0.7}
-              style={[
-                styles.chip,
-                selected && { backgroundColor: accent, borderColor: accent },
-              ]}
-            >
-              <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                {m.label}
+      {payAtEnd ? (
+        atEndPreview ? (
+          <View style={styles.costCard}>
+            <Text style={styles.costTitle}>At the end you pay</Text>
+            {atEndPreview.total != null ? (
+              <Text style={styles.hint}>
+                {formatMoney(Number(principal))} + {formatMoney(atEndPreview.interest)} interest = {formatMoney(atEndPreview.total)} on {formatChipDate(shownRepayBy)}.
               </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-
+            ) : null}
+            <Text style={styles.hint}>
+              Interest adds up about {formatMoney(atEndPreview.monthly)} a month. Paying some early lowers the total.
+            </Text>
+          </View>
+        ) : null
+      ) : (
       <View style={styles.row2}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.label}>EMI amount</Text>
-          <AmountCalculatorButton value={emiAmount} onChangeText={setEmiAmount}>
-            <TextInput
-              style={styles.input}
-              value={emiAmount}
-              onChangeText={(v) => {
-                setEmiTouched(true);
-                setEmiAmount(v);
-              }}
-              keyboardType="numeric"
-              placeholder={computedEmi > 0 ? String(Math.round(computedEmi)) : 'e.g. 21500'}
-              placeholderTextColor="#9ca3af"
-            />
-          </AmountCalculatorButton>
+        <View style={styles.col}>
+          <Text style={styles.label}>{interestOnly ? 'Monthly interest' : 'EMI'}</Text>
+          <CurrencyField
+            value={emiAmount}
+            onChangeText={(v) => {
+              setEmiTouched(true);
+              setEmiAmount(v);
+            }}
+            symbol={currencySymbol}
+            placeholder={computedEmi > 0 ? String(Math.round(computedEmi)) : '21500'}
+            accessibilityLabel={interestOnly ? 'Monthly interest' : 'EMI'}
+          />
           {computedEmi > 0 && (
             <Text style={styles.hint}>
               Calculated: {formatMoney(computedEmi)}
@@ -751,376 +925,348 @@ export default function LoanForm({
             </Text>
           )}
         </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.label}>EMI date (day)</Text>
+        <View style={styles.col}>
+          <Text style={styles.label}>{interestOnly ? 'Interest due on (day)' : 'EMI date (day)'}</Text>
           <TextInput
             style={styles.input}
             value={emiDayOfMonth}
             onChangeText={setEmiDayOfMonth}
-            keyboardType="numeric"
-            placeholder="e.g. 5"
-            placeholderTextColor="#9ca3af"
+            keyboardType="number-pad"
+            placeholder="5"
+            placeholderTextColor={themeColors.text.muted}
           />
+          <Text style={styles.hint}>Day of the month it's due (1–31).</Text>
         </View>
       </View>
-      <Text style={styles.hint}>
-        Day of the month your EMI is due (1–28).
-      </Text>
+      )}
 
-      <Text style={styles.label}>Actual first EMI amount (optional)</Text>
-      <AmountCalculatorButton value={firstEmiAmount} onChangeText={setFirstEmiAmount}>
-        <TextInput
-          style={styles.input}
-          value={firstEmiAmount}
-          onChangeText={setFirstEmiAmount}
-          keyboardType="numeric"
-          placeholder="Use the amount debited by the lender"
-          placeholderTextColor="#9ca3af"
-        />
-      </AmountCalculatorButton>
-      <Text style={styles.hint}>
-        Use if the first debit differs. Later EMIs use the amount above.
-      </Text>
-
-      {method !== 'flat' && (
+      {showPledge ? (
         <>
-          <Text style={styles.label}>First interest calculation</Text>
-          <View style={styles.chipRow}>
-            {FIRST_INTEREST_PERIODS.map((option) => {
-              const selected = firstInterestPeriod === option.id;
-              return (
-                <TouchableOpacity
-                  key={option.id}
-                  onPress={() => setFirstInterestPeriod(option.id)}
-                  style={[
-                    styles.chip,
-                    selected && { backgroundColor: accent, borderColor: accent },
-                  ]}
-                >
-                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                    {option.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {firstInterestPeriod !== 'monthly' && (
+          <Text style={styles.label}>Gold pledged</Text>
+          <Text style={styles.hint}>
+            {goldList.length ? 'Pick it from your gold in Net worth, or add gold that isn\'t there.' : 'Add the gold you pledged. Gold you track in Net worth can be picked here.'}
+          </Text>
+          {goldList.length ? (
+            <View style={styles.pledgeList}>
+              {goldList.map((a, i) => {
+                const on = pledgedIds.includes(a.id);
+                const parts = [a.purity, Number(a.weightGrams) > 0 ? `${a.weightGrams} g` : null, formatMoney(Number(a.valueInBase ?? a.value) || 0)].filter(Boolean);
+                return (
+                  <TouchableOpacity
+                    key={a.id}
+                    onPress={() => togglePledged(a.id)}
+                    style={[styles.pledgeRow, i > 0 && styles.pledgeDivider]}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: on }}
+                    accessibilityLabel={`${a.name}, ${parts.join(', ')}`}
+                  >
+                    <AppIcon name={on ? 'check-square' : 'square'} size={20} color={on ? themeColors.accent.primary : themeColors.text.muted} strokeWidth={2.2} />
+                    <View style={styles.pledgeText}>
+                      <Text style={styles.pledgeName}>{a.name}</Text>
+                      <Text style={styles.hint}>{parts.join(' · ')}</Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ) : null}
+          <TouchableOpacity
+            onPress={() => setExtraOpen((v) => !v)}
+            style={styles.pledgeAdd}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: extraOpen }}
+          >
+            <Text style={styles.pledgeAddText}>{extraOpen ? 'Remove gold not in Net worth' : '+ Gold not in Net worth'}</Text>
+          </TouchableOpacity>
+          {extraOpen ? (
             <>
-              <Text style={styles.label}>Day-count basis</Text>
+              <View style={styles.row2}>
+                <View style={styles.col}>
+                  <Text style={styles.label}>Weight (g)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={extraGrams}
+                    onChangeText={setExtraGrams}
+                    keyboardType="decimal-pad"
+                    placeholder="40"
+                    placeholderTextColor={themeColors.text.muted}
+                    accessibilityLabel="Weight of gold pledged, in grams"
+                  />
+                </View>
+                <View style={styles.col}>
+                  <Text style={styles.label}>Worth (optional)</Text>
+                  <CurrencyField
+                    value={extraValue}
+                    onChangeText={setExtraValue}
+                    symbol={currencySymbol}
+                    placeholder={extraEstimate ? String(extraEstimate) : '450000'}
+                    accessibilityLabel="What the pledged gold is worth"
+                  />
+                </View>
+              </View>
               <View style={styles.chipRow}>
-                {FIRST_INTEREST_BASES.map((basis) => {
-                  const selected = firstInterestBasis === basis;
+                {METAL_PURITY.gold.map((pu) => {
+                  const selected = extraPurity === pu.id;
                   return (
                     <TouchableOpacity
-                      key={basis}
-                      onPress={() => setFirstInterestBasis(basis)}
-                      style={[
-                        styles.chip,
-                        selected && { backgroundColor: accent, borderColor: accent },
-                      ]}
+                      key={pu.id}
+                      onPress={() => setExtraPurity(pu.id)}
+                      style={[styles.chip, selected && styles.chipSelected]}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected }}
                     >
-                      <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                        Actual/{basis}
-                      </Text>
+                      <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{pu.label}</Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
-              <Text style={styles.label}>Interest rounding</Text>
-              <View style={styles.chipRow}>
-                {FIRST_INTEREST_ROUNDING.map((option) => {
-                  const selected = firstInterestRounding === option.id;
-                  return (
-                    <TouchableOpacity
-                      key={option.id}
-                      onPress={() => setFirstInterestRounding(option.id)}
-                      style={[
-                        styles.chip,
-                        selected && { backgroundColor: accent, borderColor: accent },
-                      ]}
-                    >
-                      <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                        {option.label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
+              <Text style={styles.hint}>
+                {extraEstimate
+                  ? `At the gold rate Net worth last used, about ${formatMoney(extraEstimate)}. Leave Worth empty to keep it up to date.`
+                  : 'Enter what it is worth, or the lender\'s valuation from the loan slip.'}
+              </Text>
             </>
-          )}
+          ) : null}
+          {pledgePreview ? (
+            <View style={styles.costCard}>
+              <Text style={styles.costTitle}>Gold pledged</Text>
+              <Text style={styles.hint}>
+                {pledgePreview.grams > 0 ? `${formatRate(pledgePreview.grams, 2)} g · ` : ''}worth {formatMoney(pledgePreview.value)}
+              </Text>
+              {pledgePreview.ltvPct != null ? (
+                <Text style={[styles.hint, pledgePreview.level === 'high' && styles.warnText]}>
+                  The loan is {Math.round(pledgePreview.ltvPct)}% of its value. Lenders usually lend up to {GOLD_LTV_LIMIT}%.
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+        </>
+      ) : null}
 
-          {computedFirstEmiSplit && computedFirstEmiSplit.emi > 0 && (
-            <Text style={styles.hint}>
-              First EMI: {formatMoney(computedFirstEmiSplit.emi)}
-              {computedFirstEmiSplit.days != null && computedFirstEmiSplit.days > 0
-                ? ` · interest ${formatMoney(computedFirstEmiSplit.interest)} for ${computedFirstEmiSplit.days} day${computedFirstEmiSplit.days === 1 ? '' : 's'}`
-                : ''}
-              {computedFirstEmiSplit.days != null && computedFirstEmiSplit.days > 0
-                ? ` · principal ${formatMoney(computedFirstEmiSplit.principal)}`
-                : '. Later EMIs use the regular amount above.'}
-            </Text>
-          )}
+      {paymentRates ? (
+        <View style={styles.costCard}>
+          <Text style={styles.costTitle}>What this loan really costs</Text>
+          <Text style={styles.hint}>
+            {formatMoney(Number(emiAmount))} a month for {Number(tenureMonths)} months: you pay {formatMoney(paymentRates.totalPaid)}, {formatMoney(paymentRates.totalInterest)} of it interest.
+          </Text>
+          <Text style={styles.hint}>
+            That's {formatRate(paymentRates.flatPct, 1)}% a year flat, or about {formatRate(paymentRates.reducingPct, 1)}% a year on what's owed (the real rate).
+            {ratePct === '' ? ` The loan is saved at ${method === 'flat' ? 'the flat' : 'the real'} rate.` : ''}
+          </Text>
+        </View>
+      ) : null}
+
+      {noEmi ? null : (
+        <>
+          <Text style={styles.label}>Actual first EMI (optional)</Text>
+          <CurrencyField
+            value={firstEmiAmount}
+            onChangeText={setFirstEmiAmount}
+            symbol={currencySymbol}
+            placeholder="Same as EMI"
+            accessibilityLabel="Actual first EMI"
+          />
+          <Text style={styles.hint}>
+            Use if the first debit differs. Later EMIs use the amount above.
+          </Text>
         </>
       )}
 
-      <Text style={styles.label}>Disbursement date</Text>
-      <TouchableOpacity
-        onPress={() => (isEdit ? null : setShowDatePicker(true))}
-        activeOpacity={isEdit ? 1 : 0.7}
-        style={[styles.dateChip, isEdit && { opacity: 0.6 }]}
-      >
-        <Text style={styles.dateChipText}>
-          {formatChipDate(disburseDate)}
-        </Text>
-        <Text style={styles.dateChipHint}>{isEdit ? 'locked' : 'tap to change'}</Text>
-      </TouchableOpacity>
-      {!isEdit && (
-        <Text style={styles.hint}>
-          A past start date and an EMI amount let you record EMIs already paid.
-        </Text>
-      )}
-      {showDatePicker && (
-        <DateTimePicker
-          value={disburseDate}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={handleDateChange}
-        />
-      )}
-
-      <Text style={styles.label}>Cash account used</Text>
-      <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 6 }}>
-      <View style={{ flex: 1 }}>
-      <GroupedAccountPicker
+      <Text style={styles.label}>Paid from</Text>
+      <AccountSelectField
+        rowLabel="Paid from"
         accounts={accounts}
         accountGroups={accountGroups}
         selectedId={disbursementAccountId}
         onSelect={setDisbursementAccountId}
-        accent={accent}
       />
-      </View>
-      <QuickAddPickerItem kind="account" accent={accent} onCreated={(item) => setDisbursementAccountId(item.id)} />
-      </View>
-
-      {!isEdit && (
-        <View style={styles.trackingCard}>
-          <View style={styles.trackingTitleRow}>
-            <View style={[styles.trackingIcon, { backgroundColor: accent + '18' }]}>
-              <AppIcon name="calendar" size={18} color={accent} strokeWidth={2.2} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.trackingTitle}>Loan tracking start</Text>
-              <Text style={styles.trackingSubtitle}>Preview before the loan and past EMIs are recorded</Text>
-            </View>
-          </View>
-
-          <View style={styles.trackingRow}>
-            <Text style={styles.trackingLabel}>Account opening date</Text>
-            <Text style={styles.trackingValue}>
-              {selectedAccount?.openingBalanceDate
-                ? formatChipDate(new Date(selectedAccount.openingBalanceDate))
-                : 'Not set · all EMIs affect account'}
-            </Text>
-          </View>
-
-          <Text style={styles.trackingFieldLabel}>Actual first EMI date</Text>
-          <TouchableOpacity
-            onPress={() => setShowFirstEmiDatePicker(true)}
-            activeOpacity={0.7}
-            style={styles.dateChip}
-          >
-            <Text style={styles.dateChipText}>{firstEmiDate ? formatChipDate(firstEmiDate) : 'Select date'}</Text>
-            <Text style={styles.dateChipHint}>tap to change</Text>
-          </TouchableOpacity>
-          {showFirstEmiDatePicker && (
-            <DateTimePicker
-              value={firstEmiDate ?? disburseDate}
-              mode="date"
-              display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-              minimumDate={disburseDate}
-              onChange={handleFirstEmiDateChange}
-            />
-          )}
-
-          {trackingPreview ? (
-            <View style={styles.trackingSummary}>
-              <View style={styles.trackingMetric}>
-                <StatusBadge status="historical" />
-                <Text style={styles.trackingMetricValue}>{trackingPreview.historical} EMI{trackingPreview.historical === 1 ? '' : 's'}</Text>
-                <Text style={styles.trackingMetricHint}>Loan balance only</Text>
-              </View>
-              <View style={styles.trackingDivider} />
-              <View style={styles.trackingMetric}>
-                <Text style={styles.accountImpactLabel}>Affects account</Text>
-                <Text style={styles.trackingMetricValue}>{trackingPreview.affectingAccount} EMI{trackingPreview.affectingAccount === 1 ? '' : 's'}</Text>
-                <Text style={styles.trackingMetricHint}>Account and reports</Text>
-              </View>
-              <View style={styles.outstandingPreview}>
-                <Text style={styles.outstandingLabel}>Estimated outstanding after {trackingPreview.total} paid EMI{trackingPreview.total === 1 ? '' : 's'}</Text>
-                <Text style={[styles.outstandingValue, { color: accent }]}>{formatMoney(trackingPreview.outstanding)}</Text>
-              </View>
-            </View>
-          ) : (
-            <Text style={styles.trackingEmpty}>Enter principal and EMI details to calculate the tracking preview.</Text>
-          )}
-        </View>
-      )}
-      {direction === 'owed_by_me' && (
-        <>
-          <Text style={styles.label}>Send principal to this account?</Text>
-          <View style={styles.chipRow}>
-            <TouchableOpacity
-              onPress={() => setCreditPrincipalToAccount(true)}
-              activeOpacity={0.7}
-              style={[
-                styles.chip,
-                creditPrincipalToAccount && { backgroundColor: accent, borderColor: accent },
-              ]}
-            >
-              <Text style={[styles.chipText, creditPrincipalToAccount && styles.chipTextSelected]}>
-                Yes, credit the principal
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => setCreditPrincipalToAccount(false)}
-              activeOpacity={0.7}
-              style={[
-                styles.chip,
-                !creditPrincipalToAccount && { backgroundColor: accent, borderColor: accent },
-              ]}
-            >
-              <Text style={[styles.chipText, !creditPrincipalToAccount && styles.chipTextSelected]}>
-                No, keep it as loan-only
-              </Text>
-            </TouchableOpacity>
-          </View>
-          <Text style={styles.hint}>
-            On only if the loan amount landed in this account.
-          </Text>
-          {principalCreditBlocked ? (
-            <Text style={styles.creditWarning}>
-              This loan date is before the account opening-balance date, so crediting it would count the money twice. Change the date/account or select loan-only.
-            </Text>
-          ) : null}
-        </>
-      )}
       <Text style={styles.hint}>
         Used as the default account for future EMI-paid events.
       </Text>
+      {principalCreditBlocked ? (
+        <Text style={styles.creditWarning}>
+          This loan date is before the account opening-balance date, so crediting it would count the money twice. Change the date/account or select loan-only.
+        </Text>
+      ) : null}
+
+      {/* Start date, principal credit and first-interest details are not on
+          the main layout; the summary keeps the choices that move money visible. */}
+      <MoreOptions
+        summary={moreSummary}
+        open={moreOpen}
+        onToggle={() => setMoreOpen((open) => !open)}
+      >
+        <Text style={styles.label}>Disbursement date</Text>
+        <DateSelectField
+          value={disburseDate}
+          onChange={setDisburseDate}
+          disabled={isEdit}
+          accessibilityLabel="Disbursement date"
+        />
+        {!isEdit && (
+          <Text style={styles.hint}>
+            A past start date and an EMI amount let you record EMIs already paid.
+          </Text>
+        )}
+
+        {direction === 'owed_by_me' && (
+          <>
+            <Text style={styles.label}>Send principal to this account?</Text>
+            <View style={styles.chipRow}>
+              <TouchableOpacity
+                onPress={() => setCreditPrincipalToAccount(true)}
+                activeOpacity={0.7}
+                style={[styles.chip, creditPrincipalToAccount && styles.chipSelected]}
+              >
+                <Text style={[styles.chipText, creditPrincipalToAccount && styles.chipTextSelected]}>
+                  Yes, credit the principal
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setCreditPrincipalToAccount(false)}
+                activeOpacity={0.7}
+                style={[styles.chip, !creditPrincipalToAccount && styles.chipSelected]}
+              >
+                <Text style={[styles.chipText, !creditPrincipalToAccount && styles.chipTextSelected]}>
+                  No, keep it as loan-only
+                </Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.hint}>
+              On only if the loan amount landed in this account.
+            </Text>
+          </>
+        )}
+
+        {method !== 'flat' && !noEmi && (
+          <>
+            <Text style={styles.label}>First interest calculation</Text>
+            <View style={styles.chipRow}>
+              {FIRST_INTEREST_PERIODS.map((option) => {
+                const selected = firstInterestPeriod === option.id;
+                return (
+                  <TouchableOpacity
+                    key={option.id}
+                    onPress={() => setFirstInterestPeriod(option.id)}
+                    style={[styles.chip, selected && styles.chipSelected]}
+                  >
+                    <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                      {option.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {firstInterestPeriod !== 'monthly' && (
+              <>
+                <Text style={styles.label}>Day-count basis</Text>
+                <View style={styles.chipRow}>
+                  {FIRST_INTEREST_BASES.map((basis) => {
+                    const selected = firstInterestBasis === basis;
+                    return (
+                      <TouchableOpacity
+                        key={basis}
+                        onPress={() => setFirstInterestBasis(basis)}
+                        style={[styles.chip, selected && styles.chipSelected]}
+                      >
+                        <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                          Actual/{basis}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                <Text style={styles.label}>Interest rounding</Text>
+                <View style={styles.chipRow}>
+                  {FIRST_INTEREST_ROUNDING.map((option) => {
+                    const selected = firstInterestRounding === option.id;
+                    return (
+                      <TouchableOpacity
+                        key={option.id}
+                        onPress={() => setFirstInterestRounding(option.id)}
+                        style={[styles.chip, selected && styles.chipSelected]}
+                      >
+                        <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                          {option.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            )}
+
+            {computedFirstEmiSplit && computedFirstEmiSplit.emi > 0 && (
+              <Text style={styles.hint}>
+                First EMI: {formatMoney(computedFirstEmiSplit.emi)}
+                {computedFirstEmiSplit.days != null && computedFirstEmiSplit.days > 0
+                  ? ` · interest ${formatMoney(computedFirstEmiSplit.interest)} for ${computedFirstEmiSplit.days} day${computedFirstEmiSplit.days === 1 ? '' : 's'}`
+                  : ''}
+                {computedFirstEmiSplit.days != null && computedFirstEmiSplit.days > 0
+                  ? ` · principal ${formatMoney(computedFirstEmiSplit.principal)}`
+                  : '. Later EMIs use the regular amount above.'}
+              </Text>
+            )}
+          </>
+        )}
+
+        {!isEdit && (
+          <View style={styles.trackingCard}>
+            <Text style={styles.trackingTitle}>Loan tracking start</Text>
+            <Text style={styles.trackingSubtitle}>Preview before the loan and past EMIs are recorded</Text>
+
+            <View style={styles.trackingRow}>
+              <Text style={styles.trackingLabel}>Account opening date</Text>
+              <Text style={styles.trackingValue}>
+                {selectedAccount?.openingBalanceDate
+                  ? formatChipDate(new Date(selectedAccount.openingBalanceDate))
+                  : 'Not set · all EMIs affect account'}
+              </Text>
+            </View>
+
+            <Text style={styles.trackingFieldLabel}>Actual first EMI date</Text>
+            <DateSelectField
+              value={firstEmiDate}
+              onChange={changeFirstEmiDate}
+              placeholder="Select date"
+              defaultDate={disburseDate}
+              minimumDate={disburseDate}
+              accessibilityLabel="Actual first EMI date"
+            />
+
+            {trackingPreview ? (
+              <View style={styles.trackingSummary}>
+                <View style={styles.trackingMetric}>
+                  <StatusBadge status="historical" />
+                  <Text style={styles.trackingMetricValue}>{trackingPreview.historical} EMI{trackingPreview.historical === 1 ? '' : 's'}</Text>
+                  <Text style={styles.trackingMetricHint}>Loan balance only</Text>
+                </View>
+                <View style={styles.trackingDivider} />
+                <View style={styles.trackingMetric}>
+                  <Text style={styles.accountImpactLabel}>Affects account</Text>
+                  <Text style={styles.trackingMetricValue}>{trackingPreview.affectingAccount} EMI{trackingPreview.affectingAccount === 1 ? '' : 's'}</Text>
+                  <Text style={styles.trackingMetricHint}>Account and reports</Text>
+                </View>
+                <View style={styles.outstandingPreview}>
+                  <Text style={styles.outstandingLabel}>Estimated outstanding after {trackingPreview.total} paid EMI{trackingPreview.total === 1 ? '' : 's'}</Text>
+                  <Text style={styles.outstandingValue}>{formatMoney(trackingPreview.outstanding)}</Text>
+                </View>
+              </View>
+            ) : (
+              <Text style={styles.trackingEmpty}>Enter principal and EMI details to calculate the tracking preview.</Text>
+            )}
+          </View>
+        )}
+      </MoreOptions>
 
       <View style={styles.buttonRow}>
-        {onCancel && (
-          <TouchableOpacity
-            onPress={onCancel}
-            style={[styles.submitBtn, styles.cancelBtn]}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.cancelBtnText}>Cancel</Text>
-          </TouchableOpacity>
-        )}
-        <TouchableOpacity
-          onPress={handleSubmit}
-          style={[styles.submitBtn, { backgroundColor: accent }]}
-          activeOpacity={0.8}
-        >
-          <Text style={styles.submitBtnText}>{submitLabel}</Text>
-        </TouchableOpacity>
+        {onCancel ? <AppButton variant="secondary" fullWidth={false} label="Cancel" onPress={onCancel} /> : null}
+        <View style={styles.buttonMain}>
+          <AppButton label={submitLabel} onPress={handleSubmit} />
+        </View>
       </View>
     </View>
-  );
-}
-
-// Local copy of the grouped account chip picker used by RecurringForm.
-// Duplicated (not extracted to a shared component) intentionally — extracting
-// would require also unifying styles, which the codebase has punted on so far.
-function GroupedAccountPicker({
-  accounts,
-  accountGroups,
-  selectedId,
-  onSelect,
-  accent,
-}) {
-  const styles = useThemedStyles(makeStyles);
-  if (accounts.length === 0) {
-    return (
-      <Text style={styles.chipEmpty}>No accounts — add one in Settings.</Text>
-    );
-  }
-  const byGroup = {};
-  for (const a of accounts) {
-    (byGroup[a.groupId] ??= []).push(a);
-  }
-  const knownGroupIds = new Set(accountGroups.map((g) => g.id));
-  const orphans = accounts.filter((a) => !knownGroupIds.has(a.groupId));
-
-  return (
-    <View style={{ gap: 6 }}>
-      {accountGroups.map((g) => {
-        const items = byGroup[g.id] ?? [];
-        if (items.length === 0) return null;
-        return (
-          <View key={g.id}>
-            <Text style={styles.groupHeader}>
-              {g.emoji}  {g.label.toUpperCase()}
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipRow}
-            >
-              {items.map((a) => (
-                <AccountChip
-                  key={a.id}
-                  account={a}
-                  selected={a.id === selectedId}
-                  onPress={() => onSelect(a.id)}
-                  accent={accent}
-                />
-              ))}
-            </ScrollView>
-          </View>
-        );
-      })}
-      {orphans.length > 0 && (
-        <View>
-          <Text style={styles.groupHeader}>UNGROUPED</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipRow}
-          >
-            {orphans.map((a) => (
-              <AccountChip
-                key={a.id}
-                account={a}
-                selected={a.id === selectedId}
-                onPress={() => onSelect(a.id)}
-                accent={accent}
-              />
-            ))}
-          </ScrollView>
-        </View>
-      )}
-    </View>
-  );
-}
-
-function AccountChip({ account, selected, onPress, accent }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <TouchableOpacity
-      onPress={onPress}
-      activeOpacity={0.7}
-      style={[
-        styles.chip,
-        selected && { backgroundColor: accent, borderColor: accent },
-      ]}
-    >
-      <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-        {account.emoji} {account.label}
-      </Text>
-    </TouchableOpacity>
   );
 }
 
@@ -1134,98 +1280,73 @@ const makeStyles = (c) => ({
   root: { paddingBottom: 16 },
 
   label: {
-    fontSize: 12, fontWeight: '600', color: c.text.secondary,
-    marginTop: 14, marginBottom: 6,
-    textTransform: 'uppercase', letterSpacing: 0.5,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: c.text.muted,
+    marginTop: 14,
+    marginBottom: 6,
   },
-  pathRow: { flexDirection: 'row', gap: 8 },
-  pathTile: {
-    flex: 1,
-    borderWidth: 1.5,
-    borderColor: c.border.subtle,
-    borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  pathTitle: { fontSize: 14, fontWeight: '700', color: c.text.primary },
-  pathHint: { fontSize: 11, color: c.text.secondary, marginTop: 3, lineHeight: 15 },
-  hint: { fontSize: 11, color: c.text.secondary, marginTop: 4, fontStyle: 'italic' },
-  creditWarning: { fontSize: 11, lineHeight: 16, color: c.accent.expense, marginTop: 7, fontWeight: '700' },
+  hint: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary, marginTop: 4 },
+  creditWarning: { fontSize: 12.5, lineHeight: 17, color: c.state.errorText, marginTop: 6, fontWeight: '600' },
 
-  input: {
-    backgroundColor: c.bg.surfaceAlt, borderRadius: 10,
-    paddingHorizontal: 14, paddingVertical: 12,
-    fontSize: 16, color: c.text.primary,
-    borderWidth: 1, borderColor: c.border.subtle,
-  },
+  input: { ...formInput(c), minHeight: 50, paddingVertical: 0, fontWeight: '600' },
   inputLocked: {
     backgroundColor: c.bg.surfaceAlt,
     color: c.text.secondary,
   },
   row2: { flexDirection: 'row', gap: 10 },
+  col: { flex: 1, minWidth: 0 },
+  methodSegment: { marginTop: 0 },
+  costCard: { marginTop: 12, padding: 12, borderRadius: radii.md, backgroundColor: c.accent.primarySoft, gap: 2 },
+  pledgeList: { borderWidth: 1, borderColor: c.border.subtle, borderRadius: radii.md, backgroundColor: c.bg.surface },
+  pledgeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 10, minHeight: 48 },
+  pledgeDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  pledgeText: { flex: 1, minWidth: 0 },
+  pledgeName: { fontSize: 14, fontWeight: '600', color: c.text.primary },
+  pledgeAdd: { minHeight: 44, justifyContent: 'center' },
+  pledgeAddText: { fontSize: 14, fontWeight: '700', color: c.accent.primary },
+  warnText: { color: c.accent.warningText },
+  costTitle: { fontSize: 12.5, fontWeight: '700', color: c.accent.primary, textTransform: 'uppercase', letterSpacing: 0.6 },
 
-  chipRow: { paddingVertical: 4, gap: 8, flexDirection: 'row', flexWrap: 'wrap' },
+  chipRow: { gap: 8, flexDirection: 'row', flexWrap: 'wrap' },
   chip: {
-    paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20,
-    backgroundColor: c.bg.surfaceAlt, borderWidth: 1, borderColor: c.border.subtle,
+    paddingHorizontal: 14, paddingVertical: 8, borderRadius: radii.pill,
+    backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle,
   },
-  chipDashed: {
-    borderStyle: 'solid',
-  },
+  chipSelected: { backgroundColor: c.accent.primarySoft, borderColor: c.accent.primary },
+  chipLocked: { opacity: 0.4 },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
   chipInnerRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  chipTextSelected: { color: c.text.onHero },
-  chipEmpty: { fontSize: 12, color: c.text.muted, fontStyle: 'italic', paddingVertical: 8 },
+  chipTextSelected: { fontWeight: '700', color: c.accent.primary },
   customKindRow: { flexDirection: 'row', gap: 8, marginTop: 8, alignItems: 'center' },
-  customKindInput: { flex: 1, marginTop: 0 },
+  customKindInput: { flex: 1 },
   customKindAddBtn: {
-    paddingHorizontal: 16, paddingVertical: 12, borderRadius: 10, alignItems: 'center',
+    minHeight: 50, paddingHorizontal: 18, borderRadius: 14,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: c.accent.primary,
   },
-  customKindAddText: { color: c.text.onHero, fontWeight: '700', fontSize: 14 },
-
-  groupHeader: {
-    fontSize: 10, color: c.text.secondary, fontWeight: '700',
-    letterSpacing: 0.5, marginTop: 6,
-  },
-
-  dateChip: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    backgroundColor: c.bg.surfaceAlt, borderRadius: 10,
-    paddingHorizontal: 14, paddingVertical: 12,
-    borderWidth: 1, borderColor: c.border.subtle,
-  },
-  dateChipText: { fontSize: 15, fontWeight: '600', color: c.text.primary },
-  dateChipHint: { fontSize: 11, color: c.text.secondary },
+  customKindAddText: { color: c.text.inverse, fontWeight: '700', fontSize: 14 },
 
   trackingCard: {
     marginTop: 16, padding: 14, borderRadius: 14,
-    backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle,
+    backgroundColor: c.bg.surfaceAlt,
   },
-  trackingTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 },
-  trackingIcon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  trackingTitle: { color: c.text.primary, fontSize: 15, fontWeight: '800' },
-  trackingSubtitle: { color: c.text.secondary, fontSize: 11, lineHeight: 15, marginTop: 2 },
-  trackingRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 10, borderTopWidth: 1, borderTopColor: c.border.subtle },
-  trackingLabel: { color: c.text.secondary, fontSize: 12, fontWeight: '600' },
-  trackingValue: { color: c.text.primary, fontSize: 12, fontWeight: '800', textAlign: 'right' },
-  trackingFieldLabel: { color: c.text.secondary, fontSize: 11, fontWeight: '800', marginTop: 4, marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.4 },
+  trackingTitle: { color: c.text.primary, fontSize: 15, fontWeight: '600' },
+  trackingSubtitle: { color: c.text.secondary, fontSize: 12.5, lineHeight: 17 },
+  trackingRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 10, marginTop: 8, borderTopWidth: 1, borderTopColor: c.border.subtle },
+  trackingLabel: { color: c.text.secondary, fontSize: 12.5, fontWeight: '600' },
+  trackingValue: { flexShrink: 1, color: c.text.primary, fontSize: 12.5, fontWeight: '700', textAlign: 'right' },
+  trackingFieldLabel: { color: c.text.muted, fontSize: 12.5, fontWeight: '600', marginTop: 4, marginBottom: 6 },
   trackingSummary: { marginTop: 12, flexDirection: 'row', flexWrap: 'wrap', borderTopWidth: 1, borderTopColor: c.border.subtle, paddingTop: 12 },
-  trackingMetric: { flex: 1, minWidth: 120, gap: 4 },
+  trackingMetric: { flex: 1, minWidth: 110, gap: 4 },
   trackingDivider: { width: 1, backgroundColor: c.border.subtle, marginHorizontal: 10 },
-  trackingMetricValue: { color: c.text.primary, fontSize: 16, fontWeight: '900' },
-  trackingMetricHint: { color: c.text.muted, fontSize: 10 },
-  accountImpactLabel: { alignSelf: 'flex-start', color: c.accent.primary, backgroundColor: c.accent.primary + '18', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 4, fontSize: 11, fontWeight: '800' },
+  trackingMetricValue: { color: c.text.primary, fontSize: 15, fontWeight: '700' },
+  trackingMetricHint: { color: c.text.muted, fontSize: 12.5 },
+  accountImpactLabel: { alignSelf: 'flex-start', color: c.accent.primary, backgroundColor: c.accent.primarySoft, borderRadius: radii.pill, paddingHorizontal: 8, paddingVertical: 4, fontSize: 11.5, fontWeight: '700', overflow: 'hidden' },
   outstandingPreview: { width: '100%', marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: c.border.subtle, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
-  outstandingLabel: { flex: 1, color: c.text.secondary, fontSize: 11, lineHeight: 15 },
-  outstandingValue: { ...moneyText.tile, fontSize: 19 },
-  trackingEmpty: { color: c.text.muted, fontSize: 11, lineHeight: 16, marginTop: 8 },
+  outstandingLabel: { flex: 1, color: c.text.secondary, fontSize: 12.5, lineHeight: 17 },
+  outstandingValue: { ...moneyText.tile, fontSize: 19, color: c.accent.primary },
+  trackingEmpty: { color: c.text.muted, fontSize: 12.5, lineHeight: 17, marginTop: 8 },
 
   buttonRow: { flexDirection: 'row', gap: 10, marginTop: 20 },
-  submitBtn: {
-    flex: 1, paddingVertical: 14, borderRadius: 12, alignItems: 'center',
-  },
-  submitBtnText: { color: c.text.onHero, fontWeight: '700', fontSize: 15 },
-  cancelBtn: { backgroundColor: c.bg.surfaceAlt },
-  cancelBtnText: { color: c.text.secondary, fontWeight: '700', fontSize: 15 },
+  buttonMain: { flex: 1 },
 });

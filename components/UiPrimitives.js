@@ -1,36 +1,13 @@
-import { Dimensions, Pressable, Text, View } from 'react-native';
+import { Dimensions, Text, View } from 'react-native';
 
 import AppButton from './AppButton';
+import EmptyIllustration from './EmptyIllustration';
 import AppIcon from './AppIcon';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { withAlpha } from '../lib/colorAlpha';
-import { elevation, radii, spacing } from '../lib/theme';
+import { radii, spacing } from '../lib/theme';
 
-export function SectionHeader({ icon, title, subtitle, actionLabel, onAction, tint }) {
-  const styles = useThemedStyles(makeStyles);
-  const colors = useThemeColors();
-  const color = tint ?? colors.accent.primary;
-  return (
-    <View style={styles.sectionHeader}>
-      {icon ? (
-        <View style={[styles.sectionIcon, { backgroundColor: color + '18' }]}>
-          <AppIcon name={icon} size={18} color={color} strokeWidth={2.2} />
-        </View>
-      ) : null}
-      <View style={styles.sectionCopy}>
-        <Text style={styles.sectionTitle}>{title}</Text>
-        {subtitle ? <Text style={styles.sectionSubtitle}>{subtitle}</Text> : null}
-      </View>
-      {actionLabel && onAction ? (
-        <Pressable onPress={onAction} hitSlop={8} accessibilityRole="button">
-          <Text style={[styles.sectionAction, { color }]}>{actionLabel}</Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
-
-export const STATUS_BADGES = {
+const STATUS_BADGES = {
   due_today:       { label: 'Due today',       tone: 'danger',  icon: 'calendar' },
   upcoming:        { label: 'Upcoming',        tone: 'info',    icon: 'calendar' },
   overdue:         { label: 'Overdue',         tone: 'danger',  icon: 'calendar' },
@@ -94,16 +71,27 @@ export function InfoCallout({ title, body, tone = 'info', icon, compact = false 
 // `hero` is the full-page version: a large, faded icon in a soft circle, centred
 // in the screen, with the description and an optional `hint` line under it
 // ("Tap + to add your first one"). Use it when the whole page has nothing yet.
-export function EmptyState({ icon = 'wallet', title, body, hint, actionLabel, onAction, tint, hero = false, children }) {
+// `illustration` ('expense' | 'income' | 'investment' | 'transfer' |
+// 'repeating' | 'oneoff' | 'budget' | 'goal' | 'loan' | 'insurance' |
+// 'holdings' | 'assetmix' | 'market' | 'broker' | 'category' | 'health' |
+// 'account') swaps the
+// hero's faded icon for a drawing (components/EmptyIllustration.js).
+export function EmptyState({ icon = 'wallet', title, body, hint, actionLabel, onAction, tint, hero = false, illustration = null, children }) {
   const styles = useThemedStyles(makeStyles);
   const colors = useThemeColors();
   const color = tint ?? colors.accent.primary;
   if (hero) {
     return (
       <View style={[styles.heroEmpty, { minHeight: Math.round(Dimensions.get('window').height * 0.55) }]}>
-        <View style={styles.heroCircle}>
-          <AppIcon name={icon} size={72} color={withAlpha(color, 0.3)} strokeWidth={1.6} />
-        </View>
+        {illustration ? (
+          <View style={styles.heroIllustration}>
+            <EmptyIllustration kind={illustration} color={color} />
+          </View>
+        ) : (
+          <View style={styles.heroCircle}>
+            <AppIcon name={icon} size={72} color={withAlpha(color, 0.3)} strokeWidth={1.6} />
+          </View>
+        )}
         <Text style={styles.heroTitle}>{title}</Text>
         {body ? <Text style={styles.heroBody}>{body}</Text> : null}
         {hint ? <Text style={styles.heroHint}>{hint}</Text> : null}
@@ -128,50 +116,24 @@ export function EmptyState({ icon = 'wallet', title, body, hint, actionLabel, on
   );
 }
 
-export function MetricTile({ label, value, icon, tint, footnote }) {
-  const styles = useThemedStyles(makeStyles);
-  const colors = useThemeColors();
-  const color = tint ?? colors.accent.primary;
-  return (
-    <View style={styles.metricTile}>
-      <View style={styles.metricTop}>
-        {icon ? <AppIcon name={icon} size={15} color={color} strokeWidth={2.2} /> : null}
-        <Text style={styles.metricLabel}>{label}</Text>
-      </View>
-      <Text style={[styles.metricValue, { color }]} numberOfLines={1}>{value}</Text>
-      {footnote ? <Text style={styles.metricFootnote}>{footnote}</Text> : null}
-    </View>
-  );
-}
-
 const makeStyles = (c) => ({
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
-  sectionIcon: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  sectionCopy: { flex: 1, minWidth: 0 },
-  sectionTitle: { color: c.text.primary, fontSize: 16, fontWeight: '800' },
-  sectionSubtitle: { color: c.text.secondary, fontSize: 12, lineHeight: 17, marginTop: 2 },
-  sectionAction: { fontSize: 13, fontWeight: '800' },
   badge: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: radii.pill, paddingHorizontal: 8, paddingVertical: 4 },
   badgeText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.1 },
   callout: { flexDirection: 'row', gap: spacing.sm, padding: spacing.md, borderWidth: 1, borderRadius: radii.lg },
   calloutCompact: { paddingVertical: spacing.sm },
-  calloutIcon: { width: 30, height: 30, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  calloutIcon: { width: 30, height: 30, borderRadius: radii.md, alignItems: 'center', justifyContent: 'center' },
   calloutCopy: { flex: 1, minWidth: 0 },
   calloutTitle: { color: c.text.primary, fontSize: 13, fontWeight: '800', marginBottom: 2 },
   calloutBody: { color: c.text.secondary, fontSize: 12, lineHeight: 18 },
   emptyState: { alignItems: 'center', paddingVertical: spacing['2xl'], paddingHorizontal: spacing.xl },
-  emptyIcon: { width: 58, height: 58, borderRadius: 20, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.md },
+  emptyIcon: { width: 58, height: 58, borderRadius: radii['2xl'], alignItems: 'center', justifyContent: 'center', marginBottom: spacing.md },
   emptyTitle: { color: c.text.primary, fontSize: 16, fontWeight: '800', textAlign: 'center' },
   emptyBody: { color: c.text.secondary, fontSize: 13, lineHeight: 19, textAlign: 'center', marginTop: 5, maxWidth: 360 },
   emptyAction: { marginTop: spacing.md, minWidth: 160 },
   heroEmpty: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl, paddingVertical: spacing['2xl'] },
   heroCircle: { width: 148, height: 148, borderRadius: 74, backgroundColor: c.bg.surface, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.xl },
+  heroIllustration: { marginBottom: spacing.xl },
   heroTitle: { color: c.text.primary, fontSize: 19, fontWeight: '800', textAlign: 'center' },
   heroBody: { color: c.text.secondary, fontSize: 14, lineHeight: 21, textAlign: 'center', marginTop: 8, maxWidth: 340 },
   heroHint: { color: c.text.muted, fontSize: 13, lineHeight: 19, textAlign: 'center', marginTop: 10, maxWidth: 340 },
-  metricTile: { flex: 1, minWidth: 130, padding: spacing.md, borderRadius: radii.lg, backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle, ...elevation.card },
-  metricTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  metricLabel: { color: c.text.secondary, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.35 },
-  metricValue: { fontSize: 20, fontWeight: '900', marginTop: 7, letterSpacing: -0.4 },
-  metricFootnote: { color: c.text.muted, fontSize: 11, lineHeight: 15, marginTop: 3 },
 });

@@ -1,27 +1,11 @@
 // ----------------------------------------------------------------------------
 // SettingsCurrencyScreen — base currency + FX rate table.
 //
-// Extracted out of SettingsAccountsDataScreen (which extracted it out of the
-// old CurrencySection in SettingsScreen.js) — same "v4 polish pass" pattern
-// already applied to Categories / Accounts / Brokers: pull a dense settings
-// concern into its own screen instead of letting the hub screen carry it.
+// Layout: a base-currency card, the saved rates in one card, then an
+// "Add a rate" card. Tapping a saved rate switches that card to editing it,
+// which is also where a rate is deleted.
 //
-// What changed vs. the old inline CurrencySection:
-//   * The base-currency picker (15 currency chips) no longer renders fully
-//     expanded at rest — it was the single heaviest thing on the old
-//     Accounts & data page for a control almost nobody touches after setup.
-//     It now sits behind SectionHeader's built-in "Change" action.
-//   * The old `InfoChip` (tap an (i) icon → dump a giant Alert.alert full of
-//     paragraphs) is replaced by short, always-visible `InfoCallout`s — the
-//     prior code had TWO separate comments noting this exact text had
-//     already been shrunk and moved behind a tap twice before without
-//     actually fixing the density; actually showing a one-line reason beats
-//     hiding a essay behind an icon.
-//   * The base-currency lock explanation now surfaces from the section's
-//     own "Locked" action instead of making you open the picker and tap a
-//     chip to discover you can't use it.
-//
-// Behaviour (unchanged from the original):
+// Behaviour:
 //   * Base changes never rewrite historical `*InBase` snapshots — only new
 //     rows use the new base going forward.
 //   * The base currency can't change while any transaction / transfer /
@@ -31,23 +15,19 @@
 //     rate is frozen at add time, like a bank statement).
 // ----------------------------------------------------------------------------
 
-import { useState } from 'react';
-import { Alert, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { Text, TextInput, TouchableOpacity, View } from 'react-native';
 
+import AppButton from '../components/AppButton';
 import AppIcon from '../components/AppIcon';
-import { InfoCallout, SectionHeader, StatusBadge } from '../components/UiPrimitives';
+import FormScreen from '../components/FormScreen';
 import { useSettings } from '../contexts/SettingsContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useTransfers } from '../contexts/TransfersContext';
 import { useLoans } from '../contexts/LoansContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { CURRENCIES, currencyMeta, isBaseCurrencyLocked } from '../lib/currency';
-import { radii, spacing } from '../lib/theme';
-
-// Matches the tint passed to this screen's header registration in App.js —
-// keeps the landing-page card, the native header, and every accent inside
-// this screen visually the same color.
-const TINT = '#059669';
+import { showDialog } from '../lib/dialog';
 
 export default function SettingsCurrencyScreen() {
   const styles = useThemedStyles(makeStyles);
@@ -60,9 +40,12 @@ export default function SettingsCurrencyScreen() {
   const { loans } = useLoans();
   const baseIsLocked = isBaseCurrencyLocked({ expenses, income, investments, transfers, loans });
 
+  const scrollRef = useRef(null);
+  const rateInputRef = useRef(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [addingCode, setAddingCode] = useState(null); // e.g. 'USD'
-  const [addingRate, setAddingRate] = useState('');
+  const [editingCode, setEditingCode] = useState(null); // a saved rate being changed
+  const [pickedCode, setPickedCode] = useState(null); // the new rate's chip
+  const [rateText, setRateText] = useState('');
 
   const baseMeta = currencyMeta(baseCurrency);
   const sortedRateRows = Object.entries(fxRates ?? {})
@@ -71,10 +54,12 @@ export default function SettingsCurrencyScreen() {
   const availableToAdd = CURRENCIES
     .map((c) => c.code)
     .filter((code) => code !== baseCurrency && !(code in (fxRates ?? {})));
+  const newCode = availableToAdd.includes(pickedCode) ? pickedCode : availableToAdd[0];
+  const formCode = editingCode ?? newCode;
 
   const handleBaseAction = () => {
     if (baseIsLocked) {
-      Alert.alert(
+      showDialog(
         'Base currency is locked',
         `Your entries are saved in ${baseCurrency}, and every total is added up in it. Switching now would relabel those amounts instead of converting them.\n\nTo change it: back up your data, reset in Settings → Advanced, then set the new base currency before adding entries.`,
       );
@@ -88,7 +73,7 @@ export default function SettingsCurrencyScreen() {
       setPickerOpen(false);
       return;
     }
-    Alert.alert(
+    showDialog(
       'Change base currency?',
       `New totals and entries will use ${code}.`,
       [
@@ -98,36 +83,67 @@ export default function SettingsCurrencyScreen() {
     );
   };
 
+  const resetForm = () => {
+    setEditingCode(null);
+    setRateText('');
+  };
+
+  // The form sits below the list, so bring it into view with the keyboard.
+  const startEditing = (code, rate) => {
+    setEditingCode(code);
+    setRateText(String(rate));
+    scrollRef.current?.scrollToEnd({ animated: true });
+    rateInputRef.current?.focus();
+  };
+
   const commitRate = () => {
-    if (!addingCode) return;
-    const res = setFxRate(addingCode, addingRate);
+    if (!formCode) return;
+    const res = setFxRate(formCode, rateText);
     if (res?.ok) {
-      setAddingCode(null);
-      setAddingRate('');
+      resetForm();
     } else {
-      Alert.alert('Invalid rate', 'Enter a positive number. E.g. for USD → INR, use 88.4.');
+      showDialog('Invalid rate', 'Enter a positive number. E.g. for USD → INR, use 88.4.');
     }
   };
 
-  return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
-      <View style={styles.section}>
-        <SectionHeader
-          icon="repeat"
-          title="Base currency"
-          subtitle={`${baseMeta.label} · ${baseMeta.symbol} ${baseCurrency}`}
-          tint={TINT}
-          actionLabel={baseIsLocked ? 'Locked' : (pickerOpen ? 'Hide' : 'Change')}
-          onAction={handleBaseAction}
-        />
-        <InfoCallout
-          tone="info"
-          compact
-          body="Totals, charts and reports use this currency. Foreign rows keep their own amount."
-        />
+  const confirmDeleteRate = (code) => {
+    showDialog(
+      `Delete ${code} rate?`,
+      `Existing ${code} entries stay unchanged. New entries will need a rate.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            deleteFxRate?.(code);
+            resetForm();
+          },
+        },
+      ],
+    );
+  };
 
-        {pickerOpen && (
-          <View style={[styles.chipRow, { marginTop: spacing.md }]}>
+  return (
+    <FormScreen ref={scrollRef} style={styles.screen} contentContainerStyle={styles.container}>
+      <View style={[styles.card, styles.baseCard]}>
+        <Text style={styles.sectionLabel}>BASE CURRENCY</Text>
+        <Text style={styles.baseValue}>{baseCurrency} {baseMeta.symbol}</Text>
+        <Text style={styles.small}>All totals, reports and net worth use this currency.</Text>
+        <TouchableOpacity
+          onPress={handleBaseAction}
+          hitSlop={8}
+          style={styles.linkRow}
+          accessibilityRole="button"
+        >
+          {baseIsLocked ? <AppIcon name="lock" size={14} color={colors.accent.primary} /> : null}
+          <Text style={styles.link}>
+            {baseIsLocked ? 'Base currency is locked' : (pickerOpen ? 'Hide currencies' : 'Change base currency')}
+          </Text>
+        </TouchableOpacity>
+
+        {pickerOpen ? (
+          <View style={styles.chips}>
             {CURRENCIES.map((c) => {
               const selected = baseCurrency === c.code;
               return (
@@ -136,208 +152,179 @@ export default function SettingsCurrencyScreen() {
                   onPress={() => chooseBase(c.code)}
                   style={[styles.chip, selected && styles.chipSelected]}
                   activeOpacity={0.7}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected }}
                 >
-                  <Text style={[styles.chipCode, selected && styles.chipCodeSelected]}>{c.code}</Text>
-                  <Text style={[styles.chipSymbol, selected && styles.chipCodeSelected]}>{c.symbol}</Text>
-                  {selected ? <StatusBadge label="Current" tone="info" icon="check" /> : null}
+                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{c.code} {c.symbol}</Text>
                 </TouchableOpacity>
               );
             })}
           </View>
-        )}
+        ) : null}
       </View>
 
-      <View style={styles.section}>
-        <SectionHeader
-          icon="arrow-down-up"
-          title="FX rates"
-          subtitle={`1 unit → ${baseCurrency}`}
-          tint={TINT}
-        />
-        <InfoCallout
-          tone="info"
-          compact
-          body="Rates prefill new foreign entries. Changing one never re-values saved rows."
-        />
-
+      <View>
+        <Text style={[styles.sectionLabel, styles.ratesLabel]}>FX RATES</Text>
         {sortedRateRows.length === 0 ? (
-          <View style={{ marginTop: spacing.md }}>
-            <InfoCallout icon="repeat" title="No foreign rates yet" body="Add only the currencies you actually use." compact />
+          <View style={[styles.card, styles.emptyCard]}>
+            <Text style={styles.name}>No foreign rates yet</Text>
+            <Text style={styles.small}>Add only the currencies you actually use.</Text>
           </View>
         ) : (
-          <View style={styles.rateList}>
-            {sortedRateRows.map(([code, row], i) => {
-              const meta = currencyMeta(code);
-              return (
-                <View key={code} style={[styles.fxRow, i > 0 && styles.fxRowBorder]}>
-                  <Text style={styles.fxCode}>{code}</Text>
-                  <Text style={styles.fxSymbol}>{meta.symbol}</Text>
-                  <Text style={styles.fxRate}>
-                    1 = {baseMeta.symbol} {Number(row.rate).toLocaleString('en-IN', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 4,
-                    })}
-                  </Text>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel="Edit rate"
-                    hitSlop={8}
-                    onPress={() => { setAddingCode(code); setAddingRate(String(row.rate)); }}
-                    style={styles.itemEdit}
-                  >
-                    <AppIcon name="edit-3" size={13} color={colors.text.secondary} strokeWidth={2} />
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel="Delete rate"
-                    hitSlop={8}
-                    onPress={() =>
-                      Alert.alert(
-                        `Delete ${code} rate?`,
-                        `Existing ${code} entries stay unchanged. New entries will need a rate.`,
-                        [
-                          { text: 'Cancel', style: 'cancel' },
-                          { text: 'Delete', style: 'destructive', onPress: () => deleteFxRate?.(code) },
-                        ],
-                      )
-                    }
-                    style={styles.itemDelete}
-                  >
-                    <AppIcon name="x" size={13} color={colors.text.secondary} strokeWidth={2.2} />
-                  </TouchableOpacity>
-                </View>
-              );
-            })}
-          </View>
-        )}
-
-        {addingCode ? (
-          <View style={styles.addCard}>
-            <Text style={styles.addCardTitle}>{addingCode} → {baseCurrency}</Text>
-            <View style={styles.equationRow}>
-              <Text style={styles.equationText}>1 {addingCode} =</Text>
-              <TextInput
-                style={styles.equationInput}
-                keyboardType="decimal-pad"
-                value={addingRate}
-                onChangeText={setAddingRate}
-                placeholder="88.40"
-                placeholderTextColor={colors.text.muted}
-                autoFocus
-              />
-              <Text style={styles.equationText}>{baseCurrency}</Text>
-            </View>
-            <View style={styles.formButtonsRow}>
-              <TouchableOpacity
-                onPress={() => { setAddingCode(null); setAddingRate(''); }}
-                style={[styles.formBtn, styles.formBtnCancel]}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.formBtnCancelText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={commitRate}
-                style={[styles.formBtn, styles.formBtnAdd]}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.formBtnAddText}>Save rate</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        ) : availableToAdd.length > 0 && (
-          <View style={[styles.chipRow, { marginTop: spacing.md }]}>
-            {availableToAdd.map((code) => (
+          <View style={styles.card}>
+            {sortedRateRows.map(([code, row], i) => (
               <TouchableOpacity
                 key={code}
-                onPress={() => { setAddingCode(code); setAddingRate(''); }}
-                style={styles.addChip}
+                onPress={() => startEditing(code, row.rate)}
                 activeOpacity={0.7}
+                style={[styles.row, i > 0 && styles.rowDivider]}
+                accessibilityRole="button"
+                accessibilityLabel={`Edit ${code} rate`}
               >
-                <AppIcon name="plus" size={12} color={TINT} strokeWidth={2.4} />
-                <Text style={styles.addChipText}>{code}</Text>
-                <Text style={styles.addChipSymbol}>{currencyMeta(code).symbol}</Text>
+                <View style={styles.rowMain}>
+                  <Text style={styles.name}>1 {code}</Text>
+                  {row.updatedAt ? <Text style={styles.small}>Updated {formatDay(row.updatedAt)}</Text> : null}
+                </View>
+                <Text style={styles.amount}>
+                  {baseMeta.symbol}{Number(row.rate).toLocaleString('en-IN', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 4,
+                  })}
+                </Text>
               </TouchableOpacity>
             ))}
           </View>
         )}
+        <Text style={[styles.small, styles.ratesHint]}>
+          Rates prefill new foreign entries. Changing one never re-values saved rows.
+          {sortedRateRows.length > 0 ? ' Tap a rate to change or delete it.' : ''}
+        </Text>
       </View>
-    </ScrollView>
+
+      {formCode ? (
+        <View style={[styles.card, styles.formCard]}>
+          <Text style={styles.sectionLabel}>{editingCode ? `EDIT ${editingCode} RATE` : 'ADD A RATE'}</Text>
+          {!editingCode ? (
+            <View style={styles.chips}>
+              {availableToAdd.map((code) => {
+                const selected = code === newCode;
+                return (
+                  <TouchableOpacity
+                    key={code}
+                    onPress={() => setPickedCode(code)}
+                    style={[styles.chip, selected && styles.chipSelected]}
+                    activeOpacity={0.7}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                  >
+                    <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{code}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ) : null}
+          <View style={styles.rateRow}>
+            <Text style={styles.name}>1 {formCode} =</Text>
+            <View style={styles.inputBox}>
+              <Text style={styles.inputPrefix}>{baseMeta.symbol}</Text>
+              <TextInput
+                ref={rateInputRef}
+                autoFocus={!!editingCode}
+                style={styles.input}
+                keyboardType="decimal-pad"
+                value={rateText}
+                onChangeText={setRateText}
+                placeholder="e.g. 116.50"
+                placeholderTextColor={colors.text.muted}
+                accessibilityLabel={`Rate for 1 ${formCode}`}
+              />
+            </View>
+          </View>
+          {editingCode ? (
+            <>
+              <View style={styles.actions}>
+                <AppButton variant="secondary" fullWidth={false} label="Cancel" onPress={resetForm} />
+                <View style={styles.rowMain}>
+                  <AppButton label="Save rate" onPress={commitRate} />
+                </View>
+              </View>
+              <TouchableOpacity
+                onPress={() => confirmDeleteRate(editingCode)}
+                hitSlop={8}
+                style={styles.deleteLink}
+                accessibilityRole="button"
+              >
+                <Text style={styles.deleteLinkText}>Delete rate</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <AppButton label="Add rate" onPress={commitRate} />
+          )}
+        </View>
+      ) : null}
+    </FormScreen>
   );
+}
+
+function formatDay(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
 
 const makeStyles = (c) => ({
   screen: { flex: 1, backgroundColor: c.bg.canvas },
-  container: { padding: spacing.lg, paddingBottom: 48, maxWidth: 760, width: '100%', alignSelf: 'center' },
+  container: { padding: 16, paddingTop: 4, paddingBottom: 48, gap: 16, maxWidth: 760, width: '100%', alignSelf: 'center' },
 
-  section: {
-    backgroundColor: c.bg.surface,
-    borderColor: c.border.subtle,
-    borderWidth: 1,
-    borderRadius: radii.lg,
-    padding: spacing.lg,
-    marginBottom: spacing.md,
-  },
+  card: { backgroundColor: c.bg.surface, borderColor: c.border.subtle, borderWidth: 1, borderRadius: 18, overflow: 'hidden' },
+  baseCard: { padding: 16, gap: 6 },
+  emptyCard: { padding: 16, gap: 2 },
+  formCard: { padding: 16, gap: 12 },
 
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  sectionLabel: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1, color: c.text.muted },
+  baseValue: { fontSize: 34, lineHeight: 38, fontWeight: '800', letterSpacing: -1, color: c.text.primary },
+  name: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  small: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  linkRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  link: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
+
+  ratesLabel: { marginBottom: 8 },
+  ratesHint: { marginTop: 8, paddingHorizontal: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14 },
+  rowDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  rowMain: { flex: 1, minWidth: 0 },
+  amount: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'], color: c.text.primary },
+
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
-    flexDirection: 'row', alignItems: 'center', gap: 6,
-    paddingHorizontal: 12, paddingVertical: 9,
-    borderRadius: radii.md, borderWidth: 1, borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
-  },
-  chipSelected: { backgroundColor: c.accent.primary, borderColor: c.accent.primary },
-  chipCode: { fontSize: 13, fontWeight: '800', color: c.text.primary },
-  chipCodeSelected: { color: c.text.inverse },
-  chipSymbol: { fontSize: 12, color: c.text.secondary },
-
-  rateList: {
-    marginTop: spacing.md,
-    borderRadius: radii.md,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
-    overflow: 'hidden',
+    backgroundColor: c.bg.surface,
   },
-  fxRow: {
-    flexDirection: 'row', alignItems: 'center', gap: 10,
-    paddingHorizontal: spacing.md, paddingVertical: 12,
-  },
-  fxRowBorder: { borderTopWidth: 1, borderTopColor: c.border.subtle },
-  fxCode: { fontSize: 13, fontWeight: '800', color: c.text.primary, width: 42 },
-  fxSymbol: { fontSize: 13, color: c.text.secondary, width: 24 },
-  fxRate: { flex: 1, fontSize: 13, color: c.text.primary, fontWeight: '600' },
-  itemEdit: { padding: 4 },
-  itemDelete: { padding: 4 },
+  chipSelected: { backgroundColor: c.accent.primarySoft, borderColor: c.accent.primary },
+  chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
+  chipTextSelected: { fontWeight: '700', color: c.accent.primary },
 
-  addCard: {
-    marginTop: spacing.md,
-    padding: spacing.md,
-    borderRadius: radii.md,
+  rateRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  inputBox: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 50,
+    paddingHorizontal: 14,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
+    backgroundColor: c.bg.surface,
   },
-  addCardTitle: { fontSize: 13, fontWeight: '800', color: c.text.primary, marginBottom: spacing.sm },
-  equationRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  equationText: { color: c.text.primary, fontSize: 13, fontWeight: '800' },
-  equationInput: {
-    flex: 1, textAlign: 'center',
-    borderWidth: 1, borderColor: c.border.subtle, borderRadius: radii.sm,
-    paddingVertical: 8, paddingHorizontal: 10,
-    color: c.text.primary, fontSize: 14, backgroundColor: c.bg.surface,
-  },
-  formButtonsRow: { flexDirection: 'row', gap: 8, marginTop: spacing.md },
-  formBtn: { flex: 1, paddingVertical: 10, borderRadius: radii.md, alignItems: 'center' },
-  formBtnCancel: { backgroundColor: c.bg.surface, borderWidth: 1, borderColor: c.border.subtle },
-  formBtnCancelText: { color: c.text.secondary, fontWeight: '700' },
-  formBtnAdd: { backgroundColor: c.accent.primary },
-  formBtnAddText: { color: c.text.inverse, fontWeight: '700' },
+  inputPrefix: { fontSize: 16, fontWeight: '700', color: c.text.muted },
+  input: { flex: 1, padding: 0, fontSize: 16, fontWeight: '600', color: c.text.primary },
 
-  addChip: {
-    flexDirection: 'row', alignItems: 'center', gap: 5,
-    paddingHorizontal: 11, paddingVertical: 7,
-    borderRadius: radii.pill, borderWidth: 1, borderStyle: 'dashed', borderColor: c.accent.income + '55',
-  },
-  addChipText: { fontSize: 12, fontWeight: '800', color: c.text.primary },
-  addChipSymbol: { fontSize: 11, color: c.text.secondary },
+  actions: { flexDirection: 'row', gap: 10 },
+  deleteLink: { alignSelf: 'center' },
+  deleteLinkText: { fontSize: 13, fontWeight: '700', color: c.accent.expense },
 });

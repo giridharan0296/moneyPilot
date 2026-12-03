@@ -31,19 +31,21 @@ export default function EditTransactionModal({
   categories,
   accounts,
   accountGroups = [],
-  accentColor = themeColors.accent.primary,
+  accentColor: accentColorProp,
   type = null,
   onSave,
   onDelete,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
+  const accentColor = accentColorProp ?? themeColors.accent.primary;
   const insets = useSafeAreaInsets();
   const headerOffset = insets.top + 56;
   if (!item) return null;
 
   const initialValues = {
-    amount: String(item.amount),
+    amount: String(Math.abs(Number(item.amount) || 0)),
+    isRefund: item.isRefund === true,
     categoryId: item.categoryId,
     subCategoryId: item.subCategoryId ?? null,
     nature: item.nature ?? null,
@@ -63,6 +65,7 @@ export default function EditTransactionModal({
     instrumentType: item.instrumentType ?? null,
     investmentUnits: item.investmentUnits ?? null,
     openingPosition: item.openingPosition ?? null,
+    historicalOnly: item.historicalOnly === true,
     chitSchemeId: item.chitSchemeId ?? null,
     chitSchemeName: item.chitSchemeName ?? null,
     chitMetalPurity: item.chitMetalPurity ?? null,
@@ -89,7 +92,7 @@ export default function EditTransactionModal({
       categoryId: values.categoryId,
       subCategoryId: values.subCategoryId ?? null,
       // Overwrites the old pick so choosing "Auto" again clears it.
-      ...(type === 'expense' ? { nature: values.nature ?? null } : {}),
+      ...(type === 'expense' ? { nature: values.nature ?? null, isRefund: values.isRefund === true } : {}),
       accountId: values.accountId,
       note: values.note,
       tags: values.tags ?? [],
@@ -118,6 +121,9 @@ export default function EditTransactionModal({
         instrumentType: values.instrumentType ?? null,
         investmentUnits: values.investmentUnits ?? null,
         openingPosition: values.openingPosition ?? null,
+        // "Already held" vs "New purchase": without it a flipped row keeps
+        // hitting the bank balance, or loses its units from holdings.
+        historicalOnly: values.historicalOnly === true,
       } : {}),
       ...(type === 'income' ? {
         payslipBasic: values.payslipBasic ?? null,
@@ -153,8 +159,8 @@ export default function EditTransactionModal({
     >
       <KeyboardAvoidingView
         style={styles.root}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? headerOffset : 0}
+        behavior="padding"
+        keyboardVerticalOffset={headerOffset}
       >
         <View style={styles.header}>
           {/* Back button — arrow-left icon + "Back" label. Matches

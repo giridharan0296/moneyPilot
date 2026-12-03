@@ -436,27 +436,35 @@ export function TransfersProvider({ children }) {
         if (current.kind === 'lend' || current.kind === 'repay_received') {
           const linkedId = current.linkedNetWorthId;
           let asset = linkedId ? findAsset(linkedId) : null;
+          // The item's value WITHOUT this transfer. A snapshot is always the
+          // pre-effect state (delete restores it as-is), so it already is the
+          // base; a live item still carries the old effect.
+          let baseValue = null;
 
           if (!asset && next.preEffectSnapshot?.ledger === 'asset') {
             // Repay had cleared the asset; edit is reducing the repay →
-            // restore the original balance, then apply adjust on top.
+            // restore the pre-transfer balance, then apply the NEW effect.
             const snap = next.preEffectSnapshot.item;
-            restoreAsset(snap);
             asset = { ...snap };
-            // Once restored, the pre-effect snapshot no longer represents
-            // "the state we're trying to reverse to" — clear it. If the
-            // adjust later drives us back to zero, we'll recapture below.
+            baseValue = snap.value ?? 0;
             next.preEffectSnapshot = null;
+          } else if (asset) {
+            baseValue = (asset.value ?? 0) - oldDelta;
           }
 
           if (asset) {
-            const newValue = (asset.value ?? 0) + adjust;
+            const newValue = baseValue + newDelta;
+            if (current.kind === 'repay_received' && newValue < -1e-6) {
+              return { ok: false, reason: 'over_repay' };
+            }
+            const wasDeleted = !findAsset(asset.id);
             if (newValue <= 1e-6) {
-              // Would clear the item — snapshot for future reverse before
-              // deleting. (Preserves original id when we restore.)
-              next.preEffectSnapshot = { ledger: 'asset', item: { ...asset } };
-              deleteAsset(asset.id);
-              // Keep linkedNetWorthId — snapshot restores the same id.
+              // Would clear the item — keep the pre-effect state so a later
+              // delete restores the original id and balance.
+              next.preEffectSnapshot = { ledger: 'asset', item: { ...asset, value: baseValue } };
+              if (!wasDeleted) deleteAsset(asset.id);
+            } else if (wasDeleted) {
+              restoreAsset({ ...asset, value: newValue });
             } else {
               updateAsset(asset.id, { value: newValue });
             }
@@ -468,19 +476,28 @@ export function TransfersProvider({ children }) {
         } else if (current.kind === 'borrow' || current.kind === 'loan_repayment') {
           const linkedId = current.linkedNetWorthId;
           let liab = linkedId ? findLiability(linkedId) : null;
+          let baseOut = null; // outstanding WITHOUT this transfer (see asset branch)
 
           if (!liab && next.preEffectSnapshot?.ledger === 'liability') {
             const snap = next.preEffectSnapshot.item;
-            restoreLiability(snap);
             liab = { ...snap };
+            baseOut = snap.outstanding ?? 0;
             next.preEffectSnapshot = null;
+          } else if (liab) {
+            baseOut = (liab.outstanding ?? 0) - oldDelta;
           }
 
           if (liab) {
-            const newOut = (liab.outstanding ?? 0) + adjust;
+            const newOut = baseOut + newDelta;
+            if (current.kind === 'loan_repayment' && newOut < -1e-6) {
+              return { ok: false, reason: 'over_repay' };
+            }
+            const wasDeleted = !findLiability(liab.id);
             if (newOut <= 1e-6) {
-              next.preEffectSnapshot = { ledger: 'liability', item: { ...liab } };
-              deleteLiability(liab.id);
+              next.preEffectSnapshot = { ledger: 'liability', item: { ...liab, outstanding: baseOut } };
+              if (!wasDeleted) deleteLiability(liab.id);
+            } else if (wasDeleted) {
+              restoreLiability({ ...liab, outstanding: newOut });
             } else {
               updateLiability(liab.id, { outstanding: newOut });
             }
@@ -752,6 +769,19 @@ export function TransfersProvider({ children }) {
     setTransfers((prev) => [...normalized, ...prev]);
   }, []);
 
+  // Delete many plain account-to-account transfers at once (Delete by
+  // period). Only 'internal_transfer' rows with no loan link are removed:
+  // they never touch a net-worth item, so there is nothing to reverse.
+  const deleteInternalTransfersByIds = useCallback((ids) => {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    const doomed = new Set(ids);
+    setTransfers((prev) => prev.filter((t) => {
+      if (!doomed.has(t.id) || t.kind !== 'internal_transfer' || t.linkedLoanId) return true;
+      if (t.voiceNote?.file) deleteVoiceNote(t.voiceNote.file);
+      return false;
+    }));
+  }, []);
+
   const value = useMemo(
     () => ({
       ready,
@@ -759,6 +789,7 @@ export function TransfersProvider({ children }) {
       addTransfer,
       updateTransfer,
       deleteTransfer,
+      deleteInternalTransfersByIds,
       restoreTransfer,
       restoreState,
       importTransfers,
@@ -771,6 +802,7 @@ export function TransfersProvider({ children }) {
       addTransfer,
       updateTransfer,
       deleteTransfer,
+      deleteInternalTransfersByIds,
       restoreTransfer,
       restoreState,
       importTransfers,

@@ -8,7 +8,6 @@
 
 import { useLayoutEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   ScrollView,
   Text,
   TextInput,
@@ -17,6 +16,8 @@ import {
 } from 'react-native';
 
 import AppIcon from '../components/AppIcon';
+import SegmentedControl from '../components/SegmentedControl';
+import CategoryIcon from '../components/CategoryIcon';
 import HelpSheet from '../components/HelpSheet';
 import PlannedPaymentForm from '../components/PlannedPaymentForm';
 import { EmptyState } from '../components/UiPrimitives';
@@ -25,6 +26,7 @@ import { useSettings } from '../contexts/SettingsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { formatMoney } from '../lib/currency';
+import AmountCalculatorButton from '../components/AmountCalculatorButton';
 import {
   daysUntilDue,
   isOverdue,
@@ -32,11 +34,14 @@ import {
   sortPlanned,
   summarizePlanned,
 } from '../lib/plannedPayments';
+import { radii } from '../lib/theme';
+import { showDialog } from '../lib/dialog';
+import KeyboardSafeView from '../components/KeyboardSafeView';
 
 const TYPE_META = {
-  income:     { label: 'Receivable', color: '#059669', prefix: '+' },
-  expense:    { label: 'Payable',    color: '#dc2626', prefix: '−' },
-  investment: { label: 'Investment', color: '#6366f1', prefix: '→ ' },
+  income:     { label: 'Receivable', colorKey: 'income', prefix: '+' },
+  expense:    { label: 'Payable',    colorKey: 'expense', prefix: '−' },
+  investment: { label: 'Investment', colorKey: 'investment', prefix: '→ ' },
 };
 
 function dueLabel(item) {
@@ -82,6 +87,7 @@ export default function PlannedPaymentsScreen({ navigation }) {
   const pending = sorted.filter((p) => p.status === 'pending');
   const history = sorted.filter((p) => p.status !== 'pending');
   const totals = useMemo(() => summarizePlanned(items), [items]);
+  const [view, setView] = useState('due');
 
   const handleAdd = (values) => {
     if (addPlanned(values)) {
@@ -112,7 +118,7 @@ export default function PlannedPaymentsScreen({ navigation }) {
         : result.reason === 'no-account'
           ? 'The account for this item no longer exists. Edit it and pick another.'
           : 'This item can no longer be completed.';
-      Alert.alert("Couldn't mark done", why);
+      showDialog("Couldn't mark done", why);
       return false;
     }
     showUndoableToast({
@@ -150,81 +156,95 @@ export default function PlannedPaymentsScreen({ navigation }) {
   );
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.container}
-      keyboardShouldPersistTaps="handled"
-    >
-      <View style={styles.helpRow}>
-        <Text style={styles.helpLabel}>Planned payments</Text>
-        <HelpSheet
-          title="Planned payments"
-          summary="One-off money you expect in or must pay out, shown in your cash flow forecast."
-          items={[
-            'Use them for a premium due in March, a bonus you expect, or money a friend owes you.',
-            'Nothing changes your balance until you tap Mark done, which books the real transaction.',
-            'A pending item past its date still counts in the forecast, as of today.',
-          ]}
-        />
-      </View>
-
-      {pending.length > 0 && (
-        <View style={styles.summaryRow}>
-          <SummaryTile label="Expected in" value={formatMoney(totals.receivable, baseCurrency)} color={TYPE_META.income.color} />
-          <SummaryTile label="To pay out" value={formatMoney(totals.payable, baseCurrency)} color={TYPE_META.expense.color} />
-        </View>
-      )}
-      {totals.overdueCount > 0 && (
-        <View style={styles.overdueBanner}>
-          <AppIcon name="alert-triangle" size={15} color={themeColors.accent.warningText} strokeWidth={2.2} />
-          <Text style={styles.overdueText}>
-            {totals.overdueCount} item{totals.overdueCount === 1 ? ' is' : 's are'} past due. Mark {totals.overdueCount === 1 ? 'it' : 'them'} done, edit the date, or skip.
-          </Text>
-        </View>
-      )}
-
-      {creating && (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>New planned payment</Text>
-          <PlannedPaymentForm
-            submitLabel="Add"
-            onSubmit={handleAdd}
-            onCancel={() => setCreating(false)}
+    <KeyboardSafeView>
+      <ScrollView
+        style={styles.screen}
+        contentContainerStyle={styles.container}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.helpRow}>
+          <View style={styles.upcomingSwitch}>
+            <SegmentedControl
+              options={UPCOMING_TABS}
+              value="oneoff"
+              onChange={(key) => { if (key === 'repeating') navigation.replace('RecurringTransactions'); }}
+            />
+          </View>
+          <HelpSheet
+            title="One-off payments"
+            summary="One-off money you expect in or must pay out, shown in your cash flow forecast."
+            items={[
+              'Use them for a premium due in March, a bonus you expect, or money a friend owes you.',
+              'Nothing changes your balance until you tap Mark done, which books the real transaction.',
+              'A pending item past its date still counts in the forecast, as of today.',
+            ]}
           />
         </View>
-      )}
 
-      {items.length === 0 && !creating && (
-        <EmptyState
-          hero
-          icon="calendar"
-          title="Planned payments"
-          body="Plan money you expect or must pay, such as a bonus or a premium. It feeds your cash-flow forecast."
-          hint="Start with (+) to create your first one."
-        />
-      )}
+        {items.length > 0 && !creating ? (
+          <View style={styles.viewSwitch}>
+            <SegmentedControl options={VIEW_TABS} value={view} onChange={setView} />
+          </View>
+        ) : null}
 
-      {pending.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Upcoming</Text>
-          {pending.map(renderRow)}
-        </View>
-      )}
+        {view === 'due' && pending.length > 0 && (
+          <View style={styles.summaryRow}>
+            <SummaryTile label="Expected in" value={formatMoney(totals.receivable, baseCurrency)} color={themeColors.accent[TYPE_META.income.colorKey]} />
+            <SummaryTile label="To pay out" value={formatMoney(totals.payable, baseCurrency)} color={themeColors.accent[TYPE_META.expense.colorKey]} />
+          </View>
+        )}
+        {totals.overdueCount > 0 && (
+          <View style={styles.overdueBanner}>
+            <AppIcon name="alert-triangle" size={15} color={themeColors.accent.warningText} strokeWidth={2.2} />
+            <Text style={styles.overdueText}>
+              {totals.overdueCount} item{totals.overdueCount === 1 ? ' is' : 's are'} past due. Mark {totals.overdueCount === 1 ? 'it' : 'them'} done, edit the date, or skip.
+            </Text>
+          </View>
+        )}
 
-      {history.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Done & skipped</Text>
-          {history.map(renderRow)}
-        </View>
-      )}
-    </ScrollView>
+        {creating && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>New planned payment</Text>
+            <PlannedPaymentForm
+              submitLabel="Add"
+              onSubmit={handleAdd}
+              onCancel={() => setCreating(false)}
+            />
+          </View>
+        )}
+
+        {items.length === 0 && !creating && (
+          <EmptyState
+            hero
+            illustration="oneoff"
+            icon="calendar-pin"
+            title="One-off payments"
+            body="Plan money you expect or must pay, such as a bonus or a premium. It feeds your cash-flow forecast."
+            hint="Start with (+) to create your first one."
+          />
+        )}
+
+        {view === 'due' && pending.map(renderRow)}
+        {view === 'due' && pending.length === 0 && items.length > 0 && !creating ? (
+          <Text style={styles.viewEmpty}>Nothing due.</Text>
+        ) : null}
+        {view === 'settled' && history.map(renderRow)}
+        {view === 'settled' && history.length === 0 ? (
+          <Text style={styles.viewEmpty}>Nothing settled yet.</Text>
+        ) : null}
+
+        {items.length > 0 && !creating ? (
+          <Text style={styles.viewNote}>These appear in your Cash flow forecast until they are settled.</Text>
+        ) : null}
+      </ScrollView>
+    </KeyboardSafeView>
   );
 }
 
 function SummaryTile({ label, value, color }) {
   const styles = useThemedStyles(makeStyles);
   return (
-    <View style={[styles.tile, { borderLeftColor: color }]}>
+    <View style={styles.tile}>
       <Text style={styles.tileLabel}>{label}</Text>
       <Text style={[styles.tileValue, { color }]}>{value}</Text>
     </View>
@@ -260,19 +280,19 @@ function PlannedRow({
         onPress={closed ? undefined : onEdit}
         disabled={closed}
       >
-        <Text style={styles.rowEmoji}>{cat?.emoji ?? '📌'}</Text>
+        <CategoryIcon category={cat ?? { label: '?' }} size={40} />
         <View style={styles.rowBody}>
           <View style={styles.rowTop}>
             <Text style={styles.rowLabel} numberOfLines={1}>
               {item.note || cat?.label || 'Planned'}
             </Text>
-            <Text style={[styles.rowAmount, { color: meta.color }]}>
+            <Text style={[styles.rowAmount, { color: themeColors.accent[meta.colorKey] }]}>
               {meta.prefix}{formatMoney(item.amount, currency)}
             </Text>
           </View>
           <Text style={styles.rowSub} numberOfLines={1}>
             {meta.label} · {cat?.label ?? 'Unknown'}
-            {acc ? `  ·  ${acc.emoji} ${acc.label}` : '  ·  Account removed'}
+            {acc ? `  ·  ${acc.label}` : '  ·  Account removed'}
           </Text>
           <Text style={[styles.rowDue, overdue && styles.rowDueOverdue]}>
             {dateText} · {dueLabel(item)}
@@ -283,24 +303,26 @@ function PlannedRow({
       {settling ? (
         <View style={styles.settleBox}>
           <Text style={styles.settleLabel}>Final amount</Text>
-          <TextInput
-            style={styles.settleInput}
-            value={amountText}
-            onChangeText={setAmountText}
-            keyboardType="decimal-pad"
-            autoFocus
-            selectTextOnFocus
-          />
+          <AmountCalculatorButton value={amountText} onChangeText={setAmountText}>
+            <TextInput
+              style={styles.settleInput}
+              value={amountText}
+              onChangeText={setAmountText}
+              keyboardType="decimal-pad"
+              autoFocus
+              selectTextOnFocus
+            />
+          </AmountCalculatorButton>
           <View style={styles.actionRow}>
             <TouchableOpacity style={[styles.actionBtn, styles.actionGhost]} onPress={() => setSettling(false)}>
               <Text style={styles.actionGhostText}>Cancel</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: meta.color }]}
+              style={[styles.actionBtn, { backgroundColor: themeColors.accent[meta.colorKey] }]}
               onPress={() => {
                 const amount = parseFloat(amountText);
                 if (!amount || amount <= 0) {
-                  Alert.alert('Enter an amount', 'The final amount must be above zero.');
+                  showDialog('Enter an amount', 'The final amount must be above zero.');
                   return;
                 }
                 if (onDone(amount)) setSettling(false);
@@ -321,7 +343,7 @@ function PlannedRow({
           ) : (
             <>
               <TouchableOpacity
-                style={[styles.actionBtn, { backgroundColor: meta.color }]}
+                style={[styles.actionBtn, { backgroundColor: themeColors.accent[meta.colorKey] }]}
                 onPress={() => { setAmountText(String(item.amount)); setSettling(true); }}
               >
                 <Text style={styles.actionText}>
@@ -348,24 +370,36 @@ function PlannedRow({
   );
 }
 
+const VIEW_TABS = [
+  { key: 'due', label: 'Due' },
+  { key: 'settled', label: 'Settled' },
+];
+
+const UPCOMING_TABS = [
+  { key: 'repeating', label: 'Repeating' },
+  { key: 'oneoff', label: 'One-off' },
+];
+
 const makeStyles = (c) => ({
+  upcomingSwitch: { flex: 1, marginRight: 8 },
+  viewSwitch: { marginBottom: 12 },
+  viewEmpty: { textAlign: 'center', paddingVertical: 24, fontSize: 13, color: c.text.secondary },
+  viewNote: { marginTop: 8, paddingHorizontal: 4, fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
   screen:    { flex: 1, backgroundColor: c.bg.canvas },
   container: { padding: 16, paddingBottom: 60 },
 
   helpRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 16 },
-  helpLabel: { color: c.text.secondary, fontSize: 13, fontWeight: '700' },
 
   summaryRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
   tile: {
     flex: 1,
     backgroundColor: c.bg.surface,
-    borderRadius: 12,
+    borderRadius: radii.lg,
     padding: 12,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    borderLeftWidth: 4,
   },
-  tileLabel: { fontSize: 11, fontWeight: '700', color: c.text.secondary, textTransform: 'uppercase', letterSpacing: 0.5 },
+  tileLabel: { fontSize: 12.5, fontWeight: '600', color: c.text.secondary },
   tileValue: { fontSize: 17, fontWeight: '800', marginTop: 4 },
 
   overdueBanner: {
@@ -373,25 +407,15 @@ const makeStyles = (c) => ({
     alignItems: 'flex-start',
     gap: 8,
     backgroundColor: c.accent.warning + '18',
-    borderRadius: 10,
+    borderRadius: radii.md,
     padding: 10,
     marginBottom: 12,
   },
   overdueText: { flex: 1, fontSize: 12, lineHeight: 17, color: c.accent.warningText, fontWeight: '600' },
 
-  section: { marginBottom: 20 },
-  sectionTitle: {
-    fontSize: 13,
-    fontWeight: '800',
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-    color: c.text.secondary,
-    marginBottom: 8,
-  },
-
   row: {
     backgroundColor: c.bg.surface,
-    borderRadius: 12,
+    borderRadius: radii.lg,
     padding: 12,
     marginBottom: 10,
     borderWidth: 1,
@@ -400,7 +424,6 @@ const makeStyles = (c) => ({
   },
   rowClosed: { opacity: 0.65 },
   rowMain: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  rowEmoji: { fontSize: 24 },
   rowBody: { flex: 1 },
   rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   rowLabel: { fontSize: 14, fontWeight: '700', color: c.text.primary, flex: 1, marginRight: 8 },
@@ -410,8 +433,8 @@ const makeStyles = (c) => ({
   rowDueOverdue: { color: c.accent.warningText },
 
   actionRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  actionBtn: { flex: 1, borderRadius: 8, paddingVertical: 9, alignItems: 'center' },
-  actionText: { color: c.text.onHero, fontSize: 13, fontWeight: '700' },
+  actionBtn: { flex: 1, borderRadius: radii.sm, paddingVertical: 9, alignItems: 'center' },
+  actionText: { color: c.text.inverse, fontSize: 13, fontWeight: '700' },
   actionGhost: { backgroundColor: c.bg.surfaceAlt },
   actionGhostText: { color: c.text.secondary, fontSize: 13, fontWeight: '700' },
   deleteBtn: {
@@ -424,7 +447,7 @@ const makeStyles = (c) => ({
   settleLabel: { fontSize: 11, fontWeight: '700', color: c.text.secondary, textTransform: 'uppercase', letterSpacing: 0.5 },
   settleInput: {
     backgroundColor: c.bg.surfaceAlt,
-    borderRadius: 10,
+    borderRadius: radii.md,
     paddingHorizontal: 14,
     paddingVertical: 10,
     fontSize: 16,

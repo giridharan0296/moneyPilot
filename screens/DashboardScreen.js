@@ -1,21 +1,20 @@
 // ----------------------------------------------------------------------------
-// DashboardScreen — Home. Always answers three questions for THIS month:
-//   1. Where do I stand?      → PositionCard (net worth + monthly change)
-//   2. What should I do next? → NextActionsCard (rule-based, works offline)
-//   3. Where did it go?       → month tiles, spend pace, categories, bills
+// DashboardScreen — Today. Always answers three questions for THIS month:
+//   1. What can I spend?      → TodayHero (safe to spend, money in and out)
+//   2. What should I do next? → NeedsYouCard (rule-based, works offline)
+//   3. What is ahead?         → Coming up, then the spending shape
 //
-// Home ignores the global date filter on purpose: mixing a "this month"
+// Today ignores the global date filter on purpose: mixing a "this month"
 // snapshot with a filtered hero produced two different "saved %" figures on
 // one screen. The filter still drives Transactions and Reports.
 // ----------------------------------------------------------------------------
 
 import { computeAccountBalances } from '../lib/accountBalances';
 import { formatMoneyDisplay } from '../lib/currency';
-import { flowInvestments } from '../lib/reports';
 import { isBelowMinimum, normalizeMinBalance } from '../lib/minBalance';
 import { toggleAmountsHidden, useAmountsHidden } from '../lib/privacy';
 import { usePeriodPrefs } from '../lib/periodPrefs';
-import { useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react';
 import {
   DeviceEventEmitter,
   ScrollView,
@@ -26,30 +25,21 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import SetupChecklist from '../components/SetupChecklist';
-import GuidedOnboarding from '../components/GuidedOnboarding';
 import DashboardCustomizer from '../components/DashboardCustomizer';
 import AppIcon from '../components/AppIcon';
 import QuickAddSheet from '../components/QuickAddSheet';
-import PositionCard from '../components/home/PositionCard';
-import NextActionsCard from '../components/home/NextActionsCard';
-import MonthTiles from '../components/home/MonthTiles';
-import SpendCard from '../components/home/SpendCard';
+import TodayHero from '../components/home/TodayHero';
+import NeedsYouCard from '../components/home/NeedsYouCard';
+import SpendingShapeCard from '../components/home/SpendingShapeCard';
 import BillsCard from '../components/home/BillsCard';
-import PlansCard from '../components/home/PlansCard';
-import ActivityCard from '../components/home/ActivityCard';
 import { useSettings } from '../contexts/SettingsContext';
 import { useNetWorth } from '../contexts/NetWorthContext';
 import { useTransactions } from '../contexts/TransactionsContext';
 import { useRecurring } from '../contexts/RecurringContext';
 import { useTransfers } from '../contexts/TransfersContext';
-import { useAiInsights } from '../contexts/AiInsightsContext';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
-import {
-  netWorthChange,
-  topCategoriesThisMonth,
-} from '../lib/homeSummary';
-import { buildNetWorthSeriesFromData, dayKey } from '../lib/netWorthHistory';
-import { NAV } from '../lib/nextActions';
+import { natureThisMonth } from '../lib/homeSummary';
+import { NAV, billTarget } from '../lib/nextActions';
 import useHomeSignals from '../hooks/useHomeSignals';
 import useLoadProblems from '../hooks/useLoadProblems';
 import { describeLoadProblems, dismissLoadProblems } from '../lib/safeStorage';
@@ -69,18 +59,16 @@ import {
   readDashboardLayout,
 } from '../lib/dashboardSections';
 
-const BACKUP_NAG_DAYS = 14;
-const NAV_ACTIVITY = ['More', { screen: 'ActivityTimeline', initial: false }];
-const NAV_LOANS_TAB = { initialTab: 'loan' };
+const NAV_REMINDERS = ['SettingsReminders'];
 
-export default function DashboardScreen({ route }) {
+export default function DashboardScreen() {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
 
   const { expenses, income, investments, ready } = useTransactions();
-  const { accounts, findCategory, baseCurrency, fxRates } = useSettings();
+  const { accounts, categories, findCategory, baseCurrency, fxRates } = useSettings();
   const periodPrefs = usePeriodPrefs(); // week / month start: redraws the period figures
-  const netWorth = useNetWorth();
+  const { ready: netWorthReady } = useNetWorth();
   const navigation = useNavigation();
   const isFocused = useIsFocused();
   const { lastSweep, clearLastSweep } = useRecurring();
@@ -90,25 +78,18 @@ export default function DashboardScreen({ route }) {
   // notice stays so nobody edits data that will not be kept.
   const loadNoticeDismissible = loadProblems.every((p) => p.kind === 'corrupt');
   const { transfers } = useTransfers();
-  const {
-    insights: aiInsights,
-    configured: aiConfigured,
-  } = useAiInsights();
 
   // ---- Onboarding / setup state ----------------------------------------
   const [setupDismissed, setSetupDismissed] = useState(false);
   const [currencyConfirmed, setCurrencyConfirmed] = useState(false);
-  const [onboardingReady, setOnboardingReady] = useState(false);
   // null = wizard never ran, 'finished' | 'skipped' once it has.
   const [wizardResult, setWizardResult] = useState(null);
-  const wizardDone = wizardResult != null;
-  const [onboardingVisible, setOnboardingVisible] = useState(false);
-  const [onboardingStep, setOnboardingStep] = useState(0);
   useEffect(() => {
+    // The guided tour was removed; drop the step it used to save.
+    AsyncStorage.removeItem(STORAGE_KEYS.guided_onboarding_step).catch(() => {});
     AsyncStorage.multiGet([
       STORAGE_KEYS.setup_checklist_dismissed,
       STORAGE_KEYS.setup_currency_confirmed,
-      STORAGE_KEYS.guided_onboarding_step,
       STORAGE_KEYS.setup_wizard_done,
     ]).then((rows) => {
       const values = Object.fromEntries(rows);
@@ -116,9 +97,7 @@ export default function DashboardScreen({ route }) {
       if (wizard === 'finished' || wizard === 'skipped') setWizardResult(wizard);
       if (values[STORAGE_KEYS.setup_checklist_dismissed] === '1') setSetupDismissed(true);
       if (values[STORAGE_KEYS.setup_currency_confirmed] === '1') setCurrencyConfirmed(true);
-      const savedStep = Number(values[STORAGE_KEYS.guided_onboarding_step]);
-      if (Number.isInteger(savedStep) && savedStep >= 0 && savedStep <= 3) setOnboardingStep(savedStep);
-    }).catch(() => {}).finally(() => setOnboardingReady(true));
+    }).catch(() => {});
   }, []);
 
   const { loadDemoData } = useDemoRestore();
@@ -135,52 +114,18 @@ export default function DashboardScreen({ route }) {
   // as the reminder.
   const showSetupChecklist = ready && !setupDismissed && !setupComplete && wizardResult !== 'finished';
 
-  // The tour opens by itself once per app launch while setup is incomplete.
-  // Closing it only closes it for now — it doesn't reopen on every tab focus.
-  const autoOpenedRef = useRef(false);
-  useEffect(() => {
-    if (autoOpenedRef.current) return;
-    // Not after the first-run wizard: it already covered currency and accounts.
-    // The tour stays reachable from More → Guided onboarding.
-    if (isFocused && ready && onboardingReady && !wizardDone && !setupDismissed && !setupComplete) {
-      autoOpenedRef.current = true;
-      setOnboardingVisible(true);
-    }
-  }, [isFocused, ready, onboardingReady, wizardDone, setupDismissed, setupComplete]);
-
-  useEffect(() => {
-    if (!route?.params?.startOnboarding) return;
-    setOnboardingStep(0);
-    setOnboardingVisible(true);
-    navigation.setParams({ startOnboarding: undefined });
-  }, [navigation, route?.params?.startOnboarding]);
-
-  const changeOnboardingStep = useCallback((nextStep) => {
-    const safeStep = Math.max(0, Math.min(3, nextStep));
-    setOnboardingStep(safeStep);
-    AsyncStorage.setItem(STORAGE_KEYS.guided_onboarding_step, String(safeStep)).catch(() => {});
-  }, []);
-
-  // Close the tour for this visit only. Nothing is persisted, so the checklist
-  // and the tour come back on the next launch until "Don't show again".
-  const closeOnboarding = useCallback(() => setOnboardingVisible(false), []);
-
   const dismissSetupChecklist = useCallback(() => {
     setSetupDismissed(true);
-    setOnboardingVisible(false);
     AsyncStorage.setItem(STORAGE_KEYS.setup_checklist_dismissed, '1').catch(() => {});
   }, []);
 
   const markSetupFinished = useCallback(() => {
     setCurrencyConfirmed(true);
     setSetupDismissed(true);
-    setOnboardingVisible(false);
-    setOnboardingStep(0);
     AsyncStorage.multiSet([
       [STORAGE_KEYS.setup_currency_confirmed, '1'],
       [STORAGE_KEYS.setup_checklist_dismissed, '1'],
     ]).catch(() => {});
-    AsyncStorage.removeItem(STORAGE_KEYS.guided_onboarding_step).catch(() => {});
   }, []);
 
   const exploreWithDemo = useCallback(() => {
@@ -191,15 +136,8 @@ export default function DashboardScreen({ route }) {
   }, [loadDemoData, markSetupFinished]);
 
   // ---- Navigation helpers -----------------------------------------------
-  // `initial: false` keeps the More hub under the target so the header back
-  // button returns to it instead of dead-ending.
+  // Targets open over Today, so Back returns here.
   const go = useCallback((target) => navigation.navigate(...target), [navigation]);
-
-  const openSearch = useCallback(() => {
-    // Same stack entry the More menu uses, opened in Find mode, so the two
-    // entry points never stack two copies of the screen.
-    navigation.navigate('More', { screen: 'ActivityTimeline', params: { mode: 'search' }, initial: false });
-  }, [navigation]);
 
   // Accounts that have a minimum balance rule and are currently under it,
   // furthest under first. Only accounts with a rule are priced at all.
@@ -217,11 +155,11 @@ export default function DashboardScreen({ route }) {
   }, [accounts, income, expenses, investments, transfers, fxRates, baseCurrency, isFocused]);
 
   const openAccounts = useCallback(() => {
-    navigation.navigate('More', { screen: 'Accounts', initial: false });
+    navigation.navigate('Accounts');
   }, [navigation]);
 
   const openSettingsAccountsData = useCallback(() => {
-    navigation.navigate('More', { screen: 'SettingsAccountsData', initial: false });
+    navigation.navigate('SettingsAccountsData');
   }, [navigation]);
 
   const confirmCurrencyAndOpenSettings = useCallback(() => {
@@ -229,18 +167,6 @@ export default function DashboardScreen({ route }) {
     AsyncStorage.setItem(STORAGE_KEYS.setup_currency_confirmed, '1').catch(() => {});
     openSettingsAccountsData();
   }, [openSettingsAccountsData]);
-
-  const reviewCurrencyFromGuide = useCallback(() => {
-    setOnboardingVisible(false);
-    setCurrencyConfirmed(true);
-    AsyncStorage.setItem(STORAGE_KEYS.setup_currency_confirmed, '1').catch(() => {});
-    openSettingsAccountsData();
-  }, [openSettingsAccountsData]);
-
-  const openAccountsFromGuide = useCallback(() => {
-    setOnboardingVisible(false);
-    openAccounts();
-  }, [openAccounts]);
 
   // Auto-dismiss the recurring-sweep banner so it can't get stuck.
   useEffect(() => {
@@ -250,74 +176,12 @@ export default function DashboardScreen({ route }) {
   }, [lastSweep, clearLastSweep]);
 
   // ---- Derived data (this month; shared with the Plan tab) --------------
-  const {
-    monthClose,
-    lastMonthClose,
-    pace,
-    bills,
-    budgetSummary,
-    heroGoal,
-    lending,
-    hasNetWorthData,
-    nextActions,
-  } = useHomeSignals();
+  const { monthClose, bills, safeToSpend, nextActions } = useHomeSignals();
 
-  const categories = useMemo(
-    () => topCategoriesThisMonth(expenses, fxRates, baseCurrency).map((row) => {
-      const cat = findCategory('expense', row.categoryId) ?? null;
-      return {
-        ...row,
-        label: cat?.label ?? 'Uncategorized',
-        emoji: cat?.emoji ?? '📌',
-        color: cat?.color ?? themeColors.accent.chartFallback,
-      };
-    }),
-    [expenses, fxRates, baseCurrency, findCategory, themeColors, isFocused, periodPrefs],
+  const natureTotals = useMemo(
+    () => natureThisMonth(expenses, categories.expense, fxRates, baseCurrency),
+    [expenses, categories.expense, fxRates, baseCurrency, isFocused, periodPrefs],
   );
-
-  // Trend built from the ledger's own dates (see buildNetWorthSeriesFromData),
-  // not from the days the app happened to be opened. The live figure is
-  // appended as today's point so the line ends at the number on screen.
-  const nwHistory = useMemo(() => {
-    const series = buildNetWorthSeriesFromData({
-      accounts, income, expenses, investments, transfers,
-      assets: netWorth.assets,
-      liabilities: netWorth.liabilities,
-      fxRates, baseCurrency,
-    });
-    if (!hasNetWorthData) return series;
-    const now = new Date();
-    const today = dayKey(now);
-    return [
-      ...series.filter((p) => dayKey(p.at) !== today),
-      {
-        at: now.toISOString(),
-        totalAssets: netWorth.summary.totalAssets,
-        totalLiabilities: netWorth.summary.totalLiabilities,
-        netWorth: netWorth.summary.netWorth,
-      },
-    ];
-  }, [
-    accounts, income, expenses, investments, transfers, fxRates, baseCurrency,
-    netWorth.assets, netWorth.liabilities, netWorth.summary, hasNetWorthData, isFocused,
-  ]);
-  const nwChange = useMemo(
-    () => (hasNetWorthData ? netWorthChange(nwHistory, netWorth.summary.netWorth) : null),
-    [nwHistory, netWorth.summary.netWorth, hasNetWorthData, isFocused, periodPrefs],
-  );
-  // Latest activity across everything, newest first, excluding future-dated rows.
-  const recentActivity = useMemo(() => {
-    const cutoff = Date.now();
-    const started = (item) => Date.parse(item.createdAt) <= cutoff;
-    return [
-      ...income.filter(started).map((i) => ({ ...i, __type: 'income' })),
-      ...expenses.filter(started).map((e) => ({ ...e, __type: 'expense' })),
-      ...flowInvestments(investments).filter(started).map((v) => ({ ...v, __type: 'investment' })),
-      ...transfers.filter(started).map((t) => ({ ...t, __type: 'transfer' })),
-    ]
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-      .slice(0, 8);
-  }, [income, expenses, investments, transfers]);
 
   // ---- Section visibility (Customize) -----------------------------------
   const [dashboardLayout, setDashboardLayout] = useState(defaultDashboardLayout);
@@ -340,36 +204,13 @@ export default function DashboardScreen({ route }) {
     persistDashboardLayout(nextLayout).catch(() => {});
   }, []);
 
-  // ---- Backup nag (soft reminder if the last export is stale / never) ---
-  const [backupNag, setBackupNag] = useState(null); // null | { daysAgo, never }
-  const [backupNagDismissed, setBackupNagDismissed] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const raw = await AsyncStorage.getItem(STORAGE_KEYS.last_backup_at);
-        if (cancelled) return;
-        const t = raw ? Date.parse(raw) : NaN;
-        if (!isFinite(t)) {
-          setBackupNag({ never: true, daysAgo: null });
-          return;
-        }
-        const daysAgo = Math.floor((Date.now() - t) / (24 * 60 * 60 * 1000));
-        setBackupNag(daysAgo >= BACKUP_NAG_DAYS ? { never: false, daysAgo } : null);
-      } catch {
-        if (!cancelled) setBackupNag(null);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
   // ---- Quick add ---------------------------------------------------------
   // Navigate to the right tab, then fire the same `transactions:openAdd`
   // event that tab's FAB uses so one tap lands in the pre-filled add modal.
   const [addSheetVisible, setAddSheetVisible] = useState(false);
   const openQuickAdd = useCallback((type) => {
     if (type === 'investment') {
-      navigation.navigate('Invest', { screen: 'InvestmentsHome', initial: true });
+      navigation.navigate('InvestmentsHome');
     } else {
       openTransactionsTab(navigation, { initialTab: type });
     }
@@ -385,54 +226,39 @@ export default function DashboardScreen({ route }) {
       {
         label: amountsHidden ? 'Show amounts' : 'Hide amounts',
         icon: amountsHidden ? 'eye-off' : 'eye',
-        size: 21,
+        color: themeColors.accent.transfer,
         onPress: toggleAmountsHidden,
       },
-      { label: 'Search transactions', icon: 'search', size: 21, onPress: openSearch },
-      { label: 'Add transaction', icon: 'plus', size: 22, onPress: showAddMenu },
-      { label: 'Customize Home', icon: 'more-vertical', size: 20, onPress: () => setCustomizerVisible(true) },
+      {
+        label: 'Reminders',
+        icon: 'bell',
+        color: themeColors.accent.warningText,
+        onPress: () => go(NAV_REMINDERS),
+      },
     ];
     navigation.setOptions({
       headerRight: () => (
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        <View style={styles.headerButtons}>
           {buttons.map((b) => (
             <TouchableOpacity
               key={b.label}
               onPress={b.onPress}
-              hitSlop={12}
-              style={{ paddingHorizontal: 10 }}
+              hitSlop={4}
+              style={styles.headerButton}
               accessibilityRole="button"
               accessibilityLabel={b.label}
             >
-              <AppIcon name={b.icon} size={b.size} color={themeColors.text.primary} strokeWidth={2.3} />
+              <AppIcon name={b.icon} size={20} color={b.color} />
             </TouchableOpacity>
           ))}
         </View>
       ),
     });
-  }, [navigation, showAddMenu, openSearch, themeColors.text.primary, amountsHidden]);
-
-  const nwReady = netWorth.ready;
+  }, [navigation, go, styles, themeColors.accent.transfer, themeColors.accent.warningText, amountsHidden]);
 
   return (
     <>
-      <GuidedOnboarding
-        visible={onboardingVisible}
-        step={onboardingStep}
-        baseCurrency={baseCurrency}
-        hasUserAccounts={hasUserAccounts}
-        hasTransactions={hasTransactions}
-        onStepChange={changeOnboardingStep}
-        onReviewCurrency={reviewCurrencyFromGuide}
-        onOpenAccounts={openAccountsFromGuide}
-        onAddTransaction={() => {
-          setOnboardingVisible(false);
-          showAddMenu();
-        }}
-        onFinish={markSetupFinished}
-        onDismiss={closeOnboarding}
-        onHideChecklist={dismissSetupChecklist}
-      />
+      <View style={styles.root}>
       <ScrollView style={styles.root} contentContainerStyle={styles.container}>
         {loadNotice ? (
           <View style={[styles.banner, styles.errorBanner]} accessibilityRole="alert">
@@ -441,7 +267,7 @@ export default function DashboardScreen({ route }) {
               <Text style={styles.errorTitle}>{loadNotice.title}</Text>
               <Text style={styles.errorBody}>{loadNotice.body}</Text>
               <TouchableOpacity
-                onPress={() => navigation.navigate('More', { screen: 'SettingsAdvanced', initial: false })}
+                onPress={() => navigation.navigate('SettingsAdvanced')}
                 accessibilityRole="button"
               >
                 <Text style={styles.errorAction}>Open Settings</Text>
@@ -501,7 +327,7 @@ export default function DashboardScreen({ route }) {
               </Text>
               <Text style={styles.recurringSub}>
                 {lastSweep.skippedCurrencies?.length > 0
-                  ? `No exchange rate for ${lastSweep.skippedCurrencies.join(', ')}. Add one in Settings → Accounts & data and they will be created.`
+                  ? `No exchange rate for ${lastSweep.skippedCurrencies.join(', ')}. Add one in Menu → Currency and they will be created.`
                   : 'Tap to review'}
               </Text>
             </View>
@@ -525,108 +351,53 @@ export default function DashboardScreen({ route }) {
           />
         ) : null}
 
-        {nwReady ? (
-          <PositionCard
-            hasData={hasNetWorthData}
-            netWorth={netWorth.summary.netWorth}
-            assets={netWorth.summary.totalAssets}
-            liabilities={netWorth.summary.totalLiabilities}
-            change={nwChange}
-            netWorthHistory={nwHistory}
-            baseCurrency={baseCurrency}
-            onPress={() => go(NAV.netWorth)}
-          />
-        ) : null}
-
-        {ready && nwReady ? (
-          <NextActionsCard actions={nextActions} onPress={go} />
-        ) : null}
-
-        {show('dashboard.monthClose') ? (
-          <MonthTiles
+        {ready ? (
+          <TodayHero
             month={monthClose}
-            lastMonth={lastMonthClose}
-            pace={pace}
+            safe={safeToSpend}
             baseCurrency={baseCurrency}
-            onOpenReports={() => go(NAV.reports)}
+            onOpenBudgets={() => go(NAV.budgets)}
           />
         ) : null}
 
-        {show('dashboard.spendingInsights') ? (
-          <SpendCard
-            pace={pace}
-            categories={categories}
-            expenses={expenses}
-            fxRates={fxRates}
-            baseCurrency={baseCurrency}
-            onOpenReports={() => go(NAV.reports)}
-          />
-        ) : null}
+        {ready && netWorthReady ? <NeedsYouCard actions={nextActions} onPress={go} /> : null}
 
         {show('dashboard.upcomingBills') ? (
           <BillsCard
             bills={bills}
             findCategory={findCategory}
             baseCurrency={baseCurrency}
-            onOpen={() => go(NAV.recurring)}
+            onOpen={(source) => go(billTarget(source))}
           />
         ) : null}
 
-        {show('dashboard.planning') ? (
-          <PlansCard
-            budgetSummary={budgetSummary}
-            goal={heroGoal}
-            lending={lending}
+        {show('dashboard.spendingInsights') ? (
+          <SpendingShapeCard
+            totals={natureTotals}
             baseCurrency={baseCurrency}
-            onOpenBudgets={() => go(NAV.budgets)}
-            onOpenGoals={() => go(NAV.goals)}
-            onOpenLoans={() => openTransactionsTab(navigation, NAV_LOANS_TAB)}
+            onOpenReports={() => go(NAV.reports)}
           />
         ) : null}
 
-        {show('dashboard.insightsActivity') ? (
-          <ActivityCard
-            items={recentActivity}
-            ready={ready}
-            findCategory={findCategory}
-            accounts={accounts}
-            baseCurrency={baseCurrency}
-            fxRates={fxRates}
-            ai={{ configured: aiConfigured, insights: aiInsights }}
-            onOpenAi={() => navigation.navigate('Insights', { screen: 'InsightsHome', initial: false })}
-            onOpenActivity={() => go(NAV_ACTIVITY)}
-          />
-        ) : null}
-
-        {backupNag && !backupNagDismissed ? (
-          <View style={[styles.banner, styles.backupBanner]}>
-            <TouchableOpacity
-              style={styles.backupMain}
-              activeOpacity={0.75}
-              onPress={() => navigation.navigate('More', { screen: 'SettingsAdvanced', initial: false })}
-              accessibilityRole="button"
-            >
-              <AppIcon name="download" size={16} color={themeColors.banner.backupIcon} strokeWidth={2.2} />
-              <View style={styles.bannerCopy}>
-                <Text style={styles.backupTitle}>
-                  {backupNag.never ? 'Back up your data' : `Last backup ${backupNag.daysAgo}d ago`}
-                </Text>
-                <Text style={styles.backupSub}>Save a backup to Google Drive or Files so you don’t lose transactions.</Text>
-              </View>
-              <Text style={styles.backupCta}>Backup</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => setBackupNagDismissed(true)}
-              hitSlop={10}
-              accessibilityRole="button"
-              accessibilityLabel="Dismiss backup reminder"
-              style={styles.backupDismiss}
-            >
-              <AppIcon name="x" size={14} color={themeColors.text.muted} strokeWidth={2.4} />
-            </TouchableOpacity>
-          </View>
-        ) : null}
+        <TouchableOpacity
+          onPress={() => setCustomizerVisible(true)}
+          hitSlop={8}
+          style={styles.customize}
+          accessibilityRole="button"
+        >
+          <Text style={styles.customizeText}>Customize Today</Text>
+        </TouchableOpacity>
       </ScrollView>
+      <TouchableOpacity
+        onPress={showAddMenu}
+        activeOpacity={0.85}
+        style={styles.fab}
+        accessibilityRole="button"
+        accessibilityLabel="Add transaction"
+      >
+        <AppIcon name="plus" size={26} color={themeColors.text.inverse} strokeWidth={2.6} />
+      </TouchableOpacity>
+      </View>
       <QuickAddSheet
         visible={addSheetVisible}
         onClose={() => setAddSheetVisible(false)}
@@ -644,7 +415,31 @@ export default function DashboardScreen({ route }) {
 
 const makeStyles = (c) => ({
   root: { flex: 1, backgroundColor: c.bg.canvas },
-  container: { padding: layout.screenPadding, paddingBottom: 48 },
+  container: { paddingHorizontal: layout.screenPadding, paddingTop: 4, paddingBottom: 96, gap: 16 },
+  headerButtons: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  headerButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: c.bg.surface,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+  },
+  fab: {
+    position: 'absolute',
+    right: 18,
+    bottom: 18,
+    width: 58,
+    height: 58,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: c.accent.primary,
+  },
+  customize: { alignSelf: 'center', paddingVertical: 4 },
+  customizeText: { fontSize: 13, fontWeight: '700', color: c.accent.primary },
 
   banner: {
     flexDirection: 'row',
@@ -655,7 +450,6 @@ const makeStyles = (c) => ({
     borderWidth: 1,
     borderColor: c.banner.recurringBorder,
     padding: spacing.md,
-    marginBottom: layout.cardGap,
   },
   bannerCopy: { flex: 1, minWidth: 0 },
   recurringTitle: { fontSize: 13, fontWeight: '600', color: c.banner.recurringTitle },
@@ -670,16 +464,4 @@ const makeStyles = (c) => ({
   errorTitle: { fontSize: 13, fontWeight: '700', color: c.state.errorText },
   errorBody: { fontSize: 12, lineHeight: 17, color: c.state.errorText, marginTop: 3 },
   errorAction: { fontSize: 12, fontWeight: '700', color: c.state.errorText, marginTop: 8, textDecorationLine: 'underline' },
-
-  backupBanner: {
-    backgroundColor: c.banner.backupBg,
-    borderColor: c.banner.backupBorder,
-    paddingRight: spacing.xs,
-    gap: spacing.xs,
-  },
-  backupMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  backupTitle: { fontSize: 13, fontWeight: '600', color: c.banner.backupTitle },
-  backupSub: { fontSize: 11, color: c.banner.backupSub, marginTop: 2, lineHeight: 15 },
-  backupCta: { fontSize: 12, fontWeight: '700', color: c.banner.backupCta },
-  backupDismiss: { padding: spacing.sm },
 });

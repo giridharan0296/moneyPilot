@@ -125,9 +125,9 @@ export function AiInsightsProvider({ children }) {
       portfolioCtx?.holdings ?? [],
       investments,
       {},
-      { isSymbolHidden: nwCtx?.isPortfolioSymbolHidden },
+      { isSymbolHidden: nwCtx?.isPortfolioSymbolHidden, instrumentPrefs: portfolioCtx?.instrumentPrefs },
     ),
-    [portfolioCtx?.holdings, investments, nwCtx?.isPortfolioSymbolHidden],
+    [portfolioCtx?.holdings, investments, nwCtx?.isPortfolioSymbolHidden, portfolioCtx?.instrumentPrefs],
   );
 
   const summary = useMemo(

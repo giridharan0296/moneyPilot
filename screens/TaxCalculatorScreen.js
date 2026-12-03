@@ -2,38 +2,24 @@
 // TaxCalculatorScreen — Indian income-tax estimator for FY 2025-26.
 //
 // Layout:
-//   1. Page header (SectionHeader: title + FY/AY subtitle + Reset action)
-//   2. Age selector
-//   3. Income card:
-//        a. "How do you know your salary?" mode selector — three tabs:
-//             📄 CTC / Form 16  (default; single Gross annual field)
-//             📃 Payslip        (monthly Basic + HRA + Special + Other + bonus)
-//             🏦 Take-home only (monthly take-home + TDS + PF + other + bonus)
-//        b. Derivation summary card (shown for Payslip / Take-home modes so the
-//           user can see how their inputs sum into Gross Annual Salary)
-//        c. Other income (interest / rent — taxed at slab rates)
-//        d. "⚡ From my income" auto-fill button opens a modal asking whether
-//           the user logged gross or take-home so the sum lands in the right
-//           mode (previously it silently dumped into Gross Salary — a common
-//           source of "why is my tax wrong?" confusion for P1 users)
-//   4. Deductions card (only affects the OLD regime — collapsed by default,
-//      toggled via a SectionHeader action, same as the app's other
-//      collapsible settings sections)
-//   5. Recommendation callout: "New regime saves ₹XX,XXX / year"
-//   6. Two RegimeCards side-by-side showing tax, effective rate, monthly hit,
-//      take-home
-//   7. Expandable slab-wise breakdown for the recommended regime
-//   8. Disclaimer footer
+//   1. "Better choice" card: the winning regime, what it saves and both totals
+//   2. Income: age band, "How do you know your salary?" (CTC / Payslip /
+//      Take-home), other income. "From my income" opens a modal asking whether
+//      the user logged gross or take-home so the sum lands in the right mode.
+//   3. Deductions (old regime only) as editable rows, with the HRA helper
+//   4. Slab-wise breakdown for the better regime, then full regime details
+//   5. Disclaimer and Reset
+//
+//   The header's "From payslip" link reads a payslip PDF into Payslip mode.
 //
 // Deliberately NO context / persistence — the numbers here are ephemeral
 // and calculated on-demand from local input state. Users treat this as a
 // what-if tool, not a filing system.
 // ----------------------------------------------------------------------------
 
-import { useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Modal,
   Platform,
   ScrollView,
@@ -44,16 +30,26 @@ import {
 } from 'react-native';
 
 import { useTransactions } from '../contexts/TransactionsContext';
+import { useSettings } from '../contexts/SettingsContext';
+import { baseAmountOf } from '../lib/currency';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 import { AGE_BANDS, CAPS, compareRegimes, computeHraExemption } from '../lib/tax';
-import { radii, spacing } from '../lib/theme';
+import { spacing } from '../lib/theme';
 import { withAlpha } from '../lib/colorAlpha';
 import { PAYSLIP_PDF_ALERTS, readPayslipPdf } from '../lib/readPayslipPdf';
 import AppIcon from '../components/AppIcon';
 import AmountCalculatorButton from '../components/AmountCalculatorButton';
+import CalculatorField from '../components/CalculatorField';
+import {
+  BigValue, CalcCard, Disclosure, KvCard, KvRow, Note, SectionHead, SectionLabel, SpacedRow, StatusPill, TextLink,
+} from '../components/CalculatorUi';
 import HelpSheet from '../components/HelpSheet';
 import PayslipReviewDialog from '../components/PayslipReviewDialog';
-import { InfoCallout, SectionHeader, StatusBadge } from '../components/UiPrimitives';
+import SegmentedControl from '../components/SegmentedControl';
+import { InfoCallout } from '../components/UiPrimitives';
+import KeyboardSafeView from '../components/KeyboardSafeView';
+import { showDialog } from '../lib/dialog';
+import { useSheetPadding } from '../hooks/useSheetPadding';
 
 // FY dropdown values (only 2025-26 is modeled today; a v2 could extend
 // SLABS by FY and switch based on the selection).
@@ -65,26 +61,26 @@ const FY_OPTIONS = [
 // Keeping the id space small (three literals) makes state / derivations
 // exhaustive-check-friendly.
 const SALARY_MODES = [
-  { id: 'ctc',      icon: 'file-text', label: 'CTC / Form 16',  short: 'CTC' },
-  { id: 'payslip',  icon: 'file-text', label: 'Payslip',        short: 'Payslip' },
-  { id: 'takehome', icon: 'landmark',  label: 'Take-home only', short: 'Take-home' },
+  { key: 'ctc',      label: 'CTC' },
+  { key: 'payslip',  label: 'Payslip' },
+  { key: 'takehome', label: 'Take-home' },
 ];
+const AGE_OPTIONS = AGE_BANDS.map((band) => ({ key: band.id, label: band.short }));
 
 const num = (v) => {
   const n = Number(v);
   return isFinite(n) ? n : 0;
 };
 
-export default function TaxCalculatorScreen() {
+export default function TaxCalculatorScreen({ navigation }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
   const { income } = useTransactions();
+  const { baseCurrency, fxRates } = useSettings();
 
-  const [fy]                    = useState(FY_OPTIONS[0].id);
   const [age, setAge]           = useState('below_60');
   const [otherIncome, setOther] = useState('');
-  const [expanded, setExpanded] = useState(false);
-  const [showDeductions, setShowDeductions] = useState(false);
+  const [hraHelperOpen, setHraHelperOpen] = useState(false);
 
   // Salary input state — one bag per mode so switching preserves the
   // user's work in each mode. Nothing to persist; it's a what-if tool.
@@ -134,7 +130,7 @@ export default function TaxCalculatorScreen() {
   );
 
   // Compute Gross Annual Salary from whichever mode is active. Everything
-  // downstream (compareRegimes, RegimeCards, breakdown) consumes this
+  // downstream (compareRegimes, regime tiles, breakdown) consumes this
   // single derived number — the mode selector is UI-only.
   const derivedGross = useMemo(() => {
     if (mode === 'ctc') return num(ctcInputs.gross);
@@ -162,7 +158,7 @@ export default function TaxCalculatorScreen() {
   // Open the auto-fill dialog. Compute the total once so the dialog
   // can show it in its title / options.
   const openAutoFill = () => {
-    const total = sumCurrentFYIncome(income);
+    const total = sumCurrentFYIncome(income, fxRates, baseCurrency);
     if (total <= 0) {
       // No income logged this FY — no point opening the dialog.
       return;
@@ -241,8 +237,7 @@ export default function TaxCalculatorScreen() {
 
   const clearAll = () => {
     setAge('below_60');
-    setExpanded(false);
-    setShowDeductions(false);
+    setHraHelperOpen(false);
     setOther('');
     setCtcInputs({ gross: '' });
     setPayslipInputs({
@@ -258,279 +253,210 @@ export default function TaxCalculatorScreen() {
   };
 
   const rec = recommendation(result);
+  const hasIncome = result.old.totalIncome > 0;
+  const betterLabel = result.better === 'tie' ? 'Both the same' : (result.better === 'new' ? 'New regime' : 'Old regime');
+  const breakdownLabel = result.better === 'tie' ? 'both regimes' : (result.better === 'new' ? 'new regime' : 'old regime');
+  const reading = pdfPhase === 'reading';
+
+  // handleUploadPdf only touches state setters, so an earlier render's copy
+  // behaves the same as the latest one.
+  useLayoutEffect(() => {
+    navigation?.setOptions?.({
+      headerRight: () => (
+        <TextLink
+          label={reading ? 'Reading…' : 'From payslip'}
+          onPress={handleUploadPdf}
+          disabled={reading}
+          style={styles.headerLink}
+        />
+      ),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navigation, reading, styles.headerLink]);
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.container}
-      keyboardShouldPersistTaps="handled"
-    >
-      {/* PAGE HEADER */}
-      <SectionHeader
-        icon="receipt"
-        title="Tax Calculator"
-        subtitle={`${FY_OPTIONS[0].label} · ${FY_OPTIONS[0].ay}`}
-        tint={themeColors.accent.primary}
-        actionLabel="Reset"
-        onAction={clearAll}
-      />
+    <KeyboardSafeView>
+      <ScrollView
+        style={styles.screen}
+        contentContainerStyle={styles.container}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* BETTER CHOICE */}
+        <CalcCard>
+          <SpacedRow>
+            <SectionLabel>Better choice</SectionLabel>
+            {hasIncome && result.better !== 'tie' ? (
+              <StatusPill
+                label={`Saves ₹${result.savings.toLocaleString('en-IN')}`}
+                background={themeColors.state.successSurface}
+                color={themeColors.accent.income}
+              />
+            ) : null}
+          </SpacedRow>
+          <BigValue>{hasIncome ? betterLabel : '—'}</BigValue>
+          <View style={styles.regimeRow}>
+            <RegimeTile label="New regime" tax={result.new.totalTax} highlight={hasIncome && result.better === 'new'} />
+            <RegimeTile label="Old regime" tax={result.old.totalTax} highlight={hasIncome && result.better === 'old'} />
+          </View>
+          <Note>{hasIncome ? rec.body : 'Enter your salary below to compare the two regimes.'}</Note>
+        </CalcCard>
 
-      {/* AGE SELECTOR */}
-      <Text style={styles.sectionLabel}>Age band</Text>
-      <View style={styles.chipRow}>
-        {AGE_BANDS.map((b) => {
-          const active = b.id === age;
-          return (
-            <TouchableOpacity
-              key={b.id}
-              onPress={() => setAge(b.id)}
-              activeOpacity={0.7}
-              style={[styles.chip, active && styles.chipActive]}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
-              accessibilityLabel={b.label}
-            >
-              <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                {b.short}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-
-      {/* INCOME */}
-      <View style={styles.card}>
-        <SectionHeader
-          icon="wallet"
-          title="Income"
-          subtitle="Everything that counts toward taxable salary"
-          tint={themeColors.accent.primary}
-        />
-        <View style={styles.incomeToolsRow}>
-          <HelpSheet
-            title="Tax estimate"
-            summary="This calculator compares estimated Indian old and new regime tax from the information you enter."
-            items={['Choose the salary source that best matches your documents.', 'Deductions apply only to the old regime.', 'Use the result for planning; confirm filing details with current tax guidance or a professional.']}
-          />
-          <TouchableOpacity
-            onPress={openAutoFill}
-            style={styles.autoFillBtn}
-            activeOpacity={0.7}
-          >
-            <View style={styles.autoFillInner}>
-              <AppIcon name="zap" size={12} color={themeColors.accent.primary} strokeWidth={2.2} filled />
-              <Text style={styles.autoFillText}>From my income</Text>
+        {/* INCOME */}
+        <View>
+          <SectionHead label="Income">
+            <HelpSheet
+              title="Tax estimate"
+              summary="This calculator compares estimated Indian old and new regime tax from the information you enter."
+              items={['Choose the salary source that best matches your documents.', 'Deductions apply only to the old regime.', 'Use the result for planning; confirm filing details with current tax guidance or a professional.']}
+            />
+            <TextLink label="From my income" onPress={openAutoFill} />
+          </SectionHead>
+          <View style={styles.fields}>
+            <View style={styles.field}>
+              <Text style={styles.fieldLabel}>Age band</Text>
+              <SegmentedControl options={AGE_OPTIONS} value={age} onChange={setAge} />
             </View>
-          </TouchableOpacity>
+            <View style={styles.field}>
+              <Text style={styles.fieldLabel}>How do you know your salary?</Text>
+              <SegmentedControl options={SALARY_MODES} value={mode} onChange={setMode} />
+            </View>
+
+            {/* MODE-SPECIFIC INPUTS */}
+            {mode === 'ctc' && (
+              <CtcInputs
+                inputs={ctcInputs}
+                onChange={setCtcInputs}
+              />
+            )}
+            {mode === 'payslip' && (
+              <PayslipInputs
+                inputs={payslipInputs}
+                onChange={setPayslipInputs}
+                derivedGross={derivedGross}
+                onUploadPdf={handleUploadPdf}
+                uploading={reading}
+              />
+            )}
+            {mode === 'takehome' && (
+              <TakehomeInputs
+                inputs={takehomeInputs}
+                onChange={setTakehomeInputs}
+                derivedGross={derivedGross}
+              />
+            )}
+
+            {/* OTHER INCOME (shared across modes) */}
+            <MoneyInput
+              label="Other income"
+              value={otherIncome}
+              onChangeText={setOther}
+              hint="Interest, rent, misc. Taxed at slab rates."
+            />
+          </View>
         </View>
 
-        {/* MODE SELECTOR */}
-        <Text style={styles.modeLabel}>How do you know your salary?</Text>
-        <View style={styles.modeRow}>
-          {SALARY_MODES.map((m) => {
-            const active = mode === m.id;
-            return (
-              <TouchableOpacity
-                key={m.id}
-                onPress={() => setMode(m.id)}
-                activeOpacity={0.7}
-                style={[styles.modeChip, active && styles.modeChipActive]}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={m.label}
-              >
-                <AppIcon
-                  name={m.icon}
-                  size={14}
-                  color={active ? themeColors.accent.primary : themeColors.text.secondary}
-                  strokeWidth={2.1}
-                />
-                <Text style={[styles.modeChipText, active && styles.modeChipTextActive]}>
-                  {m.short}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        {/* MODE-SPECIFIC INPUTS */}
-        {mode === 'ctc' && (
-          <CtcInputs
-            inputs={ctcInputs}
-            onChange={setCtcInputs}
-          />
-        )}
-        {mode === 'payslip' && (
-          <PayslipInputs
-            inputs={payslipInputs}
-            onChange={setPayslipInputs}
-            derivedGross={derivedGross}
-            onUploadPdf={handleUploadPdf}
-            uploading={pdfPhase === 'reading'}
-          />
-        )}
-        {mode === 'takehome' && (
-          <TakehomeInputs
-            inputs={takehomeInputs}
-            onChange={setTakehomeInputs}
-            derivedGross={derivedGross}
-          />
-        )}
-
-        {/* OTHER INCOME (shared across modes) */}
-        <MoneyInput
-          label="Other income"
-          value={otherIncome}
-          onChangeText={setOther}
-          hint="Interest, rent, misc. Taxed at slab rates."
-        />
-      </View>
-
-      {/* DEDUCTIONS (collapsible, old regime only) */}
-      <View style={styles.card}>
-        <SectionHeader
-          icon="shield"
-          title="Deductions"
-          subtitle="Old regime only — lowers taxable income"
-          tint={themeColors.accent.gold}
-          actionLabel={showDeductions ? 'Hide' : 'Add deductions'}
-          onAction={() => setShowDeductions((s) => !s)}
-        />
-        {showDeductions && (
-          <View style={styles.cardBody}>
-            <MoneyInput
-              label="80C investments"
-              value={c80C}
-              onChangeText={setC80C}
-              cap={CAPS.c80C}
-              hint={`PPF, ELSS, EPF, home-loan principal — capped at ₹${cap(CAPS.c80C)}`}
+        {/* DEDUCTIONS (old regime only) */}
+        <View>
+          <SectionHead label="Deductions (old regime)">
+            <HelpSheet
+              title="Deductions"
+              summary="These apply only to the old regime and lower its taxable income. Amounts above a cap don't reduce your tax further."
+              items={[
+                `80C: PPF, ELSS, EPF, home-loan principal. Capped at ₹${cap(CAPS.c80C)}.`,
+                `80D: health premium. Capped at ₹${cap(senior ? CAPS.c80D_senior : CAPS.c80D_regular)}${senior ? ' (senior)' : ''}.`,
+                'HRA exemption: from your Form 16, or work it out with the HRA helper.',
+                `Home loan interest, 24(b): self-occupied. Capped at ₹${cap(CAPS.homeLoanInterest)}.`,
+                `NPS 80CCD(1B): extra over 80C. Capped at ₹${cap(CAPS.nps80CCD1B)}.`,
+                `80TTA: savings account interest. Capped at ₹${cap(CAPS.c80TTA)}.`,
+              ]}
             />
-            <MoneyInput
-              label="80D health insurance"
-              value={c80D}
-              onChangeText={setC80D}
-              cap={senior ? CAPS.c80D_senior : CAPS.c80D_regular}
-              hint={`Health premium — capped at ₹${cap(senior ? CAPS.c80D_senior : CAPS.c80D_regular)}${senior ? ' (senior)' : ''}`}
-            />
-            <MoneyInput
-              label="HRA exemption"
-              value={hra}
-              onChangeText={setHra}
-              hint="From your Form 16, or work it out below"
-              warnIf={derivedGross > 0 && num(hra) > derivedGross}
-              warnMessage="This is more than your gross salary — make sure you've entered the exempt HRA amount, not the full HRA received."
-            />
+            <TextLink label="HRA helper" onPress={() => setHraHelperOpen((s) => !s)} />
+          </SectionHead>
+          <View style={styles.fields}>
             <HraHelper
+              open={hraHelperOpen}
+              onClose={() => setHraHelperOpen(false)}
               prefillBasic={payslipInputs.monthlyBasic}
               prefillHra={payslipInputs.monthlyHRA}
               onApply={(amount) => setHra(String(amount))}
             />
-            <MoneyInput
-              label="Home loan interest u/s 24(b)"
-              value={homeLoanInterest}
-              onChangeText={setHli}
-              cap={CAPS.homeLoanInterest}
-              hint={`Self-occupied — capped at ₹${cap(CAPS.homeLoanInterest)}`}
-            />
-            <MoneyInput
-              label="NPS 80CCD(1B)"
-              value={nps80CCD1B}
-              onChangeText={setNps}
-              cap={CAPS.nps80CCD1B}
-              hint={`Extra over 80C — capped at ₹${cap(CAPS.nps80CCD1B)}`}
-            />
-            <MoneyInput
-              label="80TTA savings interest"
-              value={c80TTA}
-              onChangeText={setTta}
-              cap={CAPS.c80TTA}
-              hint={`Savings account interest — capped at ₹${cap(CAPS.c80TTA)}`}
-            />
+            <View style={styles.deductionCard}>
+              <DeductionRow first label="80C investments" value={c80C} onChangeText={setC80C} cap={CAPS.c80C} />
+              <DeductionRow label="80D health insurance" value={c80D} onChangeText={setC80D} cap={senior ? CAPS.c80D_senior : CAPS.c80D_regular} />
+              <DeductionRow
+                label="HRA exemption"
+                value={hra}
+                onChangeText={setHra}
+                warning={derivedGross > 0 && num(hra) > derivedGross
+                  ? "This is more than your gross salary — make sure you've entered the exempt HRA amount, not the full HRA received."
+                  : null}
+              />
+              <DeductionRow label="Home loan interest, 24(b)" value={homeLoanInterest} onChangeText={setHli} cap={CAPS.homeLoanInterest} />
+              <DeductionRow label="NPS 80CCD(1B)" value={nps80CCD1B} onChangeText={setNps} cap={CAPS.nps80CCD1B} />
+              <DeductionRow label="80TTA savings interest" value={c80TTA} onChangeText={setTta} cap={CAPS.c80TTA} />
+            </View>
+          </View>
+        </View>
+
+        {/* SLAB-WISE BREAKDOWN */}
+        {hasIncome && (
+          <View>
+            <SectionHead label={`Slab-wise breakdown · ${breakdownLabel}`} />
+            <SlabBreakdown data={result.better === 'old' ? result.old : result.new} />
           </View>
         )}
-      </View>
 
-      {/* RECOMMENDATION */}
-      {result.old.totalIncome > 0 && (
-        <InfoCallout
-          tone={rec.tone}
-          icon={rec.icon}
-          title={rec.title}
-          body={rec.body}
-        />
-      )}
+        {/* EVERYTHING ELSE ABOUT THE TWO REGIMES */}
+        {hasIncome && (
+          <Disclosure
+            title="Compare both regimes"
+            subtitle="Taxable income, effective rate and take-home"
+            icon="scale"
+            accent={themeColors.accent.investment}
+          >
+            <RegimeDetails oldRegime={result.old} newRegime={result.new} />
+          </Disclosure>
+        )}
 
-      {/* COMPARISON CARDS */}
-      <View style={styles.compareGrid}>
-        <RegimeCard
-          label="Old regime"
-          data={result.old}
-          highlight={result.better === 'old'}
-        />
-        <RegimeCard
-          label="New regime"
-          data={result.new}
-          highlight={result.better === 'new'}
-        />
-      </View>
-
-      {/* SLAB-WISE BREAKDOWN */}
-      {result.old.totalIncome > 0 && (
-        <View style={styles.card}>
-          <SectionHeader
-            icon="list"
-            title="Slab-wise breakdown"
-            subtitle={`${result.better === 'tie' ? 'Both regimes' : (result.better === 'new' ? 'New regime' : 'Old regime')}`}
-            tint={themeColors.accent.primary}
-            actionLabel={expanded ? 'Hide' : 'Show'}
-            onAction={() => setExpanded((s) => !s)}
-          />
-          {expanded && (
-            <View style={styles.cardBody}>
-              <BreakdownTable data={result.better === 'old' ? result.old : result.new} />
-            </View>
-          )}
+        {/* DISCLAIMER */}
+        <Note style={styles.footer}>
+          {`${FY_OPTIONS[0].label} (${FY_OPTIONS[0].ay}). An estimate only: assumes a salaried filer under Budget 2025 rules, and doesn't include capital gains, employer NPS 80CCD(2), or surcharge marginal-relief edge cases. Check with a tax adviser before filing.`}
+        </Note>
+        <View style={styles.resetRow}>
+          <TextLink label="Reset" onPress={clearAll} />
         </View>
-      )}
 
-      {/* DISCLAIMER */}
-      <Text style={styles.footer}>
-        Estimates only. Assumes salaried filer under FY 2025-26 rules
-        (Budget 2025). Doesn't include capital gains, employer NPS 80CCD(2),
-        or surcharge marginal-relief edge cases. Consult a tax professional
-        before filing.
-      </Text>
+        {/* AUTO-FILL DIALOG — asks whether logged Income transactions are
+            gross salary or take-home so we route the sum into the right
+            mode. Uses a proper Modal (not Alert) because Alert's callback
+            delivery is broken on react-native-web for multi-button alerts. */}
+        <AutoFillDialog
+          visible={autoFillOpen}
+          total={autoFillTotal}
+          onClose={() => setAutoFillOpen(false)}
+          onGross={applyAutoFillAsGross}
+          onTakeHome={applyAutoFillAsTakeHome}
+        />
 
-      {/* AUTO-FILL DIALOG — asks whether logged Income transactions are
-          gross salary or take-home so we route the sum into the right
-          mode. Uses a proper Modal (not Alert) because Alert's callback
-          delivery is broken on react-native-web for multi-button alerts. */}
-      <AutoFillDialog
-        visible={autoFillOpen}
-        total={autoFillTotal}
-        onClose={() => setAutoFillOpen(false)}
-        onGross={applyAutoFillAsGross}
-        onTakeHome={applyAutoFillAsTakeHome}
-      />
-
-      {/* PDF EXTRACTION REVIEW DIALOG — shows the conservatively-parsed
-          fields with confidence indicators so the user can verify before
-          the values overwrite anything. Same rationale as AutoFillDialog:
-          use Modal not Alert for cross-platform button-callback safety. */}
-      <PayslipReviewDialog
-        visible={pdfPhase === 'review'}
-        fileName={pdfFileName}
-        result={pdfParseResult}
-        mode="tax"
-        onClose={closePdfReview}
-        onApply={applyPdfValues}
-      />
-    </ScrollView>
+        {/* PDF EXTRACTION REVIEW DIALOG — shows the conservatively-parsed
+            fields with confidence indicators so the user can verify before
+            the values overwrite anything. Same rationale as AutoFillDialog:
+            use Modal not Alert for cross-platform button-callback safety. */}
+        <PayslipReviewDialog
+          visible={pdfPhase === 'review'}
+          fileName={pdfFileName}
+          result={pdfParseResult}
+          mode="tax"
+          onClose={closePdfReview}
+          onApply={applyPdfValues}
+        />
+      </ScrollView>
+    </KeyboardSafeView>
   );
 }
 
 function alertUser(title, message) {
-  Alert.alert(title, message);
+  showDialog(title, message);
 }
 
 // ---------------------------------------------------------------------------
@@ -540,7 +466,7 @@ function alertUser(title, message) {
 function CtcInputs({ inputs, onChange }) {
   return (
     <MoneyInput
-      label="Gross annual salary"
+      label="Salary (gross a year)"
       value={inputs.gross}
       onChangeText={(gross) => onChange({ gross })}
       hint={
@@ -714,24 +640,22 @@ function TakehomeInputs({ inputs, onChange, derivedGross }) {
 // and rent, instead of trusting a hand-typed number. Everything is entered
 // MONTHLY (that's how payslips and rent receipts read) and ×12 for the maths.
 // ---------------------------------------------------------------------------
-function HraHelper({ prefillBasic, prefillHra, onApply }) {
+function HraHelper({ open, onClose, prefillBasic, prefillHra, onApply }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const [open, setOpen] = useState(false);
   const [metro, setMetro] = useState(true);
   const [basic, setBasic] = useState('');
   const [hraReceived, setHraReceived] = useState('');
   const [rent, setRent] = useState('');
 
-  const toggle = () => {
-    if (!open) {
-      // Pull from the payslip inputs the first time only, so we never
-      // overwrite something the user has already typed here.
-      if (!basic && prefillBasic) setBasic(String(prefillBasic));
-      if (!hraReceived && prefillHra) setHraReceived(String(prefillHra));
-    }
-    setOpen((o) => !o);
-  };
+  // Pull from the payslip inputs on opening, so we never overwrite something
+  // the user has already typed here.
+  useEffect(() => {
+    if (!open) return;
+    if (!basic && prefillBasic) setBasic(String(prefillBasic));
+    if (!hraReceived && prefillHra) setHraReceived(String(prefillHra));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   const r = useMemo(() => computeHraExemption({
     annualBasic: 12 * num(basic),
@@ -740,7 +664,8 @@ function HraHelper({ prefillBasic, prefillHra, onApply }) {
     metro,
   }), [basic, hraReceived, rent, metro]);
 
-  const inr = (n) => `₹${Math.round(n).toLocaleString('en-IN')}`;
+  if (!open) return null;
+
   const hasInput = num(basic) > 0 || num(hraReceived) > 0 || num(rent) > 0;
   const rows = [
     { key: 'hra',   label: 'HRA received',                          value: r.actualHra },
@@ -753,122 +678,111 @@ function HraHelper({ prefillBasic, prefillHra, onApply }) {
   if (num(basic) > 0 && num(hraReceived) === 0) problems.push('No HRA received — nothing to exempt if your employer doesn\'t pay HRA.');
 
   return (
-    <View style={styles.hraWrap}>
-      <SectionHeader
-        icon="calculator"
-        title="HRA exemption helper"
-        subtitle="Work it out from your rent"
-        tint={themeColors.accent.primary}
-        actionLabel={open ? 'Hide' : 'Open calculator'}
-        onAction={toggle}
+    <CalcCard>
+      <SpacedRow>
+        <Text style={styles.cardName}>HRA exemption helper</Text>
+        <TouchableOpacity onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close HRA helper">
+          <AppIcon name="x" size={18} color={themeColors.text.muted} strokeWidth={2.2} />
+        </TouchableOpacity>
+      </SpacedRow>
+      <Note>The exempt amount is the lowest of three limits. Enter monthly figures from your payslip and rent receipt.</Note>
+
+      <View style={styles.field}>
+        <Text style={styles.fieldLabel}>City you live in</Text>
+        <View style={styles.chipRow}>
+          {[
+            { id: true,  label: 'Metro',    sub: 'Delhi, Mumbai, Kolkata, Chennai' },
+            { id: false, label: 'Other city', sub: 'Everywhere else' },
+          ].map((o) => {
+            const active = metro === o.id;
+            return (
+              <TouchableOpacity
+                key={String(o.id)}
+                onPress={() => setMetro(o.id)}
+                activeOpacity={0.7}
+                style={[styles.chip, active && styles.chipActive]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`${o.label} — ${o.sub}`}
+              >
+                <Text style={[styles.chipText, active && styles.chipTextActive]}>{o.label}</Text>
+                <Text style={styles.hraChipSub} numberOfLines={1}>{o.sub}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+
+      <MoneyInput
+        label="Monthly basic pay"
+        value={basic}
+        onChangeText={setBasic}
+        hint="Basic plus dearness allowance (DA), if you get DA."
+      />
+      <MoneyInput
+        label="Monthly HRA received"
+        value={hraReceived}
+        onChangeText={setHraReceived}
+        hint="The HRA line on your payslip Earnings side."
+      />
+      <MoneyInput
+        label="Monthly rent paid"
+        value={rent}
+        onChangeText={setRent}
+        hint="What you actually pay your landlord each month."
       />
 
-      {open && (
-        <View style={styles.hraCard}>
-          <Text style={styles.hraSub}>
-            The exempt amount is the lowest of three limits. Enter monthly figures from your payslip and rent receipt.
-          </Text>
+      {problems.length > 0 && (
+        <InfoCallout tone="warning" body={problems.join('\n')} compact />
+      )}
 
-          <Text style={styles.modeLabel}>City you live in</Text>
-          <View style={styles.chipRow}>
-            {[
-              { id: true,  label: 'Metro',    sub: 'Delhi, Mumbai, Kolkata, Chennai' },
-              { id: false, label: 'Other city', sub: 'Everywhere else' },
-            ].map((o) => {
-              const active = metro === o.id;
+      {hasInput && (
+        <View style={styles.hraResult}>
+          <Text style={styles.hraResultLabel}>Yearly limits</Text>
+          <View style={styles.hraMetricsRow}>
+            {rows.map((row) => {
+              const applies = row.key === r.binding;
               return (
-                <TouchableOpacity
-                  key={String(o.id)}
-                  onPress={() => setMetro(o.id)}
-                  activeOpacity={0.7}
-                  style={[styles.chip, active && styles.chipActive]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  accessibilityLabel={`${o.label} — ${o.sub}`}
-                >
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>{o.label}</Text>
-                  <Text style={styles.hraChipSub} numberOfLines={1}>{o.sub}</Text>
-                </TouchableOpacity>
+                <View key={row.key} style={[styles.hraMetricTile, applies && styles.hraMetricTileApplies]}>
+                  <Text style={styles.hraMetricLabel} numberOfLines={2}>{row.label}</Text>
+                  <Text style={[styles.hraMetricValue, applies && styles.hraMetricValueApplies]}>
+                    {inr(row.value)}
+                  </Text>
+                  {applies && (
+                    <View style={styles.hraMetricBadgeRow}>
+                      <AppIcon name="check" size={10} color={themeColors.state.successSurfaceText} strokeWidth={2.6} />
+                      <Text style={styles.hraMetricBadgeText}>Binding limit</Text>
+                    </View>
+                  )}
+                </View>
               );
             })}
           </View>
-
-          <MoneyInput
-            label="Monthly basic pay"
-            value={basic}
-            onChangeText={setBasic}
-            hint="Basic plus dearness allowance (DA), if you get DA."
-          />
-          <MoneyInput
-            label="Monthly HRA received"
-            value={hraReceived}
-            onChangeText={setHraReceived}
-            hint="The HRA line on your payslip Earnings side."
-          />
-          <MoneyInput
-            label="Monthly rent paid"
-            value={rent}
-            onChangeText={setRent}
-            hint="What you actually pay your landlord each month."
-          />
-
-          {problems.length > 0 && (
-            <InfoCallout tone="warning" body={problems.join('\n')} compact />
+          <View style={styles.hraDivider} />
+          <View style={styles.hraRow}>
+            <Text style={styles.hraExemptLabel}>Exempt HRA per year</Text>
+            <Text style={styles.hraExemptValue}>{inr(r.exempt)}</Text>
+          </View>
+          {r.taxableHra > 0 && (
+            <Note>{inr(r.taxableHra)} of your HRA stays taxable as salary.</Note>
           )}
-
-          {hasInput && (
-            <View style={styles.hraResult}>
-              <Text style={styles.hraResultLabel}>Yearly limits</Text>
-              <View style={styles.hraMetricsRow}>
-                {rows.map((row) => {
-                  const applies = row.key === r.binding;
-                  return (
-                    <View key={row.key} style={[styles.hraMetricTile, applies && styles.hraMetricTileApplies]}>
-                      <Text style={styles.hraMetricLabel} numberOfLines={2}>{row.label}</Text>
-                      <Text style={[styles.hraMetricValue, applies && styles.hraMetricValueApplies]}>
-                        {inr(row.value)}
-                      </Text>
-                      {applies && (
-                        <View style={styles.hraMetricBadgeRow}>
-                          <AppIcon name="check" size={10} color={themeColors.state.successSurfaceText} strokeWidth={2.6} />
-                          <Text style={styles.hraMetricBadgeText}>Binding limit</Text>
-                        </View>
-                      )}
-                    </View>
-                  );
-                })}
-              </View>
-              <View style={styles.hraDivider} />
-              <View style={styles.hraRow}>
-                <Text style={styles.hraExemptLabel}>Exempt HRA per year</Text>
-                <Text style={styles.hraExemptValue}>{inr(r.exempt)}</Text>
-              </View>
-              {r.taxableHra > 0 && (
-                <Text style={styles.hraNote}>
-                  {inr(r.taxableHra)} of your HRA stays taxable as salary.
-                </Text>
-              )}
-              {r.needsLandlordPan && (
-                <Text style={styles.hraNote}>
-                  Rent above ₹1,00,000 a year — you'll need your landlord's PAN to claim this.
-                </Text>
-              )}
-              <TouchableOpacity
-                onPress={() => { onApply(r.exempt); setOpen(false); }}
-                disabled={r.exempt <= 0}
-                activeOpacity={0.8}
-                style={[styles.hraApply, r.exempt <= 0 && styles.hraApplyDisabled]}
-                accessibilityRole="button"
-              >
-                <Text style={styles.hraApplyText}>
-                  {r.exempt > 0 ? `Use ${inr(r.exempt)} as HRA exemption` : 'Nothing to exempt yet'}
-                </Text>
-              </TouchableOpacity>
-            </View>
+          {r.needsLandlordPan && (
+            <Note>Rent above ₹1,00,000 a year — you'll need your landlord's PAN to claim this.</Note>
           )}
+          <TouchableOpacity
+            onPress={() => { onApply(r.exempt); onClose(); }}
+            disabled={r.exempt <= 0}
+            activeOpacity={0.8}
+            style={[styles.hraApply, r.exempt <= 0 && styles.hraApplyDisabled]}
+            accessibilityRole="button"
+          >
+            <Text style={styles.hraApplyText}>
+              {r.exempt > 0 ? `Use ${inr(r.exempt)} as HRA exemption` : 'Nothing to exempt yet'}
+            </Text>
+          </TouchableOpacity>
         </View>
       )}
-    </View>
+    </CalcCard>
   );
 }
 
@@ -889,12 +803,14 @@ function DerivationCard({ tone, heading, detail, note }) {
 
 function AutoFillDialog({ visible, total, onClose, onGross, onTakeHome }) {
   const styles = useThemedStyles(makeStyles);
+  const sheetPad = useSheetPadding(34);
   const themeColors = useThemeColors();
   return (
     <Modal
       visible={visible}
       transparent
-      animationType="fade"
+      animationType="slide"
+      statusBarTranslucent
       onRequestClose={onClose}
     >
       <TouchableOpacity
@@ -903,7 +819,8 @@ function AutoFillDialog({ visible, total, onClose, onGross, onTakeHome }) {
         onPress={onClose}
       >
         {/* Inner touchable prevents scrim-tap from closing when tapping card. */}
-        <TouchableOpacity activeOpacity={1} style={styles.modalCard}>
+        <TouchableOpacity activeOpacity={1} style={[styles.modalCard, sheetPad]}>
+          <View style={styles.modalHandle} />
           <Text style={styles.modalTitle}>How did you log your salary?</Text>
           <Text style={styles.modalSub}>
             You've logged{' '}
@@ -970,170 +887,134 @@ function AutoFillDialog({ visible, total, onClose, onGross, onTakeHome }) {
 // Sub-components (mostly unchanged from earlier version — retokened only)
 // ---------------------------------------------------------------------------
 
-// `cap`: when the entered amount exceeds this, only `cap` actually counts
-// toward the deduction (lib/tax.js clamps it silently) — show that instead
-// of letting the user believe the full amount reduced their tax.
-// `warnIf` + `warnMessage`: a free-form sanity check (e.g. HRA claimed
-// exceeding salary) that doesn't have a numeric cap but is still worth
-// flagging — `warnIf` is a boolean the caller has already computed.
-function MoneyInput({ label, value, onChangeText, hint, cap, warnIf, warnMessage }) {
+// Digits only — blocks negative signs, letters, and stray punctuation
+// a physical keyboard or paste can sneak past the numeric keypad hint.
+const digitsOnly = (raw) => String(raw ?? '').replace(/[^0-9]/g, '');
+
+// When the entered amount exceeds `limit`, only `limit` actually counts toward
+// the deduction (lib/tax.js clamps it silently) — say so instead of letting
+// the user believe the full amount reduced their tax.
+const overCapWarning = (value, limit) => (
+  Number.isFinite(limit) && num(value) > limit
+    ? `Only ₹${limit.toLocaleString('en-IN')} of this counts — amounts above the cap don't reduce your tax further.`
+    : null
+);
+
+function MoneyInput({ label, value, onChangeText, hint }) {
+  return (
+    <CalculatorField
+      label={label}
+      value={value}
+      onChangeText={(raw) => onChangeText(digitsOnly(raw))}
+      prefix="₹"
+      placeholder="0"
+      hint={hint}
+    />
+  );
+}
+
+// One editable row of the deductions card. `warning` is for checks with no
+// numeric cap (e.g. HRA claimed exceeding salary).
+function DeductionRow({ label, value, onChangeText, cap: limit, warning, first = false }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const n = num(value);
-  const overCap = Number.isFinite(cap) && n > cap;
-  const warning = overCap
-    ? `Only ₹${cap.toLocaleString('en-IN')} of this counts — amounts above the cap don't reduce your tax further.`
-    : (warnIf ? warnMessage : null);
-
-  const sanitize = (raw) => {
-    // Digits only — blocks negative signs, letters, and stray punctuation
-    // a physical keyboard or paste can sneak past the numeric keypad hint.
-    const cleaned = String(raw ?? '').replace(/[^0-9]/g, '');
-    onChangeText(cleaned);
-  };
+  const message = overCapWarning(value, limit) ?? warning;
+  const sanitize = (raw) => onChangeText(digitsOnly(raw));
 
   return (
-    <View style={styles.inputWrap}>
-      <Text style={styles.inputLabel}>{label}</Text>
-      <AmountCalculatorButton value={value} onChangeText={sanitize}>
-        <View style={[styles.inputBox, warning && styles.inputBoxWarn]}>
-          <Text style={styles.rupee}>₹</Text>
-          <TextInput
-            value={value}
-            onChangeText={sanitize}
-            keyboardType="numeric"
-            style={styles.input}
-            placeholder="0"
-            placeholderTextColor={themeColors.text.muted}
-          />
-        </View>
-      </AmountCalculatorButton>
-      {warning ? (
-        <View style={styles.inputWarnRow}>
+    <View style={!first && styles.deductionDivider}>
+      <View style={styles.deductionShell}>
+        <AmountCalculatorButton value={value} onChangeText={sanitize}>
+          <View style={styles.deductionRow}>
+            <Text style={styles.deductionLabel}>{label}</Text>
+            <Text style={styles.deductionRupee}>₹</Text>
+            <TextInput
+              value={value}
+              onChangeText={sanitize}
+              keyboardType="decimal-pad"
+              style={styles.deductionInput}
+              placeholder="0"
+              placeholderTextColor={themeColors.text.muted}
+              accessibilityLabel={label}
+            />
+          </View>
+        </AmountCalculatorButton>
+      </View>
+      {message ? (
+        <View style={styles.deductionWarn}>
           <AppIcon name="alert-triangle" size={12} color={themeColors.state.warningSurfaceText} strokeWidth={2.2} />
-          <Text style={styles.inputWarnText}>{warning}</Text>
+          <Text style={styles.deductionWarnText}>{message}</Text>
         </View>
-      ) : (
-        hint && <Text style={styles.inputHint}>{hint}</Text>
-      )}
+      ) : null}
     </View>
   );
 }
 
-function RegimeCard({ label, data, highlight }) {
+function RegimeTile({ label, tax, highlight }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
-  const tax = data.totalTax;
   return (
-    <View
-      style={[
-        styles.regimeCard,
-        highlight && styles.regimeCardWinner,
-      ]}
-    >
-      <View style={styles.regimeHeader}>
-        <Text style={styles.regimeLabel}>{label}</Text>
-        {highlight && <StatusBadge tone="success" label="Better" icon="check" />}
-      </View>
-      <Text
-        style={[
-          styles.regimeTaxValue,
-          { color: highlight ? themeColors.accent.income : themeColors.text.primary },
-        ]}
-      >
+    <View style={[styles.regimeTile, highlight && styles.regimeTileWinner]}>
+      <Note>{label}</Note>
+      <Text style={[styles.regimeTax, highlight && { color: themeColors.accent.income }]} numberOfLines={1} adjustsFontSizeToFit>
         ₹{tax.toLocaleString('en-IN')}
       </Text>
-      <Text style={styles.regimeTaxSub}>total tax per year</Text>
-      <View style={styles.regimeGrid}>
-        <MetaCell label="Taxable" value={`₹${round(data.taxable).toLocaleString('en-IN')}`} highlight={highlight} />
-        <MetaCell label="Effective" value={`${(data.effectiveRate * 100).toFixed(1)}%`} highlight={highlight} />
-        <MetaCell label="Monthly" value={`₹${data.monthlyTax.toLocaleString('en-IN')}`} highlight={highlight} />
-        <MetaCell label="Take-home" value={`₹${data.monthlyTakeHome.toLocaleString('en-IN')}/mo`} highlight={highlight} />
-      </View>
-      {data.rebate > 0 && !data.marginalRelief && (
-        <View style={styles.regimeNoteRow}>
-          <AppIcon name="check" size={11} color={themeColors.state.successSurfaceText} strokeWidth={2.6} />
-          <Text style={styles.regimeNote}>
-            Section 87A rebate applied (₹{data.rebate.toLocaleString('en-IN')})
-          </Text>
-        </View>
-      )}
-      {data.marginalRelief && (
-        <View style={styles.regimeNoteRow}>
-          <AppIcon name="check" size={11} color={themeColors.state.successSurfaceText} strokeWidth={2.6} />
-          <Text style={styles.regimeNote}>
-            Marginal relief under 87A applied
-          </Text>
-        </View>
-      )}
-      {data.surchargeRate > 0 && (
-        <Text style={styles.regimeNote}>
-          + {data.surchargeRate}% surcharge (₹{data.surcharge.toLocaleString('en-IN')})
-        </Text>
-      )}
     </View>
   );
 }
 
-function MetaCell({ label, value, highlight }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.metaCell}>
-      <Text style={styles.metaLabel}>{label}</Text>
-      <Text style={[styles.metaValue, highlight && styles.metaValueHighlight]} numberOfLines={1}>{value}</Text>
-    </View>
-  );
+// Rebate, relief and surcharge notes for one regime.
+function regimeNotes(label, data) {
+  const notes = [];
+  if (data.rebate > 0 && !data.marginalRelief) notes.push(`${label}: Section 87A rebate applied (₹${data.rebate.toLocaleString('en-IN')}).`);
+  if (data.marginalRelief) notes.push(`${label}: marginal relief under 87A applied.`);
+  if (data.surchargeRate > 0) notes.push(`${label}: ${data.surchargeRate}% surcharge (₹${data.surcharge.toLocaleString('en-IN')}).`);
+  return notes;
 }
 
-function BreakdownTable({ data }) {
+function RegimeDetails({ oldRegime, newRegime }) {
   const styles = useThemedStyles(makeStyles);
+  const rows = [
+    { label: 'Taxable income', read: (d) => inr(d.taxable) },
+    { label: 'Effective rate', read: (d) => `${(d.effectiveRate * 100).toFixed(1)}%` },
+    { label: 'Monthly tax', read: (d) => inr(d.monthlyTax) },
+    { label: 'Monthly take-home', read: (d) => inr(d.monthlyTakeHome) },
+  ];
+  const notes = [...regimeNotes('New regime', newRegime), ...regimeNotes('Old regime', oldRegime)];
   return (
-    <View>
-      <View style={[styles.tableRow, styles.tableHeader]}>
-        <Text style={[styles.tableCell, styles.tableCellSlab]}>Slab</Text>
-        <Text style={[styles.tableCell, styles.tableCellRate]}>Rate</Text>
-        <Text style={[styles.tableCell, styles.tableCellAmt]}>Amount</Text>
-        <Text style={[styles.tableCell, styles.tableCellTax]}>Tax</Text>
+    <>
+      <View style={styles.compareRow}>
+        <Text style={[styles.compareLabel, styles.compareHead]} />
+        <Text style={[styles.compareValue, styles.compareHead]}>New</Text>
+        <Text style={[styles.compareValue, styles.compareHead]}>Old</Text>
       </View>
-      {data.breakdown.length === 0 && (
-        <Text style={styles.tableEmpty}>Taxable income falls within the zero-tax slab.</Text>
-      )}
-      {data.breakdown.map((b, i) => (
-        <View key={i} style={[styles.tableRow, i % 2 === 1 && styles.tableRowAlt]}>
-          <Text style={[styles.tableCell, styles.tableCellSlab]} numberOfLines={1}>
-            {slabRange(b.from, b.to)}
-          </Text>
-          <Text style={[styles.tableCell, styles.tableCellRate]}>{b.rate}%</Text>
-          <Text style={[styles.tableCell, styles.tableCellAmt]}>
-            ₹{round(b.inSlab).toLocaleString('en-IN')}
-          </Text>
-          <Text style={[styles.tableCell, styles.tableCellTax]}>
-            ₹{round(b.tax).toLocaleString('en-IN')}
-          </Text>
+      {rows.map((row) => (
+        <View key={row.label} style={styles.compareRow}>
+          <Text style={styles.compareLabel}>{row.label}</Text>
+          <Text style={styles.compareValue}>{row.read(newRegime)}</Text>
+          <Text style={styles.compareValue}>{row.read(oldRegime)}</Text>
         </View>
       ))}
-      {/* Summary rows */}
-      <View style={styles.summaryLine} />
-      <SummaryRow label="Slab tax" value={data.baseTax} />
-      {data.rebate > 0 && <SummaryRow label="Rebate 87A" value={-data.rebate} />}
-      {data.surcharge > 0 && <SummaryRow label={`Surcharge (${data.surchargeRate}%)`} value={data.surcharge} />}
-      <SummaryRow label="Cess (4%)" value={data.cess} />
-      <SummaryRow label="Total tax" value={data.totalTax} bold />
-    </View>
+      {notes.map((note) => <Note key={note}>{note}</Note>)}
+    </>
   );
 }
 
-function SummaryRow({ label, value, bold }) {
-  const styles = useThemedStyles(makeStyles);
+function SlabBreakdown({ data }) {
+  const colors = useThemeColors();
   return (
-    <View style={[styles.tableRow, bold && { paddingTop: 6 }]}>
-      <Text style={[styles.tableCell, styles.tableCellSummary, bold && { fontWeight: '800' }]}>
-        {label}
-      </Text>
-      <Text style={[styles.tableCell, styles.tableCellTax, bold && { fontWeight: '800' }]}>
-        {value < 0 ? '−' : ''}₹{Math.abs(round(value)).toLocaleString('en-IN')}
-      </Text>
-    </View>
+    <KvCard>
+      {data.breakdown.length === 0 ? (
+        <KvRow label="Taxable income falls within the zero-tax slab" value="₹0" />
+      ) : null}
+      {data.breakdown.map((b) => (
+        <KvRow key={b.from} label={slabLabel(b)} value={inr(b.tax)} />
+      ))}
+      {data.rebate > 0 ? <KvRow label="Rebate under 87A" value={`−${inr(data.rebate)}`} valueColor={colors.accent.income} /> : null}
+      {data.surcharge > 0 ? <KvRow label={`Surcharge (${data.surchargeRate}%)`} value={inr(data.surcharge)} /> : null}
+      <KvRow label="Cess (4%)" value={inr(data.cess)} />
+      <KvRow label="Total tax" value={inr(data.totalTax)} />
+    </KvCard>
   );
 }
 
@@ -1144,7 +1025,7 @@ function SummaryRow({ label, value, bold }) {
 // Sum all Income transactions posted within the current Indian FY
 // (Apr 1 → Mar 31 of the following year). Used by "auto-fill from
 // my income".
-function sumCurrentFYIncome(incomeList) {
+function sumCurrentFYIncome(incomeList, fxRates, baseCurrency) {
   const now = new Date();
   const fyStartYear = now.getMonth() < 3 ? now.getFullYear() - 1 : now.getFullYear();
   const start = new Date(fyStartYear, 3, 1);
@@ -1152,7 +1033,8 @@ function sumCurrentFYIncome(incomeList) {
   let sum = 0;
   for (const item of incomeList) {
     const d = new Date(item.createdAt);
-    if (d >= start && d <= end) sum += Number(item.amount) || 0;
+    // Foreign-currency income counts at its base-currency value.
+    if (d >= start && d <= end) sum += Number(baseAmountOf(item, fxRates, baseCurrency, 'amount')) || 0;
   }
   return sum;
 }
@@ -1164,41 +1046,28 @@ function cap(n) {
   return String(n);
 }
 
-function slabRange(from, to) {
-  if (to === Infinity) return `Above ₹${cap(from)}`;
-  return `₹${cap(from)} – ₹${cap(to)}`;
+const inr = (n) => `₹${Math.round(n).toLocaleString('en-IN')}`;
+
+// The top of a slab is where the income actually stops inside it.
+function slabLabel(slab) {
+  const upper = inr(slab.from + slab.inSlab);
+  if (slab.from === 0) return `Up to ${upper}`;
+  return `${inr(slab.from)} to ${upper} at ${slab.rate}%`;
 }
 
-function round(n) {
-  return Math.round(n);
-}
-
-// Copy for the recommendation callout given a comparison result.
-// Screen-local (not exported) — safe to return a `tone` string instead of
-// raw colors, since every call site lives in this file.
+// Copy under the comparison given a result.
 function recommendation(result) {
-  if (result.old.totalIncome === 0) {
-    return { icon: null, title: '', body: '', tone: 'info' };
-  }
+  if (result.old.totalIncome === 0) return { body: '' };
   if (result.better === 'tie') {
-    return {
-      icon: 'scale',
-      title: 'Both regimes cost the same',
-      body: 'At this income level, the two regimes work out identically.',
-      tone: 'info',
-    };
+    return { body: 'At this income level, the two regimes work out identically.' };
   }
   const savePerMonth = Math.round(result.savings / 12);
-  const winner = result.better === 'new' ? 'New regime' : 'Old regime';
   return {
-    icon: 'sparkles',
-    title: `${winner} saves ₹${result.savings.toLocaleString('en-IN')} / year`,
     body: `That's about ₹${savePerMonth.toLocaleString('en-IN')} per month. ${
       result.better === 'new'
         ? "New regime doesn't need any investment proofs — simpler for most salaried filers."
         : "Old regime pays off if you're already using deductions worth this much."
     }`,
-    tone: 'success',
   };
 }
 
@@ -1207,193 +1076,102 @@ function recommendation(result) {
 // ---------------------------------------------------------------------------
 const makeStyles = (c) => ({
   screen:    { flex: 1, backgroundColor: c.bg.canvas },
-  container: {
-    padding: spacing.lg,
-    paddingBottom: 80,
-    gap: spacing.md,
+  container: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 32, gap: 14 },
+  headerLink: { paddingHorizontal: 6 },
+  fields: { gap: 10 },
+  field: { gap: 6 },
+  fieldLabel: { fontSize: 12.5, fontWeight: '600', color: c.text.muted },
+  cardName: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  footer: { paddingHorizontal: 4 },
+  resetRow: { alignItems: 'center', paddingVertical: 4 },
+
+  regimeRow: { flexDirection: 'row', gap: 10 },
+  regimeTile: {
+    flex: 1,
+    minWidth: 0,
+    backgroundColor: c.bg.surface,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  regimeTileWinner: {
+    borderWidth: 2,
+    borderColor: c.accent.primary,
+    paddingVertical: 11,
+    paddingHorizontal: 13,
+  },
+  regimeTax: {
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    fontVariant: ['tabular-nums'],
+    color: c.text.primary,
+    marginTop: 2,
   },
 
-  sectionLabel: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: c.text.secondary,
-    letterSpacing: 0.7,
-    textTransform: 'uppercase',
-    marginTop: spacing.sm,
+  deductionCard: {
+    backgroundColor: c.bg.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    overflow: 'hidden',
   },
-  chipRow: {
-    flexDirection: 'row',
-    gap: spacing.sm,
+  deductionDivider: { borderTopWidth: 1, borderTopColor: c.border.subtle },
+  // AmountCalculatorButton adds 6px below itself for standalone use.
+  deductionShell: { marginBottom: -6 },
+  deductionRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 50, paddingLeft: 14 },
+  deductionLabel: { flex: 1, minWidth: 0, fontSize: 14, color: c.text.primary },
+  deductionRupee: { fontSize: 14, fontWeight: '700', color: c.text.muted },
+  deductionInput: {
+    width: 88,
+    fontSize: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+    color: c.text.primary,
+    padding: 0,
   },
+  deductionWarn: { flexDirection: 'row', alignItems: 'flex-start', gap: 4, paddingHorizontal: 14, paddingBottom: 10 },
+  deductionWarnText: { flex: 1, fontSize: 12.5, lineHeight: 17, color: c.state.warningSurfaceText },
+
+  compareRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  compareLabel: { flex: 1.4, minWidth: 0, fontSize: 14, color: c.text.primary },
+  compareValue: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: '700', color: c.text.primary, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  compareHead: { fontSize: 12.5, fontWeight: '600', color: c.text.muted },
+
+  chipRow: { flexDirection: 'row', gap: spacing.sm },
   chip: {
     flex: 1,
+    minWidth: 0,
     paddingVertical: 10,
-    borderRadius: radii.md,
-    borderWidth: 1.5,
+    borderRadius: 14,
+    borderWidth: 1,
     borderColor: c.border.subtle,
     backgroundColor: c.bg.surface,
     alignItems: 'center',
   },
-  chipActive: {
-    borderColor: c.accent.primary,
-    backgroundColor: withAlpha(c.accent.primary, 0.14),
-  },
-  chipText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: c.text.secondary,
-  },
-  chipTextActive: {
-    color: c.accent.primary,
-  },
+  chipActive: { borderColor: c.accent.primary, backgroundColor: c.accent.primarySoft },
+  chipText: { fontSize: 13, fontWeight: '600', color: c.text.secondary },
+  chipTextActive: { fontWeight: '700', color: c.accent.primary },
+  hraChipSub: { fontSize: 10, color: c.text.muted, marginTop: 2, paddingHorizontal: 4 },
 
-  card: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    gap: spacing.md,
-  },
-  cardBody: { gap: spacing.md },
+  modeHelperText: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
 
-  incomeToolsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: -spacing.xs,
-  },
-  autoFillBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: radii.pill,
-    backgroundColor: withAlpha(c.accent.primary, 0.1),
-  },
-  autoFillInner: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  autoFillText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: c.accent.primary,
-  },
-
-  // --- Salary mode selector ---
-  modeLabel: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: c.text.secondary,
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-  },
-  modeRow: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    marginTop: -spacing.xs,
-  },
-  modeChip: {
-    flex: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 6,
-    borderRadius: radii.md,
-    borderWidth: 1.5,
-    borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-  },
-  modeChipActive: {
-    borderColor: c.accent.primary,
-    backgroundColor: withAlpha(c.accent.primary, 0.14),
-  },
-  modeChipText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: c.text.secondary,
-    textAlign: 'center',
-  },
-  modeChipTextActive: {
-    color: c.accent.primary,
-  },
-  modeHelperText: {
-    fontSize: 12,
-    color: c.text.secondary,
-    marginTop: -spacing.xs,
-    fontStyle: 'italic',
-  },
-
-  inputWrap: { gap: 4 },
-  inputLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: c.text.secondary,
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-  },
-  inputBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: c.bg.surfaceAlt,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    paddingHorizontal: 12,
-  },
-  inputBoxWarn: {
-    borderColor: c.state.warningSurfaceText,
-  },
-  rupee: {
-    fontSize: 16,
-    color: c.text.secondary,
-    marginRight: 6,
-  },
-  input: {
-    flex: 1,
-    fontSize: 16,
-    color: c.text.primary,
-    paddingVertical: 10,
-  },
-  inputHint: {
-    fontSize: 11,
-    color: c.text.muted,
-  },
-  inputWarnRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 4,
-  },
-  inputWarnText: {
-    flex: 1,
-    fontSize: 11,
-    color: c.state.warningSurfaceText,
-    lineHeight: 15,
-  },
-
-  // --- HRA exemption helper ---
-  hraWrap: { gap: spacing.sm },
-  hraCard: {
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
-    padding: spacing.md,
-    gap: spacing.md,
-  },
-  hraSub: { fontSize: 12, color: c.text.secondary, lineHeight: 17 },
-  hraChipSub: { fontSize: 9, color: c.text.muted, marginTop: 2, paddingHorizontal: 4 },
+  // --- HRA exemption helper result ---
   hraResult: {
-    borderRadius: radii.md,
-    borderWidth: 1.5,
-    borderColor: c.accent.income,
+    borderRadius: 14,
     backgroundColor: c.state.successSurface,
     padding: spacing.md,
     gap: 6,
   },
   hraResultLabel: {
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: 11.5,
+    fontWeight: '700',
     color: c.state.successSurfaceText,
     textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    letterSpacing: 1,
   },
   hraMetricsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   hraMetricTile: {
@@ -1401,247 +1179,103 @@ const makeStyles = (c) => ({
     flexBasis: '30%',
     minWidth: 92,
     padding: spacing.sm,
-    borderRadius: radii.sm,
+    borderRadius: 12,
     backgroundColor: c.bg.surface,
     borderWidth: 1,
     borderColor: c.border.subtle,
     gap: 2,
   },
-  hraMetricTileApplies: {
-    borderColor: c.accent.income,
-    backgroundColor: withAlpha(c.accent.income, 0.1),
-  },
-  hraMetricLabel: { fontSize: 10, color: c.text.secondary, fontWeight: '700', lineHeight: 13 },
+  hraMetricTileApplies: { borderColor: c.accent.income },
+  hraMetricLabel: { fontSize: 11, color: c.text.secondary, fontWeight: '600', lineHeight: 14 },
   hraMetricValue: { fontSize: 13, color: c.text.primary, fontWeight: '800', fontVariant: ['tabular-nums'] },
   hraMetricValueApplies: { color: c.state.successSurfaceText },
   hraMetricBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 1 },
-  hraMetricBadgeText: { fontSize: 9, fontWeight: '800', color: c.state.successSurfaceText, textTransform: 'uppercase', letterSpacing: 0.3 },
+  hraMetricBadgeText: { fontSize: 10, fontWeight: '700', color: c.state.successSurfaceText },
   hraRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   hraDivider: { height: 1, backgroundColor: c.border.strong, marginVertical: 2 },
-  hraExemptLabel: { fontSize: 13, fontWeight: '800', color: c.text.primary },
-  hraExemptValue: { fontSize: 18, fontWeight: '900', color: c.state.successSurfaceText, fontVariant: ['tabular-nums'] },
-  hraNote: { fontSize: 11, color: c.text.secondary, lineHeight: 15 },
+  hraExemptLabel: { fontSize: 14, fontWeight: '700', color: c.text.primary },
+  hraExemptValue: { fontSize: 18, fontWeight: '800', color: c.state.successSurfaceText, fontVariant: ['tabular-nums'] },
   hraApply: {
     marginTop: 4,
-    paddingVertical: 11,
-    borderRadius: radii.md,
+    minHeight: 46,
+    borderRadius: 14,
     alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: c.accent.primary,
   },
   hraApplyDisabled: { backgroundColor: withAlpha(c.accent.primary, 0.35) },
-  hraApplyText: { fontSize: 13, fontWeight: '800', color: c.text.inverse },
-
-  compareGrid: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    flexWrap: 'wrap',
-  },
-  regimeCard: {
-    flexBasis: '48%',
-    flexGrow: 1,
-    padding: spacing.md,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: c.border.subtle,
-    backgroundColor: c.bg.surface,
-    gap: 6,
-  },
-  regimeCardWinner: {
-    borderColor: c.accent.income,
-    borderWidth: 2,
-    backgroundColor: c.state.successSurface,
-  },
-  regimeHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  regimeLabel: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: c.text.secondary,
-    letterSpacing: 0.5,
-    textTransform: 'uppercase',
-  },
-  regimeTaxValue: {
-    fontSize: 24,
-    fontWeight: '900',
-    marginTop: 2,
-    letterSpacing: -0.4,
-  },
-  regimeTaxSub: {
-    fontSize: 10,
-    color: c.text.muted,
-    marginTop: -2,
-  },
-  regimeGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginTop: spacing.sm,
-    gap: 6,
-  },
-  metaCell: { flexBasis: '48%', flexGrow: 1 },
-  metaLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: c.text.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-  },
-  metaValue: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.primary,
-  },
-  metaValueHighlight: { color: c.accent.income },
-  regimeNoteRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
-  regimeNote: {
-    fontSize: 11,
-    color: c.text.secondary,
-    flexShrink: 1,
-  },
-
-  // Breakdown table
-  tableRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 5,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.subtle,
-  },
-  tableRowAlt: { backgroundColor: c.bg.surfaceAlt },
-  tableHeader: {
-    borderBottomWidth: 1,
-    borderBottomColor: c.border.strong,
-  },
-  tableCell: {
-    fontSize: 12,
-    color: c.text.primary,
-  },
-  tableCellSlab: { flex: 3, fontWeight: '600' },
-  tableCellRate: { flex: 1, textAlign: 'center' },
-  tableCellAmt:  { flex: 2, textAlign: 'right' },
-  tableCellTax:  { flex: 2, textAlign: 'right', fontWeight: '700' },
-  tableCellSummary: { flex: 6, fontWeight: '600', color: c.text.secondary },
-  tableEmpty: {
-    fontSize: 12,
-    color: c.text.muted,
-    fontStyle: 'italic',
-    padding: spacing.sm,
-  },
-  summaryLine: {
-    height: 1,
-    backgroundColor: c.border.strong,
-    marginVertical: spacing.xs,
-  },
-
-  footer: {
-    fontSize: 11,
-    color: c.text.muted,
-    marginTop: spacing.md,
-    lineHeight: 16,
-  },
+  hraApplyText: { fontSize: 14, fontWeight: '800', color: c.text.inverse },
 
   // --- Auto-fill dialog (Modal) ---
   modalScrim: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: spacing.xl,
+    backgroundColor: c.bg.scrim,
+    justifyContent: 'flex-end',
   },
+  modalHandle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: c.border.subtle },
   modalCard: {
     width: '100%',
-    maxWidth: 460,
+    maxWidth: 620,
+    alignSelf: 'center',
     backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.xl,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 34,
     gap: spacing.md,
     // Slight lift so it doesn't feel flat on top of the scrim.
     ...(Platform.OS === 'ios'
       ? { boxShadow: [{ offsetX: 0, offsetY: 8, blurRadius: 16, color: 'rgba(0, 0, 0, 0.2)' }] }
       : { elevation: 8 }),
   },
-  modalTitle: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: c.text.primary,
-  },
-  modalSub: {
-    fontSize: 13,
-    color: c.text.secondary,
-    lineHeight: 18,
-  },
+  modalTitle: { fontSize: 22, fontWeight: '800', letterSpacing: -0.4, color: c.text.primary },
+  modalSub: { fontSize: 13, color: c.text.secondary, lineHeight: 18 },
   modalOption: {
     flexDirection: 'row',
-    gap: spacing.md,
-    padding: spacing.md,
-    borderRadius: radii.md,
-    borderWidth: 1.5,
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    borderWidth: 1,
     borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
+    backgroundColor: c.bg.surface,
     alignItems: 'center',
   },
   modalOptionIcon: {
     width: 40,
     height: 40,
-    borderRadius: 20,
-    backgroundColor: withAlpha(c.accent.primary, 0.14),
+    borderRadius: 13,
+    backgroundColor: withAlpha(c.accent.primary, 0.12),
     alignItems: 'center',
     justifyContent: 'center',
   },
-  modalOptionTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.primary,
-  },
-  modalOptionSub: {
-    fontSize: 11,
-    color: c.text.muted,
-    marginTop: 2,
-    lineHeight: 15,
-  },
-  modalCancel: {
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.lg,
-  },
-  modalCancelText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: c.text.secondary,
-  },
+  modalOptionTitle: { fontSize: 14, fontWeight: '600', color: c.text.primary },
+  modalOptionSub: { fontSize: 12.5, color: c.text.secondary, marginTop: 2, lineHeight: 17 },
+  modalCancel: { paddingVertical: spacing.sm, paddingHorizontal: spacing.lg, alignItems: 'center' },
+  modalCancelText: { fontSize: 13, fontWeight: '700', color: c.text.secondary },
 
   // --- Upload PDF button (Payslip mode) ---
   uploadPdfBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
-    padding: spacing.md,
-    borderRadius: radii.md,
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    backgroundColor: c.bg.surfaceAlt,
+    backgroundColor: c.bg.surface,
   },
-  uploadPdfBtnBusy: {
-    opacity: 0.7,
-  },
+  uploadPdfBtnBusy: { opacity: 0.7 },
   uploadPdfBtnIcon: {
     width: 40,
     height: 40,
-    borderRadius: 12,
-    backgroundColor: withAlpha(c.accent.primary, 0.14),
+    borderRadius: 13,
+    backgroundColor: withAlpha(c.accent.primary, 0.12),
     alignItems: 'center',
     justifyContent: 'center',
   },
-  uploadPdfBtnText: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: c.text.primary,
-  },
-  uploadPdfBtnSub: {
-    fontSize: 11,
-    color: c.text.secondary,
-    marginTop: 2,
-    lineHeight: 15,
-  },
+  uploadPdfBtnText: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  uploadPdfBtnSub: { fontSize: 12.5, color: c.text.secondary, marginTop: 2, lineHeight: 17 },
 });

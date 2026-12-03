@@ -23,24 +23,53 @@ import {
 import { blockWrites, readStoredJson, writeStored } from '../lib/safeStorage';
 
 import { STORAGE_KEYS } from '../constants';
+import { useNetWorth } from './NetWorthContext';
+import { goalCountMode, goalSetAsideByAccount, migrateGoalAccountLinks, removeGoalEntryBalanced } from '../lib/goals';
 import { prefixedId } from '../lib/ids';
 
 const GoalsContext = createContext(null);
 
+function normalizeEntries(entries) {
+  if (!Array.isArray(entries)) return [];
+  return entries
+    .filter((e) => (e?.type === 'add' || e?.type === 'take')
+      && Number(e.amount) > 0
+      && Number.isFinite(Date.parse(e.date)))
+    .map((e) => ({
+      id: e.id ?? prefixedId('gent'),
+      type: e.type,
+      amount: Number(e.amount),
+      accountId: e.accountId ?? null,
+      date: e.date,
+      ...(e.note ? { note: String(e.note) } : {}),
+    }));
+}
+
 function normalize(g) {
   const target = Number(g.targetAmount);
+  const kind = g.kind === 'spend_cap' ? 'spend_cap' : 'save';
+  // Pin the count mode once, so a goal made before modes existed keeps
+  // counting its linked accounts (see goalCountMode).
+  const countMode = kind === 'save' ? goalCountMode({ ...g, kind }) : undefined;
   return {
     id:                g.id ?? prefixedId('goal'),
     name:              (g.name ?? '').trim(),
     emoji:             g.emoji ?? '🎯',
-    kind:              g.kind === 'spend_cap' ? 'spend_cap' : 'save',
+    icon:              g.icon ?? null,
+    kind,
     targetAmount:      Number.isFinite(target) && target > 0 ? target : 0,
     deadline:          g.deadline ?? null,
     linkedAssetIds:    Array.isArray(g.linkedAssetIds)    ? g.linkedAssetIds    : [],
+    linkedAccountIds:  Array.isArray(g.linkedAccountIds)  ? g.linkedAccountIds  : [],
     linkedCategoryIds: Array.isArray(g.linkedCategoryIds) ? g.linkedCategoryIds : [],
     startDate:         g.startDate ?? null,
     createdAt:         g.createdAt ?? new Date().toISOString(),
     active:            g.active !== false,
+    ...(kind === 'save' ? {
+      countMode,
+      allowExtra: countMode === 'linked' ? g.allowExtra === true : false,
+      entries: normalizeEntries(g.entries),
+    } : {}),
   };
 }
 
@@ -71,6 +100,20 @@ export function GoalsProvider({ children }) {
       }
     })();
   }, []);
+
+  // Goals saved before linkedAccountIds pointed at an account's Net Worth
+  // mirror asset, which the sync replaces (new id) after a negative balance.
+  // Move those links to the account itself. Runs again after a restore; a
+  // no-op once every goal is migrated. Links whose mirror is already gone
+  // cannot be traced back to an account and stay as they are.
+  const { assets: netWorthAssets, ready: netWorthReady } = useNetWorth();
+  useEffect(() => {
+    if (!ready || !netWorthReady) return;
+    setGoals((prev) => {
+      const next = prev.map((g) => migrateGoalAccountLinks(g, netWorthAssets));
+      return next.some((g, i) => g !== prev[i]) ? next : prev;
+    });
+  }, [ready, netWorthReady, netWorthAssets]);
 
   useEffect(() => {
     if (!ready) return;
@@ -109,6 +152,40 @@ export function GoalsProvider({ children }) {
     });
   }, []);
 
+  // Money added to / taken out of a goal. It never moves between accounts:
+  // the account keeps its balance and this money is set aside within it.
+  // Returns the saved entry (for undo) or null.
+  const addGoalEntry = useCallback((goalId, { type, amount, accountId, date, note }) => {
+    const [entry] = normalizeEntries([{
+      type, amount, accountId, note, date: date ?? new Date().toISOString(),
+    }]);
+    if (!entry) return null;
+    setGoals((prev) => prev.map((g) => (g.id === goalId ? { ...g, entries: [...(g.entries ?? []), entry] } : g)));
+    return entry;
+  }, []);
+
+  // Removing an add also trims take-outs it paid for (lib/goals.js).
+  const removeGoalEntry = useCallback((goalId, entryId) => {
+    setGoals((prev) => prev.map((g) => (g.id === goalId
+      ? { ...g, entries: removeGoalEntryBalanced(g.entries ?? [], entryId).entries }
+      : g)));
+  }, []);
+
+  // Goal done: free every amount it holds (one take-out per account) and
+  // archive it. Returns the take-out entries.
+  const releaseGoal = useCallback((goalId, note = 'Goal done') => {
+    const goal = goalsRef.current.find((g) => g.id === goalId);
+    if (!goal) return [];
+    const date = new Date().toISOString();
+    const takes = normalizeEntries([...goalSetAsideByAccount(goal)].map(([accountId, amount]) => ({
+      type: 'take', amount, accountId, date, note,
+    })));
+    setGoals((prev) => prev.map((g) => (g.id === goalId
+      ? { ...g, active: false, entries: [...(g.entries ?? []), ...takes] }
+      : g)));
+    return takes;
+  }, []);
+
   const setGoalActive = useCallback((id, active) => {
     setGoals((prev) =>
       prev.map((g) => (g.id === id ? { ...g, active } : g)),
@@ -130,9 +207,13 @@ export function GoalsProvider({ children }) {
       deleteGoal,
       restoreGoal,
       setGoalActive,
+      addGoalEntry,
+      removeGoalEntry,
+      releaseGoal,
       restoreState,
     }),
-    [ready, goals, addGoal, updateGoal, deleteGoal, restoreGoal, setGoalActive, restoreState],
+    [ready, goals, addGoal, updateGoal, deleteGoal, restoreGoal, setGoalActive,
+      addGoalEntry, removeGoalEntry, releaseGoal, restoreState],
   );
 
   return (

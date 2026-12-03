@@ -11,8 +11,13 @@ import {
 } from 'react-native';
 
 import AppIcon from './AppIcon';
+import CategoryIcon from './CategoryIcon';
+import { subCategoryIconSource } from '../lib/categoryIcons';
 import QuickAddPickerItem from './QuickAddPickerItem';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { radii } from '../lib/theme';
+import { useSheetPadding } from '../hooks/useSheetPadding';
+import KeyboardSafeView from './KeyboardSafeView';
 
 // Compact category + sub-category picker for the transaction form.
 //
@@ -40,9 +45,11 @@ import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
 //   justLabel        (categoryLabel) => text of the "no sub-category" row
 //   preferredCategoryIds / preferredSubIds
 //                    ids to show first in the quick rows (e.g. insurance ones)
+//   quickLayout      'tiles' -> three category tiles and All, no summary row
 
 const QUICK_CATEGORIES = 6;
 const QUICK_SUBS = 6;
+const QUICK_TILES = 3;
 const MAX_RESULTS = 40;
 
 // `preferred` ids come first, in the order given; the rest follow by how often
@@ -77,8 +84,10 @@ export default function CategoryPicker({
   justLabel = (name) => `Just ${name}`,
   preferredCategoryIds = [],
   preferredSubIds = [],
+  quickLayout = 'chips',
 }) {
   const styles = useThemedStyles(makeStyles);
+  const sheetPad = useSheetPadding(20);
   const themeColors = useThemeColors();
   const [open, setOpen] = useState(false);
   const [drillId, setDrillId] = useState(null);
@@ -170,26 +179,34 @@ export default function CategoryPicker({
   const summary = overallSelected && overall
     ? `${overall.emoji} ${overall.label}`
     : selectedCategory
-    ? `${selectedCategory.emoji} ${selectedCategory.label}${selectedSub ? ` › ${selectedSub.label}` : ''}`
+    ? `${selectedCategory.label}${selectedSub ? ` › ${selectedSub.label}` : ''}`
     : 'Choose category';
 
-  const chip = (key, label, selected, onPress, a11y) => (
+  const selectedInk = themeColors.accent.primary;
+  const usesTiles = quickLayout === 'tiles' && showQuick;
+  // Mockup layouts: no summary row, All sits with the quick choices.
+  const compactChips = quickLayout === 'chips-all' && showQuick;
+  const compact = usesTiles || compactChips;
+  // The selected category always keeps a tile.
+  const tileCategories = quickCategories.slice(0, QUICK_TILES);
+  const chip = (key, label, selected, onPress, a11y, category) => (
     <TouchableOpacity
       key={key}
       onPress={onPress}
-      style={[styles.chip, selected && { backgroundColor: accentColor, borderColor: accentColor }]}
+      style={[styles.chip, selected && styles.chipSelected]}
       activeOpacity={0.7}
       accessibilityRole="button"
       accessibilityState={{ selected }}
       accessibilityLabel={a11y ?? label}
     >
+      {category ? <CategoryIcon category={category} size={14} bare color={selected ? selectedInk : undefined} /> : null}
       <Text style={[styles.chipText, selected && styles.chipTextSelected]} numberOfLines={1}>
         {label}
       </Text>
     </TouchableOpacity>
   );
 
-  const rowFor = (key, emoji, label, trailing, selected, onPress, hint) => (
+  const rowFor = (key, glyph, label, trailing, selected, onPress, hint) => (
     <TouchableOpacity
       key={key}
       style={styles.listRow}
@@ -198,7 +215,7 @@ export default function CategoryPicker({
       accessibilityRole="button"
       accessibilityState={{ selected }}
     >
-      <Text style={styles.listEmoji}>{emoji}</Text>
+      <View style={styles.listGlyph}>{glyph}</View>
       <View style={styles.listCopy}>
         <Text style={[styles.listLabel, selected && { color: accentColor }]} numberOfLines={1}>{label}</Text>
         {hint ? <Text style={styles.listHint} numberOfLines={1}>{hint}</Text> : null}
@@ -208,7 +225,7 @@ export default function CategoryPicker({
   );
 
   // Small card used for categories and sub-categories in the sheet.
-  const tileFor = (key, emoji, text, selected, onPress, a11y) => (
+  const tileFor = (key, glyph, text, selected, onPress, a11y) => (
     <TouchableOpacity
       key={key}
       style={[styles.tile, selected && { borderColor: accentColor, backgroundColor: accentColor + '16' }]}
@@ -218,7 +235,7 @@ export default function CategoryPicker({
       accessibilityState={{ selected }}
       accessibilityLabel={a11y ?? text}
     >
-      <Text style={styles.tileEmoji}>{emoji}</Text>
+      {glyph}
       <Text style={[styles.tileLabel, selected && { color: accentColor }]} numberOfLines={2}>{text}</Text>
     </TouchableOpacity>
   );
@@ -228,12 +245,15 @@ export default function CategoryPicker({
       {label ? (
         <View style={styles.labelRow}>
           <Text style={styles.label}>{label}</Text>
-          <TouchableOpacity onPress={() => openSheet(null)} hitSlop={8} accessibilityRole="button" accessibilityLabel="See all categories">
-            <Text style={[styles.link, { color: accentColor }]}>All ›</Text>
-          </TouchableOpacity>
+          {compact ? null : (
+            <TouchableOpacity onPress={() => openSheet(null)} hitSlop={8} accessibilityRole="button" accessibilityLabel="See all categories">
+              <Text style={[styles.link, { color: accentColor }]}>All ›</Text>
+            </TouchableOpacity>
+          )}
         </View>
       ) : null}
 
+      {compact ? null : (
       <TouchableOpacity
         style={[styles.summary, !label && { marginTop: 0 }]}
         onPress={() => openSheet(!overallSelected && selectedCategory && subCategories.length > 0 ? selectedCategory.id : null)}
@@ -241,6 +261,7 @@ export default function CategoryPicker({
         accessibilityRole="button"
         accessibilityLabel={`Category: ${summary}. Tap to change`}
       >
+        {selectedCategory && !overallSelected ? <CategoryIcon category={selectedCategory} size={18} bare /> : null}
         <Text
           style={[styles.summaryText, !selectedCategory && { color: themeColors.text.muted }]}
           numberOfLines={1}
@@ -249,11 +270,47 @@ export default function CategoryPicker({
         </Text>
         <AppIcon name="chevron-right" size={16} color={themeColors.text.muted} strokeWidth={2} />
       </TouchableOpacity>
+      )}
 
-      {showQuick ? (
+      {usesTiles ? (
+        <View style={styles.quickTiles}>
+          {tileCategories.map((c) => {
+            const selected = c.id === categoryId;
+            return (
+              <TouchableOpacity
+                key={c.id}
+                onPress={() => onSelectCategory(c.id)}
+                activeOpacity={0.7}
+                style={[styles.quickTile, selected && styles.quickTileSelected]}
+                accessibilityRole="radio"
+                accessibilityState={{ selected }}
+                accessibilityLabel={c.label}
+              >
+                <CategoryIcon category={c} size={36} />
+                <Text style={[styles.quickTileText, selected && styles.quickTileTextSelected]} numberOfLines={1}>{c.label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+          <TouchableOpacity
+            onPress={() => openSheet(null)}
+            activeOpacity={0.7}
+            style={styles.quickTile}
+            accessibilityRole="button"
+            accessibilityLabel="See all categories"
+          >
+            <View style={styles.quickTileMore}>
+              <AppIcon name="more-horizontal" size={20} color={themeColors.text.secondary} />
+            </View>
+            <Text style={styles.quickTileText} numberOfLines={1}>All</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {showQuick && !usesTiles ? (
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow} keyboardShouldPersistTaps="handled">
         {overall ? chip('__overall', `${overall.emoji} ${overall.label}`, overallSelected, () => onSelectOverall?.(), overall.label) : null}
-        {quickCategories.map((c) => chip(c.id, `${c.emoji} ${c.label}`, c.id === categoryId, () => onSelectCategory(c.id), c.label))}
+        {quickCategories.map((c) => chip(c.id, c.label, c.id === categoryId, () => onSelectCategory(c.id), c.label, compactChips ? undefined : c))}
+        {compactChips ? chip('__all', 'All', false, () => openSheet(null), 'See all categories') : null}
       </ScrollView>
       ) : null}
 
@@ -263,19 +320,20 @@ export default function CategoryPicker({
             <Text style={styles.label}>Sub-category (optional)</Text>
             {subCategories.length > quickSubs.length ? (
               <TouchableOpacity onPress={() => openSheet(selectedCategory.id)} hitSlop={8} accessibilityRole="button" accessibilityLabel="See all sub-categories">
-                <Text style={[styles.link, { color: accentColor }]}>All {subCategories.length} ›</Text>
+                <Text style={[styles.link, { color: accentColor }]}>All</Text>
               </TouchableOpacity>
             ) : null}
           </View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow} keyboardShouldPersistTaps="handled">
-            {quickSubs.map((s) => chip(s.id, s.label, s.id === subCategoryId, () => onSelectSub(s.id === subCategoryId ? null : s.id)))}
+            {quickSubs.map((s) => chip(s.id, s.label, s.id === subCategoryId, () => onSelectSub(s.id === subCategoryId ? null : s.id), undefined, subCategoryIconSource(selectedCategory, s)))}
           </ScrollView>
         </>
       ) : null}
 
       <Modal visible={open} transparent animationType="slide" onRequestClose={closeSheet}>
+        <KeyboardSafeView withHeader={false}>
         <Pressable style={styles.backdrop} onPress={closeSheet}>
-          <Pressable style={styles.sheet} onPress={() => {}}>
+          <Pressable style={[styles.sheet, sheetPad]} onPress={() => {}}>
             <View style={styles.sheetHead}>
               {drillCategory && !results ? (
                 <TouchableOpacity onPress={() => setDrillId(null)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Back to categories">
@@ -283,7 +341,7 @@ export default function CategoryPicker({
                 </TouchableOpacity>
               ) : null}
               <Text style={styles.sheetTitle} numberOfLines={1}>
-                {drillCategory && !results ? `${drillCategory.emoji} ${drillCategory.label}` : 'Choose category'}
+                {drillCategory && !results ? drillCategory.label : 'Choose category'}
               </Text>
               <TouchableOpacity onPress={closeSheet} hitSlop={8} accessibilityRole="button" accessibilityLabel="Close">
                 <AppIcon name="x" size={20} color={themeColors.text.secondary} strokeWidth={2.2} />
@@ -309,17 +367,17 @@ export default function CategoryPicker({
                   <Text style={styles.empty}>No match for "{query.trim()}".</Text>
                 ) : (
                   results.map((r) => (r.kind === 'overall'
-                    ? rowFor('overall', overall.emoji, overall.label, null, overallSelected, () => { onSelectOverall?.(); closeSheet(); }, 'Not a category')
+                    ? rowFor('overall', <Text style={styles.listEmoji}>{overall.emoji}</Text>, overall.label, null, overallSelected, () => { onSelectOverall?.(); closeSheet(); }, 'Not a category')
                     : r.kind === 'category'
-                    ? rowFor(`c_${r.category.id}`, r.category.emoji, r.category.label, null, !overallSelected && r.category.id === categoryId && !subCategoryId, () => { onSelectCategory(r.category.id); closeSheet(); }, 'Category')
-                    : rowFor(`s_${r.sub.id}`, r.sub.emoji ?? r.category.emoji, r.sub.label, null, r.sub.id === subCategoryId, () => pickSub(r.category, r.sub), r.category.label)))
+                    ? rowFor(`c_${r.category.id}`, <CategoryIcon category={r.category} size={18} bare />, r.category.label, null, !overallSelected && r.category.id === categoryId && !subCategoryId, () => { onSelectCategory(r.category.id); closeSheet(); }, 'Category')
+                    : rowFor(`s_${r.sub.id}`, <CategoryIcon category={subCategoryIconSource(r.category, r.sub)} size={18} bare />, r.sub.label, null, r.sub.id === subCategoryId, () => pickSub(r.category, r.sub), r.category.label)))
                 )
               ) : drillCategory ? (
                 <>
                   <View style={styles.grid}>
                     {tileFor(
                       'just',
-                      drillCategory.emoji,
+                      <CategoryIcon category={drillCategory} size={36} />,
                       justLabel(drillCategory.label),
                       !overallSelected && drillCategory.id === categoryId && !subCategoryId,
                       () => {
@@ -330,7 +388,7 @@ export default function CategoryPicker({
                     )}
                     {(drillCategory.subCategories ?? []).map((sub) => tileFor(
                       sub.id,
-                      sub.emoji ?? '',
+                      <CategoryIcon category={subCategoryIconSource(drillCategory, sub)} size={36} />,
                       sub.label,
                       !overallSelected && drillCategory.id === categoryId && sub.id === subCategoryId,
                       () => pickSub(drillCategory, sub),
@@ -379,7 +437,7 @@ export default function CategoryPicker({
                           accessibilityState={{ selected }}
                           accessibilityLabel={c.label}
                         >
-                          <Text style={styles.tileEmoji}>{c.emoji}</Text>
+                          <CategoryIcon category={c} size={36} />
                           <Text style={[styles.tileLabel, selected && { color: accentColor }]} numberOfLines={2}>{c.label}</Text>
                         </TouchableOpacity>
                       );
@@ -399,6 +457,7 @@ export default function CategoryPicker({
             </ScrollView>
           </Pressable>
         </Pressable>
+        </KeyboardSafeView>
       </Modal>
     </>
   );
@@ -406,8 +465,8 @@ export default function CategoryPicker({
 
 const makeStyles = (c) => ({
   labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14, marginBottom: 6 },
-  label: { fontSize: 13, fontWeight: '700', color: c.text.secondary },
-  link: { fontSize: 12, fontWeight: '800' },
+  label: { fontSize: 12.5, fontWeight: '600', color: c.text.muted },
+  link: { fontSize: 13, fontWeight: '700' },
   summary: {
     minHeight: 44,
     paddingHorizontal: 12,
@@ -415,7 +474,7 @@ const makeStyles = (c) => ({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    borderRadius: 10,
+    borderRadius: 14,
     backgroundColor: c.bg.surface,
     borderWidth: 1,
     borderColor: c.border.subtle,
@@ -423,22 +482,56 @@ const makeStyles = (c) => ({
   summaryText: { flex: 1, fontSize: 14, fontWeight: '700', color: c.text.primary },
   quickRow: { gap: 8, paddingTop: 8, paddingRight: 8 },
   chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     maxWidth: 200,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 999,
+    borderRadius: radii.pill,
     borderWidth: 1,
     borderColor: c.border.subtle,
     backgroundColor: c.bg.surface,
   },
   chipText: { fontSize: 13, fontWeight: '600', color: c.text.primary },
-  chipTextSelected: { color: c.text.onHero },
-  backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
+  chipTextSelected: { fontWeight: '700', color: c.accent.primary },
+  chipSelected: { backgroundColor: c.accent.primarySoft, borderColor: c.accent.primary },
+  quickTiles: { flexDirection: 'row', gap: 8 },
+  quickTile: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 4,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
+  },
+  quickTileSelected: {
+    borderWidth: 2,
+    paddingVertical: 11,
+    paddingHorizontal: 3,
+    borderColor: c.accent.primary,
+    backgroundColor: c.accent.primarySoft,
+  },
+  quickTileText: { fontSize: 12.5, fontWeight: '600', color: c.text.secondary },
+  quickTileTextSelected: { fontWeight: '700', color: c.accent.primary },
+  quickTileMore: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: c.bg.surfaceAlt,
+  },
+  backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: c.bg.scrim },
   sheet: {
     maxHeight: '85%',
     backgroundColor: c.bg.surface,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     padding: 16,
     paddingBottom: Platform.OS === 'ios' ? 30 : 20,
   },
@@ -450,7 +543,7 @@ const makeStyles = (c) => ({
     gap: 8,
     paddingHorizontal: 12,
     minHeight: 42,
-    borderRadius: 10,
+    borderRadius: radii.md,
     backgroundColor: c.bg.surfaceAlt,
     borderWidth: 1,
     borderColor: c.border.subtle,
@@ -467,7 +560,7 @@ const makeStyles = (c) => ({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    borderRadius: 12,
+    borderRadius: radii.lg,
     borderWidth: 1,
     borderColor: c.border.subtle,
     backgroundColor: c.bg.surface,
@@ -482,7 +575,8 @@ const makeStyles = (c) => ({
     borderBottomWidth: 1,
     borderBottomColor: c.border.subtle,
   },
-  listEmoji: { width: 26, fontSize: 18, textAlign: 'center' },
+  listGlyph: { width: 26, alignItems: 'center' },
+  listEmoji: { fontSize: 18 },
   listCopy: { flex: 1, minWidth: 0 },
   listLabel: { fontSize: 15, fontWeight: '600', color: c.text.primary },
   listHint: { fontSize: 11, color: c.text.muted, marginTop: 1 },

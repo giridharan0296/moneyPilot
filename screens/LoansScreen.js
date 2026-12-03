@@ -23,9 +23,8 @@
 //   - swipe left → confirm + deleteLoan (removes mirror liability too)
 // ----------------------------------------------------------------------------
 
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   DeviceEventEmitter,
   ScrollView,
   Text,
@@ -36,20 +35,25 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 
 import { useLoans } from '../contexts/LoansContext';
-import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { useSettings } from '../contexts/SettingsContext';
+import { useTransactions } from '../contexts/TransactionsContext';
+import { computeDebtToIncome } from '../lib/debtToIncome';
+import { nextEmiDate } from '../lib/dueReminders';
+import { useTheme, useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { categoryTint } from '../lib/categoryIcons';
 import { useToast } from '../contexts/ToastContext';
 import AppButton from '../components/AppButton';
 import AppIcon from '../components/AppIcon';
 import SwipeableDeleteRow from '../components/SwipeableDeleteRow';
-import { EmptyState as VisualEmptyState, MetricTile, StatusBadge } from '../components/UiPrimitives';
+import { EmptyState as VisualEmptyState, StatusBadge } from '../components/UiPrimitives';
 import {
+  computePayAtEndDue,
   computePayoffPercent,
-  computePayoffProjection,
-  formatDate,
   getLoanCurrency,
 } from '../lib/loans';
 import { formatMoneyDisplay } from '../lib/currency';
-import { radii, spacing, elevation, moneyText } from '../lib/theme';
+import { radii, spacing, moneyText } from '../lib/theme';
+import { showDialog } from '../lib/dialog';
 
 // Loans are tracked to the paisa (see lib/loans.js), so amounts here always
 // show their exact decimals — formatMoneyDisplay's `exact` mode just drops a
@@ -58,10 +62,13 @@ function formatMoney(n) {
   return formatMoneyDisplay(n, getLoanCurrency(), { exact: true });
 }
 
-const GROUPS = [
-  { id: 'owed_by_me', title: 'I owe',       direction: 'owed_by_me',   emptyHint: 'Add a bank loan or money you borrowed from someone.' },
-  { id: 'owed_to_me', title: 'Owed to me',  direction: 'owed_to_me',   emptyHint: 'Add money you lent to a friend or family member.' },
+const PERSON_KINDS = new Set(['informal_borrow', 'informal_lend']);
+const isBankLoan = (loan) => loan.direction === 'owed_by_me' && Number(loan.emiAmount) > 0 && !PERSON_KINDS.has(loan.kind);
+const LOAN_SECTIONS = [
+  { id: 'bank', title: 'Bank loans', match: isBankLoan },
+  { id: 'people', title: 'Between people', match: (loan) => !isBankLoan(loan) },
 ];
+const DTI_LABELS = { watch: 'Watch', high: 'High', low: 'Healthy' };
 
 export default function LoansScreen({ navigation, embedded = false }) {
   const stackNavigation = useNavigation();
@@ -70,32 +77,21 @@ export default function LoansScreen({ navigation, embedded = false }) {
   const { loans, summary, deleteLoan } = useLoans();
   const { showToast } = useToast();
   const [showClosed, setShowClosed] = useState(false);
+  const { income } = useTransactions();
+  const { fxRates, baseCurrency } = useSettings();
+  const debt = useMemo(
+    () => computeDebtToIncome({ loans, income, fxRates, baseCurrency }),
+    [loans, income, fxRates, baseCurrency],
+  );
+  const dtiTone = debt?.level === 'high'
+    ? { background: themeColors.state.errorSurface, foreground: themeColors.state.errorText }
+    : debt?.level === 'watch'
+      ? { background: themeColors.state.warningSurface, foreground: themeColors.state.warningSurfaceText }
+      : { background: themeColors.state.successSurface, foreground: themeColors.state.successSurfaceText };
 
   const openLoan = (params) => {
     stackNavigation.navigate('LoanDetail', params);
   };
-
-  useLayoutEffect(() => {
-    if (embedded || !navigation?.setOptions) return;
-    navigation.setOptions({
-      headerRight: () => (
-        <TouchableOpacity
-          onPress={() => openLoan({ mode: 'new' })}
-          hitSlop={12}
-          style={{ paddingHorizontal: 8 }}
-          accessibilityRole="button"
-          accessibilityLabel="Add loan"
-        >
-          <AppIcon
-            name="plus"
-            size={22}
-            color={themeColors.text.primary}
-            strokeWidth={2.4}
-          />
-        </TouchableOpacity>
-      ),
-    });
-  }, [embedded, navigation, themeColors.text.primary]);
 
   useEffect(() => {
     if (!embedded) return undefined;
@@ -114,19 +110,8 @@ export default function LoansScreen({ navigation, embedded = false }) {
     [loans, showClosed],
   );
 
-  const grouped = useMemo(() => {
-    const g = { owed_by_me: [], owed_to_me: [] };
-    for (const l of visibleLoans) {
-      (g[l.direction] ??= []).push(l);
-    }
-    for (const k of Object.keys(g)) {
-      g[k].sort((a, b) => b.currentOutstanding - a.currentOutstanding);
-    }
-    return g;
-  }, [visibleLoans]);
-
   const handleDelete = (loan) => {
-    Alert.alert(
+    showDialog(
       `Delete "${loan.name}"?`,
       'This removes the loan, all its events, and the linked liability in Net Worth. EMIs, interest and the loan credit already booked stay in your accounts and reports as ordinary entries, unless you also delete those. This cannot be undone.',
       [
@@ -161,25 +146,36 @@ export default function LoansScreen({ navigation, embedded = false }) {
   return (
     <Root style={styles.screen}>
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-        {/* Hero */}
-        <View style={styles.hero}>
-          <View style={styles.heroTitleRow}>
-            <AppIcon name="landmark" size={22} color={themeColors.accent.expense} strokeWidth={2.1} />
-            <Text style={styles.heroTitle}>Loans</Text>
+        {loans.length > 0 ? (
+          <View style={styles.tiles}>
+            <View style={styles.tile}>
+              <Text style={styles.tileLabel}>You owe</Text>
+              <Text style={[styles.tileValue, { color: themeColors.accent.expense }]} numberOfLines={1} adjustsFontSizeToFit>{formatMoney(summary.owedByMe)}</Text>
+            </View>
+            <View style={styles.tile}>
+              <Text style={styles.tileLabel}>Owed to you</Text>
+              <Text style={[styles.tileValue, { color: themeColors.accent.income }]} numberOfLines={1} adjustsFontSizeToFit>{formatMoney(summary.owedToMe)}</Text>
+            </View>
           </View>
-          <View style={styles.heroRow}>
-            <MetricTile label="You owe" value={formatMoney(summary.owedByMe)} icon="upload" tint={themeColors.accent.expense} />
-            <MetricTile label="Owed to you" value={formatMoney(summary.owedToMe)} icon="download" tint={themeColors.accent.income} />
+        ) : null}
+
+        {debt ? (
+          <View style={styles.dtiCard}>
+            <View style={styles.flexCopy}>
+              <Text style={styles.dtiTitle}>{formatMoney(debt.emi)} in EMIs a month</Text>
+              <Text style={styles.dtiDetail}>{Math.round(debt.pct)}% of your average income</Text>
+            </View>
+            <View style={[styles.dtiPill, { backgroundColor: dtiTone.background }]}>
+              <Text style={[styles.dtiPillText, { color: dtiTone.foreground }]}>{DTI_LABELS[debt.level] ?? debt.level}</Text>
+            </View>
           </View>
-          <Text style={styles.heroFootnote}>
-            {summary.active} active · {summary.closed} closed. Bank EMIs and person-to-person IOUs both live here. Use Transfer only for cash between your own accounts.
-          </Text>
-        </View>
+        ) : null}
 
         {loans.length === 0 && (
           <VisualEmptyState
             hero
-            icon="landmark"
+            illustration="loan"
+            icon="loan"
             title="No loans tracked yet"
             body={`HDFC home loan → Bank / EMI. ${formatMoney(5000)} to Rahul → Person. Balance and payments stay here.`}
             actionLabel="Add first loan"
@@ -188,18 +184,12 @@ export default function LoansScreen({ navigation, embedded = false }) {
           />
         )}
 
-        {GROUPS.map((group) => {
-          const items = grouped[group.direction] ?? [];
+        {LOAN_SECTIONS.map((section) => {
+          const items = visibleLoans.filter(section.match).sort((a, b) => b.currentOutstanding - a.currentOutstanding);
           if (items.length === 0) return null;
-          const total = items.reduce((s, l) => s + l.currentOutstanding, 0);
           return (
-            <View key={group.id} style={styles.group}>
-              <View style={styles.groupHeaderRow}>
-                <Text style={styles.groupTitle}>
-                  {group.title.toUpperCase()} ({items.length})
-                </Text>
-                <Text style={styles.groupTotal}>{formatMoney(total)}</Text>
-              </View>
+            <View key={section.id} style={styles.group}>
+              <Text style={styles.groupTitle}>{section.title.toUpperCase()}</Text>
               {items.map((l) => (
                 <LoanRow
                   key={l.id}
@@ -225,27 +215,55 @@ export default function LoansScreen({ navigation, embedded = false }) {
           />
         )}
 
-        <Text style={styles.footer}>
-          Tap a row to open it · swipe left to delete. Use Transfer only to shift
-          cash between your own accounts. Payments against a loan are logged
-          here and update Net Worth automatically.
-        </Text>
       </ScrollView>
+      {!embedded ? (
+        <TouchableOpacity
+          onPress={() => openLoan({ mode: 'new' })}
+          activeOpacity={0.85}
+          style={styles.fab}
+          accessibilityRole="button"
+          accessibilityLabel="Add loan"
+        >
+          <AppIcon name="plus" size={26} color={themeColors.text.inverse} strokeWidth={2.6} />
+        </TouchableOpacity>
+      ) : null}
     </Root>
   );
 }
 
 function LoanRow({ loan, onPress, onDelete }) {
   const styles = useThemedStyles(makeStyles);
+  const { colors: c, isDark } = useTheme();
   const { kindIcon, kindColor, kindLabel } = useLoans();
   const pct = computePayoffPercent(loan);
-  const { remainingMonths, projectedClosureDate } = computePayoffProjection(loan);
+  const hasSchedule = Number(loan.emiAmount) > 0;
+  const nextDue = hasSchedule ? nextEmiDate(loan, new Date()) : null;
+  const rate = Number(loan.ratePct);
+  const interestOnly = loan.method === 'interest_only';
+  // Pay at the end: nothing monthly; show what closing it takes and when.
+  const atEnd = loan.method === 'pay_at_end';
+  const open = loan.status !== 'closed';
+  const due = atEnd && open ? computePayAtEndDue(loan) : null;
+  const repayBy = atEnd && loan.repayByDate ? new Date(loan.repayByDate) : null;
+  const subtitle = atEnd
+    ? [
+      loan.lenderName || kindLabel(loan.kind, loan.kindLabel),
+      'Pay at the end',
+      rate > 0 ? `${Math.round(rate * 100) / 100}% a year` : null,
+    ].filter(Boolean).join(' · ')
+    : hasSchedule
+    ? [
+      loan.lenderName || kindLabel(loan.kind, loan.kindLabel),
+      interestOnly ? 'Interest only' : null,
+      rate > 0 ? `${Math.round(rate * 100) / 100}% a year` : null,
+    ].filter(Boolean).join(' · ')
+    : `${loan.direction === 'owed_to_me' ? 'You lent this' : 'You borrowed this'}${loan.lenderName ? ` · ${loan.lenderName}` : ''}`;
 
-  const barColor = loan.status === 'closed' ? '#9ca3af' : '#059669';
+  const barColor = loan.status === 'closed' ? c.text.muted : c.accent.income;
   // Each loan kind carries its own color (lib/loans.js LOAN_KINDS) — reuse
   // it here so "Home Loan" / "Car Loan" / "Money Lent" etc. read apart at a
   // glance instead of every row showing the same red.
-  const kindTint = kindColor(loan.kind);
+  const kindTint = categoryTint(kindColor(loan.kind), isDark);
   return (
     <SwipeableDeleteRow
       onPress={onPress}
@@ -254,46 +272,46 @@ function LoanRow({ loan, onPress, onDelete }) {
       wrapStyle={{ marginBottom: spacing.sm }}
       contentStyle={[styles.row, loan.status === 'closed' && { opacity: 0.6 }]}
     >
-      <View style={[styles.rowEmoji, { backgroundColor: kindTint + '1a' }]}>
-        <AppIcon
-          name={kindIcon(loan.kind)}
-          size={18}
-          color={kindTint}
-          strokeWidth={2}
-        />
-      </View>
-      <View style={styles.rowMiddle}>
-        <View style={styles.rowTopLine}>
-          <Text style={styles.rowName} numberOfLines={1}>{loan.name}</Text>
-          {loan.status === 'closed' && (
-            <StatusBadge status="closed" />
-          )}
+      <View style={styles.rowInner}>
+        <View style={styles.rowTop}>
+          <View style={[styles.rowTile, { backgroundColor: kindTint.background }]}>
+            <AppIcon name={kindIcon(loan.kind)} size={20} color={kindTint.foreground} />
+          </View>
+          <View style={styles.flexCopy}>
+            <View style={styles.rowTopLine}>
+              <Text style={styles.rowName} numberOfLines={1}>{loan.name}</Text>
+              {loan.status === 'closed' && <StatusBadge status="closed" />}
+            </View>
+            <Text style={styles.rowSubtitle} numberOfLines={1}>{subtitle}</Text>
+          </View>
+          <Text style={styles.rowAmount}>{formatMoney(due ? due.total : loan.currentOutstanding)}</Text>
         </View>
-        <Text style={styles.rowSubtitle} numberOfLines={1}>
-          {kindLabel(loan.kind, loan.kindLabel)}
-          {loan.lenderName ? `  ·  ${loan.lenderName}` : ''}
-        </Text>
-
-        {/* Progress bar */}
-        <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: `${pct}%`, backgroundColor: barColor }]} />
-        </View>
-        <View style={styles.rowMetaRow}>
-          <Text style={styles.rowMetaText}>
-            {formatMoney(loan.currentOutstanding)} outstanding
-            {loan.status !== 'closed' && remainingMonths != null && remainingMonths > 0 && (
-              <>
-                {' · '}
-              {remainingMonths} mo{remainingMonths === 1 ? '' : 's'} left
-              {projectedClosureDate ? ` (~${formatDate(projectedClosureDate.toISOString())})` : ''}
-              </>
-            )}
-          </Text>
-        </View>
-      </View>
-      <View style={styles.rowAmountBlock}>
-        <Text style={styles.rowAmount}>{formatMoney(loan.principal)}</Text>
-        <Text style={styles.rowAmountSub}>Principal</Text>
+        {atEnd && open ? (
+          <View style={styles.rowFoot}>
+            <Text style={styles.rowMetaText}>
+              Interest so far <Text style={styles.rowMetaStrong}>{formatMoney(due.interest)}</Text>
+            </Text>
+            {repayBy ? (
+              <Text style={styles.rowMetaText}>
+                Pay back by <Text style={styles.rowMetaStrong}>{repayBy.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</Text>
+              </Text>
+            ) : null}
+          </View>
+        ) : hasSchedule ? (
+          <>
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${pct}%`, backgroundColor: barColor }]} />
+            </View>
+            <View style={styles.rowFoot}>
+              <Text style={styles.rowMetaText}>{Math.round(pct)}% repaid</Text>
+              {nextDue && loan.status !== 'closed' ? (
+                <Text style={styles.rowMetaText}>
+                  {interestOnly ? 'Interest' : 'Next EMI'} <Text style={styles.rowMetaStrong}>{formatMoney(loan.emiAmount)}</Text> on {nextDue.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
+                </Text>
+              ) : null}
+            </View>
+          </>
+        ) : null}
       </View>
     </SwipeableDeleteRow>
   );
@@ -301,84 +319,63 @@ function LoanRow({ loan, onPress, onDelete }) {
 
 const makeStyles = (c) => ({
   screen: { flex: 1, backgroundColor: c.bg.canvas },
-  container: { padding: spacing.lg, paddingBottom: 40 },
+  container: { padding: spacing.lg, paddingTop: spacing.xs, paddingBottom: 96 },
+  flexCopy: { flex: 1, minWidth: 0 },
 
-  hero: {
-    backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.xl,
-    marginBottom: spacing.xl,
+  tiles: { flexDirection: 'row', gap: 10, marginBottom: spacing.md },
+  tile: { flex: 1, minWidth: 0, backgroundColor: c.bg.surface, borderRadius: 16, borderWidth: 1, borderColor: c.border.subtle, paddingVertical: 12, paddingHorizontal: 14 },
+  tileLabel: { fontSize: 12.5, color: c.text.secondary },
+  tileValue: { ...moneyText.tile, fontWeight: '800', marginTop: 2 },
+  dtiCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    marginBottom: spacing.lg,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: c.border.subtle,
+    backgroundColor: c.bg.surface,
   },
-  heroTitleRow: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    marginBottom: spacing.md,
-  },
-  heroTitle: { fontSize: 20, fontWeight: '700', color: c.text.primary },
-  heroRow: { flexDirection: 'row', gap: 10, marginBottom: spacing.sm },
-  heroFootnote: { fontSize: 12, color: c.text.secondary, textAlign: 'center', marginTop: spacing.sm },
+  dtiTitle: { fontSize: 15, fontWeight: '600', color: c.text.primary },
+  dtiDetail: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  dtiPill: { borderRadius: radii.pill, paddingHorizontal: 9, paddingVertical: 3 },
+  dtiPillText: { fontSize: 11.5, fontWeight: '700' },
 
-  group: { marginBottom: spacing.xl },
-  groupHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing.sm,
-  },
-  groupTitle: { fontSize: 12, fontWeight: '700', color: c.text.muted, letterSpacing: 0.6 },
-  groupTotal: { fontSize: 12, fontWeight: '700', color: c.text.secondary },
+  group: { marginBottom: spacing.lg },
+  groupTitle: { fontSize: 11.5, fontWeight: '700', color: c.text.muted, letterSpacing: 1, marginBottom: 8 },
 
   row: {
-    flexDirection: 'row',
-    alignItems: 'center',
     backgroundColor: c.bg.surface,
-    borderRadius: radii.xl,
-    padding: spacing.md,
+    borderRadius: 18,
+    padding: 14,
     borderWidth: 1,
     borderColor: c.border.subtle,
-    ...elevation.card,
   },
-  rowEmoji: {
-    width: 34, height: 34, borderRadius: 17,
-    backgroundColor: c.state.errorSurface,
-    alignItems: 'center', justifyContent: 'center',
-    marginRight: spacing.md,
-  },
-  rowMiddle: { flex: 1, minWidth: 0, marginRight: spacing.sm },
+  rowInner: { flex: 1, minWidth: 0 },
+  rowTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  rowTile: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   rowTopLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  rowName: { fontSize: 14, fontWeight: '700', color: c.text.primary, flexShrink: 1 },
-  rowClosedTag: {
-    fontSize: 9, fontWeight: '700',
-    color: c.text.secondary, backgroundColor: c.bg.surfaceAlt,
-    paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4,
-    letterSpacing: 0.5,
-  },
-  rowSubtitle: { fontSize: 12, color: c.text.secondary, marginTop: 2 },
-  progressTrack: {
-    height: 6, backgroundColor: c.bg.surfaceAlt, borderRadius: 3,
-    marginTop: 8, overflow: 'hidden',
-  },
-  progressFill: { height: '100%', borderRadius: 3 },
-  rowMetaRow: { marginTop: 4 },
-  rowMetaText: { fontSize: 11, lineHeight: 15, color: c.text.muted, flexShrink: 1 },
-  rowAmountBlock: { alignItems: 'flex-end', flexShrink: 0, minWidth: 64 },
-  rowAmount: { ...moneyText.row, color: c.text.primary },
-  rowAmountSub: { fontSize: 10, color: c.text.muted, marginTop: 2, paddingHorizontal: 1 },
+  rowName: { fontSize: 15, fontWeight: '600', color: c.text.primary, flexShrink: 1 },
+  rowSubtitle: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary },
+  rowAmount: { ...moneyText.row, fontWeight: '700', color: c.text.primary },
+  progressTrack: { height: 7, backgroundColor: c.bg.surfaceAlt, borderRadius: 4, marginTop: 12, overflow: 'hidden' },
+  progressFill: { height: '100%', borderRadius: 4 },
+  rowFoot: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginTop: 8 },
+  rowMetaText: { fontSize: 12.5, lineHeight: 17, color: c.text.secondary, flexShrink: 1 },
+  rowMetaStrong: { fontWeight: '700', color: c.text.primary },
 
-  toggleClosed: {
-    marginTop: spacing.md,
+  toggleClosed: { marginTop: spacing.sm, alignItems: 'center', paddingVertical: spacing.sm },
+  toggleClosedText: { color: c.text.secondary, fontSize: 12.5, fontWeight: '600' },
+  fab: {
+    position: 'absolute',
+    right: 18,
+    bottom: 24,
+    width: 58,
+    height: 58,
+    borderRadius: 20,
     alignItems: 'center',
-    paddingVertical: spacing.sm,
+    justifyContent: 'center',
+    backgroundColor: c.accent.primary,
   },
-  toggleClosedText: { color: c.text.secondary, fontSize: 12, fontWeight: '600' },
-
-  footer: {
-    textAlign: 'center',
-    color: c.text.muted,
-    fontSize: 11,
-    marginTop: spacing.xl,
-    lineHeight: 16,
-  },
-
 });

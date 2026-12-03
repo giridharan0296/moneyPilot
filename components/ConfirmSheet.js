@@ -3,35 +3,34 @@ import {
   Animated,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import AppButton from './AppButton';
-import AppIcon from './AppIcon';
 import { useThemedStyles } from '../contexts/ThemeContext';
+import { buttonLayout } from '../lib/dialog';
 import { motion } from '../lib/motion';
-import { elevation, radii, spacing } from '../lib/theme';
 
-export default function ConfirmSheet({
-  visible,
-  title,
-  message,
-  confirmLabel = 'Confirm',
-  cancelLabel = 'Cancel',
-  destructive = false,
-  onConfirm,
-  onCancel,
-}) {
+// The app's one popup. Drawn by ConfirmSheetProvider for a dialog from lib/dialog.
+export default function ConfirmSheet({ visible, dialog, onPress, onDismiss, onClosed }) {
   const styles = useThemedStyles(makeStyles);
-  const [mounted, setMounted] = useState(visible);
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  const [mounted, setMounted] = useState(false);
+  const mountedRef = useRef(false);
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
   const backdrop = useRef(new Animated.Value(0)).current;
   const sheetY = useRef(new Animated.Value(48)).current;
 
   useEffect(() => {
     if (visible) {
+      mountedRef.current = true;
       setMounted(true);
       backdrop.setValue(0);
       sheetY.setValue(48);
@@ -48,10 +47,10 @@ export default function ConfirmSheet({
           ...motion.spring.sheet,
         }),
       ]).start();
-      return undefined;
+      return;
     }
 
-    if (!mounted) return undefined;
+    if (!mountedRef.current) return;
 
     Animated.parallel([
       Animated.timing(backdrop, {
@@ -66,64 +65,55 @@ export default function ConfirmSheet({
         easing: motion.easing.in,
         useNativeDriver: true,
       }),
-    ]).start(({ finished }) => {
-      if (finished) setMounted(false);
+    ]).start(() => {
+      mountedRef.current = false;
+      setMounted(false);
+      onClosedRef.current?.();
     });
-    return undefined;
-  }, [visible, mounted, backdrop, sheetY]);
+  }, [visible, backdrop, sheetY]);
 
-  if (!mounted) return null;
+  if (!mounted || !dialog) return null;
+
+  const { stacked, actions } = buttonLayout(dialog.buttons);
 
   return (
     <Modal
-      visible={mounted}
+      visible
       transparent
       animationType="none"
-      onRequestClose={onCancel}
+      onRequestClose={onDismiss}
       statusBarTranslucent
     >
       <View style={styles.root}>
-        <Animated.View
-          style={[styles.backdropFill, { opacity: backdrop }]}
-        >
+        <Animated.View style={[styles.backdrop, { opacity: backdrop }]}>
           <Pressable
             style={StyleSheet.absoluteFill}
-            onPress={onCancel}
+            onPress={onDismiss}
             accessibilityRole="button"
-            accessibilityLabel="Dismiss confirmation"
+            accessibilityLabel="Close"
           />
         </Animated.View>
 
-        <Animated.View style={{ transform: [{ translateY: sheetY }] }}>
-          <SafeAreaView edges={['bottom']} style={styles.sheet}>
-            <View style={styles.handle} />
-            <View style={[styles.iconWrap, destructive && styles.iconWrapDestructive]}>
-              <AppIcon
-                name={destructive ? 'alert-triangle' : 'info'}
-                size={22}
-                color={destructive ? styles.destructive.color : styles.primary.color}
-                strokeWidth={2.1}
-              />
-            </View>
-            <Text style={styles.title}>{title}</Text>
-            {message ? <Text style={styles.message}>{message}</Text> : null}
-            <View style={styles.actions}>
-              <View style={styles.actionBtn}>
-                <AppButton
-                  label={cancelLabel}
-                  variant="secondary"
-                  onPress={onCancel}
-                />
+        <Animated.View
+          style={[
+            styles.sheet,
+            { paddingBottom: Math.max(22, insets.bottom + 12), transform: [{ translateY: sheetY }] },
+          ]}
+        >
+          <View style={styles.handle} />
+          {dialog.title ? <Text style={styles.title} accessibilityRole="header">{dialog.title}</Text> : null}
+          {dialog.message ? (
+            <ScrollView style={[styles.messageScroll, { maxHeight: height * 0.5 }]} showsVerticalScrollIndicator={false}>
+              <Text style={styles.message}>{dialog.message}</Text>
+            </ScrollView>
+          ) : null}
+          <View style={[styles.actions, !stacked && styles.actionsRow]}>
+            {actions.map(({ button, variant }, index) => (
+              <View key={`${button.text}-${index}`} style={!stacked && styles.actionFlex}>
+                <AppButton label={button.text} variant={variant} onPress={() => onPress(button)} />
               </View>
-              <View style={styles.actionBtn}>
-                <AppButton
-                  label={confirmLabel}
-                  variant={destructive ? 'destructive' : 'primary'}
-                  onPress={onConfirm}
-                />
-              </View>
-            </View>
-          </SafeAreaView>
+            ))}
+          </View>
         </Animated.View>
       </View>
     </Modal>
@@ -131,68 +121,24 @@ export default function ConfirmSheet({
 }
 
 const makeStyles = (c) => ({
-  root: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdropFill: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.52)',
-  },
+  root: { flex: 1, justifyContent: 'flex-end' },
+  backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: c.bg.scrim },
   sheet: {
+    width: '100%',
+    maxWidth: 620,
+    alignSelf: 'center',
     backgroundColor: c.bg.surface,
-    borderTopLeftRadius: radii['2xl'],
-    borderTopRightRadius: radii['2xl'],
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.lg,
-    ...elevation.floating,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    gap: 12,
   },
-  handle: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: c.border.strong,
-    alignSelf: 'center',
-    marginTop: 10,
-    marginBottom: 18,
-    opacity: 0.7,
-  },
-  iconWrap: {
-    alignSelf: 'center',
-    marginBottom: 12,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: c.accent.primary + '14',
-  },
-  iconWrapDestructive: {
-    backgroundColor: c.accent.expense + '14',
-  },
-  title: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: c.text.primary,
-    textAlign: 'center',
-    letterSpacing: -0.2,
-  },
-  message: {
-    fontSize: 14,
-    lineHeight: 21,
-    color: c.text.secondary,
-    textAlign: 'center',
-    marginTop: 8,
-    marginBottom: 2,
-  },
-  actions: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 22,
-  },
-  actionBtn: {
-    flex: 1,
-  },
-  primary: { color: c.accent.primary },
-  destructive: { color: c.accent.expense },
+  handle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: c.border.subtle },
+  title: { fontSize: 22, fontWeight: '800', letterSpacing: -0.4, color: c.text.primary },
+  messageScroll: { flexGrow: 0 },
+  message: { fontSize: 14.5, lineHeight: 21, color: c.text.secondary },
+  actions: { gap: 10, marginTop: 8 },
+  actionsRow: { flexDirection: 'row' },
+  actionFlex: { flex: 1 },
 });

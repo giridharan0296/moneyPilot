@@ -38,17 +38,27 @@ import { useSettings } from './SettingsContext';
 import {
   applyRulePatch,
   generateDueOccurrences,
+  lastRunDateOnResume,
   parseRuleDate,
   planRuleSweep,
   prepareRuleForGeneration,
   toLocalDayKey,
   transactionFromRule,
 } from '../lib/recurring';
+import { getCachedQuotes } from '../lib/quoteCache';
 
 import { shortId } from '../lib/ids';
+import { useToday } from '../hooks/useToday';
 import { isNature } from '../lib/nature';
 
 const RecurringContext = createContext(null);
+
+// The later of two days, as local midnight ISO.
+function laterDayIso(aIso, b) {
+  const a = new Date(aIso);
+  const bDay = new Date(b.getFullYear(), b.getMonth(), b.getDate());
+  return (bDay > a ? bDay : a).toISOString();
+}
 
 // Backfill `startDateLocal` + explicit `anchorDay` / `anchorMonth` from
 // whatever the rule has today. Runs once per rule per load / restore.
@@ -109,6 +119,16 @@ function migrateRule(rule) {
   return Object.keys(patch).length ? { ...rule, ...patch } : rule;
 }
 
+// Latest known price for a SIP's instrument, from the shared quote cache
+// (live quotes and AMFI NAVs). Used to work out each instalment's units.
+function sipUnitPrice(rule) {
+  if (!rule?.instrumentSymbol) return null;
+  const quotes = getCachedQuotes() ?? {};
+  const raw = String(rule.instrumentSymbol).toUpperCase();
+  const quote = quotes[raw.replace(/\.(NS|BO)$/i, '')] ?? quotes[raw];
+  return Number(quote?.price) > 0 ? Number(quote.price) : null;
+}
+
 export function RecurringProvider({ children }) {
   const [rules, setRules] = useState([]);
   const [ready, setReady] = useState(false);
@@ -128,8 +148,11 @@ export function RecurringProvider({ children }) {
 
   // Post-sweep summary the UI can consume. { generatedCount, at }.
   const [lastSweep, setLastSweep] = useState(null);
-  // Ref so the sweep only runs once per app session even under re-renders.
-  const hasSweptRef = useRef(false);
+  // The day the sweep last ran, so it runs once per day even under
+  // re-renders — and again when the app comes back on a new day (Android
+  // keeps it alive in the background, so a cold start can be days away).
+  const today = useToday();
+  const sweptDayRef = useRef(null);
   // Latest rules for callbacks that must answer synchronously (updateRule).
   const rulesRef = useRef(rules);
   rulesRef.current = rules;
@@ -170,15 +193,15 @@ export function RecurringProvider({ children }) {
   // don't generate duplicates on top of a still-loading list, and don't price
   // a rule against an empty accounts / FX table — that read a USD account as
   // base currency and skipped foreign rules as "no rate") and then run the
-  // sweep exactly once. The `hasSweptRef` guard is critical — React
+  // sweep once per day. The `sweptDayRef` guard is critical — React
   // StrictMode double-invokes effects in dev, so this MUST be idempotent.
   //
   // Side effects (addTransaction calls) live OUTSIDE the setRules updater
   // because React may call state updaters multiple times to reconcile;
   // running them inside would risk double-adding transactions.
   useEffect(() => {
-    if (!ready || !transactionsReady || !settingsReady || hasSweptRef.current) return;
-    hasSweptRef.current = true;
+    if (!ready || !transactionsReady || !settingsReady || sweptDayRef.current === today) return;
+    sweptDayRef.current = today;
 
     const now = new Date();
 
@@ -187,7 +210,7 @@ export function RecurringProvider({ children }) {
     //    A rule with no exchange rate anywhere is left where it is (retried next
     //    launch) instead of booking a foreign amount 1:1.
     const { toAdd, updatedRules, skippedCurrencies } = planRuleSweep(rules, {
-      accounts, baseCurrency, fxRates, now,
+      accounts, baseCurrency, fxRates, now, unitPriceFor: sipUnitPrice,
     });
 
     // 2) Nothing to do? Bail out before touching state — avoids a needless
@@ -202,7 +225,7 @@ export function RecurringProvider({ children }) {
       skippedCurrencies,
       at: now.toISOString(),
     });
-  }, [ready, transactionsReady, settingsReady, addTransaction, rules, accounts, baseCurrency, fxRates]);
+  }, [ready, transactionsReady, settingsReady, addTransaction, rules, accounts, baseCurrency, fxRates, today]);
 
   // ---- CRUD -------------------------------------------------------------
   //
@@ -211,10 +234,20 @@ export function RecurringProvider({ children }) {
   // clear its form / show feedback.
   const addRule = useCallback((data) => {
     if (!data) return null;
+    // Let today's sweep run again, so a rule starting today posts now rather
+    // than tomorrow (planRuleSweep skips anything already posted).
+    sweptDayRef.current = null;
     const type = data.type;
     const amount = Number(data.amount);
     if (!type || !isFinite(amount) || amount <= 0) return null;
-    if (!data.categoryId || !data.accountId) return null;
+    const isTransfer = type === 'transfer';
+    if (!data.accountId) return null;
+    // Transfers have no category; they need a different destination account.
+    if (isTransfer) {
+      if (!data.targetAccountId || data.targetAccountId === data.accountId) return null;
+    } else if (!data.categoryId) {
+      return null;
+    }
     if (!data.startDate) return null;
 
     const startDate = parseRuleDate(data.startDate);
@@ -240,9 +273,10 @@ export function RecurringProvider({ children }) {
       id: `rec_${shortId()}`,
       type,
       amount,
-      categoryId:    data.categoryId,
-      subCategoryId: data.subCategoryId ?? null,
+      categoryId:    isTransfer ? null : data.categoryId,
+      subCategoryId: isTransfer ? null : (data.subCategoryId ?? null),
       accountId:     data.accountId,
+      ...(isTransfer ? { targetAccountId: data.targetAccountId } : {}),
       // Currency the amount is in (may differ from the account's) and the
       // rate at creation, kept only as a fallback if the FX table has none.
       currency:      data.currency ? String(data.currency).toUpperCase() : null,
@@ -279,13 +313,16 @@ export function RecurringProvider({ children }) {
     const now = new Date();
     let generatedCount = 0;
     let missingCurrency = null;
-    if (data.backfillPast === true && newRule.active) {
+    if (isTransfer && data.backfillPast === true && newRule.active) {
+      // RecurringTransferSync books transfers: a null cursor makes it fill
+      // in every occurrence from the start date on its next pass.
+    } else if (data.backfillPast === true && newRule.active) {
       const dueDates = generateDueOccurrences(newRule, now);
       const account = accounts.find((item) => item.id === newRule.accountId);
       const prepared = prepareRuleForGeneration(newRule, account, fxRates, baseCurrency);
       if (prepared.ok) {
         for (const date of dueDates) {
-          addTransaction(newRule.type, transactionFromRule(prepared.rule, date));
+          addTransaction(newRule.type, transactionFromRule(prepared.rule, date, { unitPriceFor: sipUnitPrice }));
         }
         generatedCount = dueDates.length;
         if (generatedCount > 0) {
@@ -299,7 +336,13 @@ export function RecurringProvider({ children }) {
     } else if (startDate <= now) {
       // The user explicitly declined historical transactions. Advancing the
       // cursor prevents the next startup sweep from silently recreating them.
-      newRule.lastRunDate = now.toISOString();
+      // Stop at yesterday, not now: today is not history, and a rule that
+      // starts today must still book today's entry. But when the caller has
+      // already saved the first occurrence (the "make recurring" switch on
+      // a new entry), start after that day too, or it would be booked twice.
+      newRule.lastRunDate = data.firstOccurrenceRecorded === true
+        ? laterDayIso(lastRunDateOnResume({}, now), startDate)
+        : lastRunDateOnResume({}, now);
     }
 
     setRules((prev) => [newRule, ...prev]);
@@ -312,6 +355,7 @@ export function RecurringProvider({ children }) {
     // may run the updater later, which made this return false (and the edit
     // form stay open) for a save that did go through.
     if (!rulesRef.current.some((r) => r.id === id)) return false;
+    sweptDayRef.current = null;
     setRules((prev) =>
       prev.map((r) => (r.id === id ? applyRulePatch(r, patch) : r)),
     );
@@ -419,11 +463,11 @@ export function RecurringProvider({ children }) {
   // BK-H5: reset the sweep-once guard. Without this, an in-session
   // restore of rules that were "due" but never generated (e.g. because
   // their lastRunDate points before the sweep window) would sit idle
-  // until the next cold start. Clearing hasSweptRef and mutating
+  // until the next cold start. Clearing sweptDayRef and mutating
   // `rules` in the same tick causes the startup-sweep effect to re-run
   // and back-fill missed occurrences immediately.
   const restoreState = useCallback((payload) => {
-    hasSweptRef.current = false;
+    sweptDayRef.current = null;
     if (!payload) {
       setRules([]);
       return;

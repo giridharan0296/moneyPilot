@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Text,
   TouchableOpacity,
   View,
@@ -13,6 +12,8 @@ import {
 import { transcribeAudio } from '../lib/transcribe';
 import AppIcon from './AppIcon';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { radii } from '../lib/theme';
+import { showDialog } from '../lib/dialog';
 
 // Icon-first voice fill. A 44pt mic sits next to the field the user is
 // already looking at (amount, report title). Accessibility label carries
@@ -22,11 +23,13 @@ export default function SpeakToFillButton({
   onNeedsManualInput,
   whisperApiKey,
   audioUriGetter,
-  accentColor = themeColors.accent.primary,
+  accentColor: accentColorProp,
+  pill = false,
   disabled = false,
 }) {
   const styles = useThemedStyles(makeStyles);
   const themeColors = useThemeColors();
+  const accentColor = accentColorProp ?? themeColors.accent.primary;
   const nativeAvailable = isNativeSpeechInstalled();
   const [listening, setListening] = useState(false);
   const [preview, setPreview] = useState('');
@@ -48,12 +51,12 @@ export default function SpeakToFillButton({
       if (text?.trim()) {
         onTranscript(text.trim());
       } else {
-        Alert.alert('Didn\'t catch that', 'Try again — speak a bit closer to the mic.');
+        showDialog('Didn\'t catch that', 'Try again — speak a bit closer to the mic.');
       }
     } catch (e) {
       setListening(false);
       setPreview('');
-      Alert.alert('Speech recognition failed', String(e?.message ?? e));
+      showDialog('Speech recognition failed', String(e?.message ?? e));
     } finally {
       activeSession.current = null;
     }
@@ -66,7 +69,7 @@ export default function SpeakToFillButton({
   const useWhisper = async () => {
     const relPath = audioUriGetter?.();
     if (!relPath) {
-      Alert.alert(
+      showDialog(
         'Record first',
         'Whisper transcribes an existing audio note. Tap Record below, then try again.',
       );
@@ -78,10 +81,10 @@ export default function SpeakToFillButton({
       if (text?.trim()) {
         onTranscript(text.trim());
       } else {
-        Alert.alert('No speech detected', 'The recording came back empty.');
+        showDialog('No speech detected', 'The recording came back empty.');
       }
     } catch (e) {
-      Alert.alert('Whisper failed', String(e?.message ?? e));
+      showDialog('Whisper failed', String(e?.message ?? e));
     } finally {
       setBusy(false);
     }
@@ -117,8 +120,8 @@ export default function SpeakToFillButton({
         accessibilityLabel={a11y}
         accessibilityState={{ disabled: disabled || busy, busy: listening || busy }}
         style={[
-          styles.micBtn,
-          { borderColor: listening ? themeColors.accent.expense : accentColor },
+          pill ? styles.pillBtn : styles.micBtn,
+          !pill && { borderColor: listening ? themeColors.accent.expense : accentColor },
           listening && styles.micBtnLive,
           (disabled || busy) && styles.disabled,
         ]}
@@ -128,18 +131,29 @@ export default function SpeakToFillButton({
         ) : (
           <AppIcon
             name={listening ? 'square' : 'mic'}
-            size={22}
+            size={pill ? 18 : 22}
             color={listening ? '#fff' : (accentColor ?? themeColors.text.primary)}
             strokeWidth={2.2}
             filled={listening}
           />
         )}
+        {pill ? <Text style={[styles.pillText, listening && { color: '#fff' }]}>{listening ? 'Stop' : 'Speak'}</Text> : null}
       </TouchableOpacity>
     </View>
   );
 }
 
 const makeStyles = (c) => ({
+  pillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: c.accent.primarySoft,
+  },
+  pillText: { fontSize: 13.5, fontWeight: '700', color: c.accent.primary },
   wrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -159,17 +173,17 @@ const makeStyles = (c) => ({
     boxShadow: [{ offsetX: 0, offsetY: 2, blurRadius: 6, color: 'rgba(0, 0, 0, 0.16)' }],
   },
   micBtnLive: {
-    backgroundColor: '#dc2626',
+    backgroundColor: c.accent.expense,
     borderColor: c.accent.expense,
   },
   disabled: { opacity: 0.45 },
   preview: {
     flexShrink: 1,
     padding: 10,
-    borderRadius: 10,
-    backgroundColor: '#eef2ff',
+    borderRadius: radii.md,
+    backgroundColor: c.accent.investmentSoft,
     borderWidth: 1,
-    borderColor: '#c7d2fe',
+    borderColor: c.border.subtle,
   },
   previewLabel: {
     fontSize: 10,
@@ -178,5 +192,5 @@ const makeStyles = (c) => ({
     letterSpacing: 0.5,
     marginBottom: 2,
   },
-  previewText: { fontSize: 14, color: '#1e1b4b', fontStyle: 'italic' },
+  previewText: { fontSize: 14, color: c.text.primary, fontStyle: 'italic' },
 });

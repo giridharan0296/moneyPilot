@@ -1,3 +1,4 @@
+import { findSameName, tidyName } from '../lib/categoryNames';
 import {
   createContext,
   useCallback,
@@ -23,11 +24,13 @@ import {
   DEFAULT_AI_CONFIG,
   AI_PROVIDER_PRESETS,
   BROKERS,
+  RETIRED_DEFAULT_BROKER_IDS,
   ensureOthersSubcategories,
 } from '../constants';
 import { prefixedId, shortId } from '../lib/ids';
 import { normalizeAccountNumber } from '../lib/accountNumber';
 import { normalizeMinBalance } from '../lib/minBalance';
+import { normalizeCreditLimit } from '../lib/creditUtilization';
 import { isNature } from '../lib/nature';
 import {
   DEFAULT_BASE_CURRENCY,
@@ -94,6 +97,36 @@ function defaultsForCategoryType(type) {
 // Custom brokers (added by the user) are just objects without `builtIn`.
 // They can be freely renamed and deleted.
 const BUILTIN_BROKER_IDS = new Set(BROKERS.map((b) => b.id));
+const RETIRED_BROKER_IDS = new Set(RETIRED_DEFAULT_BROKER_IDS);
+
+// Broker ids referenced by saved investments or holdings. Unreadable data
+// counts as "everything in use" so nothing is removed by mistake.
+async function readUsedBrokerIds() {
+  const used = new Set();
+  try {
+    const [investmentsRaw, holdingsRaw] = await Promise.all([
+      AsyncStorage.getItem(STORAGE_KEYS.investments),
+      AsyncStorage.getItem(STORAGE_KEYS.portfolio_holdings),
+    ]);
+    for (const raw of [investmentsRaw, holdingsRaw]) {
+      const list = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(list)) continue;
+      for (const row of list) if (row?.brokerId) used.add(row.brokerId);
+    }
+  } catch {
+    RETIRED_DEFAULT_BROKER_IDS.forEach((id) => used.add(id));
+  }
+  return used;
+}
+
+// Drops the brokers older versions seeded by default when nothing uses them.
+// A used one stays, and can now be deleted like any broker the user added.
+function retireUnusedDefaultBrokers(list, usedIds) {
+  const retired = new Set(RETIRED_DEFAULT_BROKER_IDS);
+  return list
+    .filter((b) => !retired.has(b.id) || usedIds.has(b.id))
+    .map((b) => (retired.has(b.id) ? { ...b, builtIn: false } : b));
+}
 
 function seedBrokers() {
   // Freshly seed from the current build's BROKERS constant. Every entry
@@ -122,7 +155,8 @@ function normalizeBrokers(list) {
       // Stamp builtIn from the current app's known list — this is what
       // lets an OLD persisted broker (saved before the flag existed) be
       // recognised as built-in on the NEW app.
-      builtIn: BUILTIN_BROKER_IDS.has(id) ? true : Boolean(raw.builtIn),
+      // Former defaults from an old backup can be deleted like any other.
+      builtIn: BUILTIN_BROKER_IDS.has(id) ? true : (RETIRED_BROKER_IDS.has(id) ? false : Boolean(raw.builtIn)),
     });
   }
   return out;
@@ -505,6 +539,28 @@ function repairTruncatedSeededSubLabels(stored, defaults) {
   });
 }
 
+// Puts a deleted item back where it was (used by Undo after a delete). Does
+// nothing when an item with that id is already there.
+function insertAt(list, item, index) {
+  const arr = Array.isArray(list) ? list : [];
+  if (!item?.id || arr.some((x) => x?.id === item.id)) return arr;
+  const at = Number.isInteger(index) && index >= 0 ? Math.min(index, arr.length) : arr.length;
+  return [...arr.slice(0, at), item, ...arr.slice(at)];
+}
+
+// A newly seeded sub-category is dropped when the category already has one
+// of the user's own with the same name (say a "Pooja items" they made), so
+// the update never shows two of them. The user's one keeps its transactions.
+export function dropSeededSubsNamedLikeOwn(stored, seededSubIds) {
+  if (!Array.isArray(stored)) return stored;
+  return stored.map((category) => {
+    const subs = Array.isArray(category?.subCategories) ? category.subCategories : [];
+    const kept = subs.filter((sub) => !seededSubIds.has(sub?.id)
+      || !findSameName(subs.filter((other) => !seededSubIds.has(other?.id)), sub.label));
+    return kept.length === subs.length ? category : { ...category, subCategories: kept };
+  });
+}
+
 function syncSeededCategorySubcategories(stored, defaults, deprecatedSubIds = new Set()) {
   if (!Array.isArray(stored)) return stored;
   const defaultsById = new Map(defaults.map((item) => [item.id, item]));
@@ -563,8 +619,10 @@ const CATEGORY_MIGRATION_KEYS = [
   'add_others_subcategory_v19',
   'rename_health_to_healthcare_v20',
   'add_expense_insurance_category_v21',
+  'add_pooja_items_subs_v22',
+  'add_loan_interest_income_sub_v23',
 ];
-const CURRENT_CATEGORY_MIGRATION = 'add_expense_insurance_category_v21';
+const CURRENT_CATEGORY_MIGRATION = 'add_loan_interest_income_sub_v23';
 
 // Apply a must / need / want default from an edit patch onto a category or
 // sub-category. `undefined` leaves it alone, a valid value sets it, anything
@@ -573,6 +631,12 @@ function withNature(item, patch) {
   if (!patch || patch.nature === undefined) return item;
   const { nature: _old, ...rest } = item;
   return isNature(patch.nature) ? { ...rest, nature: patch.nature } : rest;
+}
+
+// null records an explicit emoji or letter choice; see lib/categoryIcons.js.
+function withIcon(item, patch) {
+  if (!patch || patch.icon === undefined) return item;
+  return { ...item, icon: patch.icon ?? null };
 }
 
 // Updates a default category only while it still has the old default label and
@@ -846,7 +910,8 @@ export function SettingsProvider({ children }) {
         try {
           const parsed = brokersRaw ? JSON.parse(brokersRaw) : null;
           if (Array.isArray(parsed) && parsed.length > 0) {
-            const normalised = normalizeBrokers(parsed);
+            const usedIds = await readUsedBrokerIds();
+            const normalised = retireUnusedDefaultBrokers(normalizeBrokers(parsed), usedIds);
             const havingId = new Set(normalised.map((b) => b.id));
             const missing = seedBrokers().filter((b) => !havingId.has(b.id));
             setBrokersState(missing.length ? [...normalised, ...missing] : normalised);
@@ -916,6 +981,8 @@ export function SettingsProvider({ children }) {
         //   v17 → Household toiletries + Events accessories/cosmetics subs.
         //   v18 → Events: Jewellery & Ornaments sub (split from Clothing).
         //   v19 → Others sub-category on every expense / income / investment parent.
+        //   v22 → Pooja Items sub under Events and under Household.
+        //   v23 → Interest on Money Lent sub under Investment Income.
         if (!migApplied.has(CURRENT_CATEGORY_MIGRATION)) {
           expense    = ensureExpenseGiftCategory(expense);
           expense    = ensureExpenseUtilitiesCategory(expense);
@@ -933,6 +1000,7 @@ export function SettingsProvider({ children }) {
             ]),
           );
           expense    = pruneDeprecatedEventFunctionSubs(expense);
+          expense    = dropSeededSubsNamedLikeOwn(expense, new Set(['events_pooja', 'household_pooja']));
           expense    = reorderCategoriesToDefaults(expense, DEFAULT_EXPENSE_CATEGORIES);
           income     = ensureSeededCategories(
             income, DEFAULT_INCOME_CATEGORIES, NEW_INCOME_CATEGORY_IDS,
@@ -1061,16 +1129,16 @@ export function SettingsProvider({ children }) {
   }, [brokers, ready]);
 
   // ---- Categories: add / delete ----
-  const addCategory = useCallback((type, { label, emoji, color, nature }) => {
-    const trimmed = (label ?? '').trim();
+  const addCategory = useCallback((type, { label, emoji, color, nature, icon }) => {
+    const trimmed = tidyName(label);
     if (!trimmed) return null;
-    const newCat = ensureOthersSubcategories([withNature({
+    const newCat = ensureOthersSubcategories([withIcon(withNature({
       id: `${type}_${shortId()}`,
       label: trimmed,
       emoji: (emoji ?? '📌').trim() || '📌',
       color: color ?? '#6b7280',
       subCategories: [],
-    }, { nature })])[0];
+    }, { nature }), { icon })])[0];
     setCategories((prev) => ({
       ...prev,
       [type]: [...prev[type], newCat],
@@ -1085,22 +1153,26 @@ export function SettingsProvider({ children }) {
     }));
   }, []);
 
+  const restoreCategory = useCallback((type, category, index) => {
+    setCategories((prev) => ({ ...prev, [type]: insertAt(prev[type], category, index) }));
+  }, []);
+
   // Update a category's editable fields (label / emoji / color). Keeps
   // `id` and `subCategories` intact so existing transactions and children
   // continue to resolve.
   const updateCategory = useCallback((type, id, patch) => {
-    const trimmedLabel = (patch?.label ?? '').trim();
+    const trimmedLabel = tidyName(patch?.label);
     if (!trimmedLabel) return false;
     setCategories((prev) => ({
       ...prev,
       [type]: prev[type].map((c) =>
         c.id === id
-          ? withNature({
+          ? withIcon(withNature({
               ...c,
               label: trimmedLabel,
               emoji: (patch.emoji ?? c.emoji ?? '📌').trim() || '📌',
               color: patch.color ?? c.color,
-            }, patch)
+            }, patch), patch)
           : c,
       ),
     }));
@@ -1112,13 +1184,14 @@ export function SettingsProvider({ children }) {
   // Sub-categories live inside their parent category. We copy-on-write the
   // parent so React sees a new reference and re-renders. Returns the created
   // sub-category (or null if invalid input) so the UI can react.
-  const addSubCategory = useCallback((type, parentId, { label, emoji, color, nature }) => {
-    const trimmed = (label ?? '').trim();
+  const addSubCategory = useCallback((type, parentId, { label, emoji, icon, color, nature }) => {
+    const trimmed = tidyName(label);
     if (!trimmed || !parentId) return null;
     const newSub = withNature({
       id: `sub_${parentId}_${shortId()}`,
       label: trimmed,
       emoji: (emoji ?? '🔖').trim() || '🔖',
+      ...(icon ? { icon } : {}),
       color: color ?? '#6b7280',
     }, { nature });
     setCategories((prev) => ({
@@ -1159,7 +1232,7 @@ export function SettingsProvider({ children }) {
   // transactions and the sub-category's location under its parent don't
   // change.
   const updateSubCategory = useCallback((type, parentId, subId, patch) => {
-    const trimmedLabel = (patch?.label ?? '').trim();
+    const trimmedLabel = tidyName(patch?.label);
     if (!trimmedLabel) return false;
     setCategories((prev) => ({
       ...prev,
@@ -1173,6 +1246,7 @@ export function SettingsProvider({ children }) {
                       ...s,
                       label: trimmedLabel,
                       emoji: (patch.emoji ?? s.emoji ?? '🔖').trim() || '🔖',
+                      icon: patch.icon !== undefined ? patch.icon : s.icon,
                       color: patch.color ?? s.color,
                     }, patch)
                   : s,
@@ -1243,7 +1317,7 @@ export function SettingsProvider({ children }) {
   }, []);
 
   // ---- Accounts: add / delete ----
-  const addAccount = useCallback(({ label, emoji, color, groupId, currency, openingBalance, openingBalanceDate, minBalance, accountNumber }) => {
+  const addAccount = useCallback(({ label, emoji, color, groupId, currency, openingBalance, openingBalanceDate, minBalance, creditLimit, accountNumber }) => {
     const trimmed = (label ?? '').trim();
     if (!trimmed || !groupId) return null;
     const parsedOpeningBalance = Number(openingBalance);
@@ -1267,6 +1341,8 @@ export function SettingsProvider({ children }) {
       currency: isKnownCurrency(currency) ? String(currency).toUpperCase() : baseCurrency,
       // Optional rule: keep at least this much in the account.
       minBalance: normalizeMinBalance(minBalance),
+      // Optional, credit cards only: the card's limit, for utilization.
+      creditLimit: normalizeCreditLimit(creditLimit),
       // Optional, for the user's own reference.
       accountNumber: normalizeAccountNumber(accountNumber),
     };
@@ -1276,6 +1352,13 @@ export function SettingsProvider({ children }) {
 
   const deleteAccount = useCallback((id) => {
     setAccounts((prev) => prev.filter((a) => a.id !== id));
+  }, []);
+
+  // Undo for deleteAccount. `group` (with its index) brings back the account
+  // group too, for when deleting the last account also removed its group.
+  const restoreAccount = useCallback((account, index, group = null, groupIndex = null) => {
+    if (group) setAccountGroups((prev) => insertAt(prev, group, groupIndex));
+    setAccounts((prev) => insertAt(prev, account, index));
   }, []);
 
   // Update an account's editable fields. Optionally reassigns the group
@@ -1296,6 +1379,7 @@ export function SettingsProvider({ children }) {
               groupId: patch.groupId ?? a.groupId,
               // undefined leaves the rule alone; null or 0 clears it.
               ...(patch.minBalance !== undefined ? { minBalance: normalizeMinBalance(patch.minBalance) } : {}),
+              ...(patch.creditLimit !== undefined ? { creditLimit: normalizeCreditLimit(patch.creditLimit) } : {}),
               ...(patch.accountNumber !== undefined ? { accountNumber: normalizeAccountNumber(patch.accountNumber) } : {}),
               currency: isKnownCurrency(patch.currency)
                 ? String(patch.currency).toUpperCase()
@@ -1392,14 +1476,14 @@ export function SettingsProvider({ children }) {
     // The old code no-op'd on missing keys, which produced a Frankenstein
     // hybrid of pre-restore settings + post-restore transactions.
     const cats = payload.categories || {};
-    const mergedExpense = optimizeExpenseLifestyleCategories(separateTransportAndTravel(removeLegacyUtilitiesFromBills(ensureNewExpenseCategories(
+    const mergedExpense = dropSeededSubsNamedLikeOwn(optimizeExpenseLifestyleCategories(separateTransportAndTravel(removeLegacyUtilitiesFromBills(ensureNewExpenseCategories(
       ensureExpenseUtilitiesCategory(ensureExpenseGiftCategory(mergeMissingDefaultSubcats(
           migrateCategoriesWithSubs(
             Array.isArray(cats.expense) ? cats.expense : DEFAULT_EXPENSE_CATEGORIES,
           ),
           DEFAULT_EXPENSE_CATEGORIES,
         ))),
-    ))));
+    )))), new Set(['events_pooja', 'household_pooja']));
     const mergedIncome = optimizeFinancialCategories(
       mergeMissingDefaultSubcats(
         ensureSeededCategories(
@@ -1582,6 +1666,15 @@ export function SettingsProvider({ children }) {
   // random suffix to avoid collisions with built-in ids like `zerodha`).
   // Custom brokers always land with `builtIn: false` so they can be
   // freely deleted later.
+  // Adds a broker by its import-format id (e.g. after importing an Upstox
+  // file) unless the list already has it.
+  const ensureBroker = useCallback((format) => {
+    if (!format?.id) return;
+    setBrokersState((prev) => (prev.some((b) => b.id === format.id)
+      ? prev
+      : [...prev, { id: format.id, label: format.label, emoji: format.emoji, color: format.color, hint: format.hint, builtIn: false }]));
+  }, []);
+
   const addBroker = useCallback(({ label, emoji, color }) => {
     const trimmed = (label ?? '').trim();
     if (!trimmed) return null;
@@ -1642,6 +1735,10 @@ export function SettingsProvider({ children }) {
   // Nukes any custom brokers the user added AND reverts any rename /
   // recolour of built-ins. Meant for the "Reset to defaults" overflow
   // menu action — the UI confirms before calling.
+  const restoreBroker = useCallback((broker, index) => {
+    setBrokersState((prev) => insertAt(prev, broker, index));
+  }, []);
+
   const resetBrokersToDefaults = useCallback(() => {
     setBrokersState(seedBrokers());
   }, []);
@@ -1755,6 +1852,7 @@ export function SettingsProvider({ children }) {
       accountsByGroup,
       addCategory,
       deleteCategory,
+      restoreCategory,
       updateCategory,
       addSubCategory,
       deleteSubCategory,
@@ -1762,6 +1860,7 @@ export function SettingsProvider({ children }) {
       resetCategoriesToDefault,
       addAccount,
       deleteAccount,
+      restoreAccount,
       updateAccount,
       addAccountGroup,
       deleteAccountGroup,
@@ -1789,8 +1888,10 @@ export function SettingsProvider({ children }) {
       // User-editable broker list (Zerodha / Groww / custom).
       brokers,
       addBroker,
+      ensureBroker,
       updateBroker,
       deleteBroker,
+      restoreBroker,
       resetBrokersToDefaults,
       restoreState,
       // BK-M2: settings migration keys — backup payload includes them so
@@ -1805,6 +1906,7 @@ export function SettingsProvider({ children }) {
       accountsByGroup,
       addCategory,
       deleteCategory,
+      restoreCategory,
       updateCategory,
       addSubCategory,
       deleteSubCategory,
@@ -1812,6 +1914,7 @@ export function SettingsProvider({ children }) {
       resetCategoriesToDefault,
       addAccount,
       deleteAccount,
+      restoreAccount,
       updateAccount,
       addAccountGroup,
       deleteAccountGroup,
@@ -1835,8 +1938,10 @@ export function SettingsProvider({ children }) {
       setBrokerDefaultForSubCategory,
       brokers,
       addBroker,
+      ensureBroker,
       updateBroker,
       deleteBroker,
+      restoreBroker,
       resetBrokersToDefaults,
       restoreState,
       settingsMigrations,

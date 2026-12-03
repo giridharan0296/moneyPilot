@@ -233,13 +233,23 @@ inEachZone('recurring schedule maths', () => {
   });
 
   it('an unknown frequency or corrupt weekday fields neither throw nor hang', () => {
-    assert.deepEqual(generateDueOccurrences(makeRule(day(2026, 1, 1), { frequency: 'quarterly' }), day(2027, 1, 1)), []);
+    assert.deepEqual(generateDueOccurrences(makeRule(day(2026, 1, 1), { frequency: 'biweekly' }), day(2027, 1, 1)), []);
     assert.equal(nextOccurrenceAfter(makeRule(day(2026, 1, 1), { frequency: 'fortnightly' }), day(2026, 2, 1)), null);
     for (const bad of [{ nthWeek: 0, weekday: 5 }, { nthWeek: -3, weekday: 9 }, { nthWeek: 'x', weekday: 'Fri' }, { nthWeek: 2, weekday: NaN }, { nthWeek: 99, weekday: -1 }]) {
       const r = makeRule(day(2026, 1, 1), { monthlyMode: 'nthWeekday', ...bad });
       const list = generateDueOccurrences(r, day(2026, 6, 30));
       assert.equal(list.length, 6, JSON.stringify(bad)); // one per month, whatever the fallback day is
     }
+  });
+
+  it('every 3 and every 6 months keep the anchor day, clamped in short months', () => {
+    const q = makeRule(day(2026, 1, 31), { frequency: 'quarterly', anchorDay: 31 });
+    assert.deepEqual(keys(generateDueOccurrences(q, day(2026, 12, 31))),
+      ['2026-01-31', '2026-04-30', '2026-07-31', '2026-10-31']);
+    assert.equal(key(nextOccurrenceAfter(q, day(2026, 5, 1))), '2026-07-31');
+    const h = makeRule(day(2025, 8, 15), { frequency: 'half_yearly', anchorDay: 15 });
+    assert.deepEqual(keys(generateDueOccurrences(h, day(2026, 9, 1))), ['2025-08-15', '2026-02-15', '2026-08-15']);
+    assert.match(formatFrequency(q), /^Every 3 months/);
   });
 
   it('formatFrequency labels the stored anchor, not the device time zone', () => {

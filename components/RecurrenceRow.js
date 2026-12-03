@@ -12,6 +12,8 @@ import {
 import AppIcon from './AppIcon';
 import DateTimeField from './DateTimeField';
 import { useThemedStyles, useThemeColors } from '../contexts/ThemeContext';
+import { radii } from '../lib/theme';
+import { useSheetPadding } from '../hooks/useSheetPadding';
 
 // Compact "Repeat" row for the transaction form. One line when idle; tapping
 // it opens a small sheet to pick the frequency and an optional end date.
@@ -39,6 +41,7 @@ export default function RecurrenceRow({
   caption,
 }) {
   const styles = useThemedStyles(makeStyles);
+  const sheetPad = useSheetPadding(24);
   const themeColors = useThemeColors();
   const [open, setOpen] = useState(false);
 
@@ -83,7 +86,8 @@ export default function RecurrenceRow({
         onRequestClose={() => setOpen(false)}
       >
         <Pressable style={styles.backdrop} onPress={() => setOpen(false)}>
-          <Pressable style={styles.sheet} onPress={() => {}}>
+          <Pressable style={[styles.sheet, sheetPad]} onPress={() => {}}>
+            <View style={styles.sheetHandle} />
             <Text style={styles.sheetTitle}>Repeat</Text>
             {choices.map((choice) => {
               const selected = (choice.id ?? null) === (frequency ?? null);
@@ -153,7 +157,7 @@ const makeStyles = (c) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    borderRadius: 10,
+    borderRadius: 14,
     backgroundColor: c.bg.surface,
     borderWidth: 1,
     borderColor: c.border.subtle,
@@ -167,15 +171,17 @@ const makeStyles = (c) => ({
     fontWeight: '600',
   },
   caption: { color: c.text.muted, fontSize: 11, lineHeight: 16, marginTop: 4, paddingHorizontal: 4 },
-  backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
+  backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: c.bg.scrim },
   sheet: {
     backgroundColor: c.bg.surface,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     padding: 20,
+    paddingTop: 10,
     paddingBottom: Platform.OS === 'ios' ? 34 : 24,
   },
-  sheetTitle: { fontSize: 18, fontWeight: '800', color: c.text.primary, marginBottom: 6 },
+  sheetHandle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: c.border.subtle, marginBottom: 12 },
+  sheetTitle: { fontSize: 22, fontWeight: '800', letterSpacing: -0.4, color: c.text.primary, marginBottom: 6 },
   option: {
     minHeight: 48,
     flexDirection: 'row',
@@ -188,6 +194,6 @@ const makeStyles = (c) => ({
   endBlock: { marginTop: 10 },
   endRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   endLabel: { fontSize: 14, fontWeight: '600', color: c.text.secondary },
-  doneBtn: { marginTop: 16, minHeight: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  doneText: { color: c.text.onHero, fontSize: 15, fontWeight: '800' },
+  doneBtn: { marginTop: 16, minHeight: 46, borderRadius: radii.lg, alignItems: 'center', justifyContent: 'center' },
+  doneText: { color: c.text.inverse, fontSize: 15, fontWeight: '800' },
 });

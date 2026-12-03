@@ -136,9 +136,9 @@ describe('buildCsv', () => {
     const csv = build({ expenses: [tx({ id: 'b', createdAt: new Date(2026, 1, 1).toISOString() }), tx({ id: 'a', createdAt: new Date(2026, 0, 1).toISOString() })], income: [tx({ categoryId: 'salary', amount: 5000, createdAt: new Date(2026, 0, 15).toISOString() })] });
     assert.equal(csv[0], '﻿');
     const rows = body(csv);
-    assert.deepEqual(rows[0], ['Type', 'Date', 'Amount', 'Category', 'Sub-category', 'Account', 'Note', 'Tags', 'Voice Note', 'Currency', 'Rate']);
+    assert.deepEqual(rows[0], ['Type', 'Date', 'Amount', 'Category', 'Sub-category', 'Account', 'Note', 'Tags', 'Voice Note', 'Currency', 'Rate', 'To Account']);
     assert.deepEqual(rows.slice(1).map((r) => r[0] + ' ' + r[1].slice(0, 10)), ['Expense 2026-01-01', 'Income 2026-01-15', 'Expense 2026-02-01']);
-    assert.ok(rows.every((r) => r.length === 11));
+    assert.ok(rows.every((r) => r.length === 12));
   });
 
   it('quotes commas, quotes, newlines and carriage returns so the row count survives', () => {
@@ -170,8 +170,8 @@ describe('buildCsv', () => {
 
   it('writes Currency and Rate only for foreign-currency rows', () => {
     const rows = body(build({ expenses: [tx({ amount: 100, currency: 'USD', fxRate: 88.5 }), tx({ amount: 5, currency: null })] }));
-    assert.deepEqual(rows[1].slice(9), ['USD', '88.5']);
-    assert.deepEqual(rows[2].slice(9), ['', '']);
+    assert.deepEqual(rows[1].slice(9), ['USD', '88.5', '']);
+    assert.deepEqual(rows[2].slice(9), ['', '', '']);
   });
 
   it('survives bad data: unknown category id, string / missing amounts, invalid dates, no tags', () => {
@@ -187,6 +187,26 @@ describe('buildCsv', () => {
     assert.equal(rows.find((r) => r[3] === 'deleted-cat')[5], 'gone');
     assert.deepEqual(rows.slice(1).map((r) => r[2]).sort(), ['0.00', '0.00', '12.35'].sort());
     assert.ok(rows.slice(1).some((r) => r[1] === ''));
+  });
+
+  it('exports transfers: own-account moves as Transfer + To Account, others by kind', () => {
+    const at = new Date(2026, 0, 9, 10, 0).toISOString();
+    const rows = body(build({
+      transfers: [
+        { id: 'x1', kind: 'internal_transfer', amount: 5000, accountId: 'hdfc', targetAccountId: 'cash', note: 'ATM', tags: ['atm'], createdAt: at },
+        { id: 'x2', kind: 'lend', amount: 2000, accountId: 'hdfc', counterpartyName: 'Rahul', note: '', tags: [], createdAt: at },
+      ],
+    }));
+    const move = rows.find((r) => r[0] === 'Transfer');
+    assert.deepEqual([move[2], move[5], move[6], move[7], move[11]], ['5000.00', 'HDFC', 'ATM', 'atm', "'@Wallet"]);
+    const lend = rows.find((r) => r[0] === 'Lend');
+    assert.deepEqual([lend[2], lend[4], lend[5], lend[11]], ['2000.00', 'Rahul', 'HDFC', '']);
+  });
+
+  it('marks transfers from a foreign-currency account with that currency', () => {
+    const master = { ...MASTER, accounts: [{ id: 'usd', label: 'Wise', currency: 'USD' }, { id: 'usd2', label: 'Chase', currency: 'USD' }], baseCurrency: 'INR' };
+    const csv = buildCsv({ transfers: [{ id: 'x', kind: 'internal_transfer', amount: 10, accountId: 'usd', targetAccountId: 'usd2', createdAt: new Date(2026, 0, 1).toISOString() }] }, master);
+    assert.equal(body(csv)[1][9], 'USD');
   });
 
   it('exports an empty ledger as just the header', () => {
@@ -931,6 +951,28 @@ for (const tz of ['Asia/Kolkata', 'America/New_York']) {
       });
       assert.equal(again.summary.duplicates, 5);
       assert.equal(again.summary.valid, 0);
+    });
+
+    it('an exported transfer between own accounts imports back as that transfer', () => {
+      const at = new Date(2026, 0, 9, 10, 0).toISOString();
+      const csv = buildCsv({
+        transfers: [
+          { id: 'x1', kind: 'internal_transfer', amount: 5000, accountId: 'hdfc', targetAccountId: 'cash', note: 'ATM', tags: ['atm'], createdAt: at },
+          { id: 'x2', kind: 'lend', amount: 2000, accountId: 'hdfc', counterpartyName: 'Rahul', createdAt: at },
+        ],
+      }, MASTER);
+      const parsed = parseCSV(csv);
+      const r = parseTransactions({
+        rows: parsed.rows,
+        mapping: { dateCol: 'Date', amountCol: 'Amount', typeCol: 'Type', categoryCol: 'Category', accountCol: 'Account', toAccountCol: 'To Account', noteCol: 'Note', tagsCol: 'Tags' },
+        type: 'expense', categories: MASTER.categories.expense, categoriesByType: MASTER.categories,
+        accounts: MASTER.accounts, fallbacksByType: { expense: { categoryId: 'food' } }, fallbackAccountId: 'hdfc',
+      });
+      assert.equal(r.transfers.length, 1);
+      const t = r.transfers[0];
+      assert.deepEqual([t.kind, t.amount, t.accountId, t.targetAccountId, t.note, t.createdAt], ['internal_transfer', 5000, 'hdfc', 'cash', 'ATM', at]);
+      // The lend row is not invented as a transfer; it's skipped with a reason.
+      assert.ok(r.errors.some((e) => /Unrecognized type/.test(e)));
     });
 
     it('an export from before the Currency / Rate columns existed still imports', () => {
